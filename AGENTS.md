@@ -148,6 +148,7 @@ Run `install.ps1` and `deploy-local.ps1` from the user's real terminal: an agent
 - `_reaper_loop` (every 15 s) aborts a busy turn with no CLI output for `STALL_TIMEOUT_S` (300 s); every stdout event refreshes `last_activity`. Keep that refresh in `_read_stdout` when adding event types.
 - API / Codex turns start through `_begin_external(preset_id, message_id)`, which refuses a second turn on the same preset (they would share one history). Replayed histories go through `_trim_history()`.
 - **The engine's context matches the chat on screen.** Finished agy / Claude Code turns are kept as text in `AgyBridge._transcripts` and replayed (`[Conversation so far]`) into the first message of a new process, so stop, idle reclaim and a model change keep the conversation. Regenerate calls `drop_last_turn` (only the engine that answered; for a CLI engine it also ends the idle process). A stopped or failed turn never enters any history. `restore_context` loads a saved conversation (read from `history.py`, never taken from the page) into every engine's history.
+- Nothing slow runs before the window: external plugins are discovered on a background thread in `run()` and reach the page as a `plugins` event (like `models`); `get_initial_state` may still list none.
 - `FlitApp._lock` guards state only: never call `window.show()` / `hide()` (they Invoke onto the UI thread) while holding it.
 
 ### Idle Cost, Window Switcher & Glass (`window_switcher.py`, `app.py`, `hotkey.py`)

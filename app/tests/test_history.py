@@ -78,3 +78,39 @@ def test_maintenance_is_throttled(monkeypatch) -> None:
     history.maintain(30)  # within the interval: skipped
     history.maintain(30, force=True)
     assert calls == [30, 30]
+
+
+def _ts(year: int, month: int, day: int = 15) -> int:
+    from datetime import datetime
+
+    return int(datetime(year, month, day, 12).timestamp() * 1000)
+
+
+def test_query_with_quotes_and_backslashes_still_matches() -> None:
+    history.append(_rec("q", 'say "hi"', r"C:\Users\x"))
+    assert [r["conv"] for r in history.search('"hi"')] == ["q"]
+    assert [r["conv"] for r in history.search("c:\\users")] == ["q"]
+
+
+def test_multiline_and_markdown_hits_are_found() -> None:
+    history.append(_rec("m", "line one\nline two", "a"))
+    assert [r["conv"] for r in history.search("one\nline")] == ["m"]
+    assert [r["conv"] for r in history.search("line two")] == ["m"]
+
+
+def test_continued_conversation_spans_months() -> None:
+    history.append(_rec("c", "old q", "old a", _ts(2025, 1)))
+    history.append(_rec("other", "x", "y", _ts(2025, 2)))
+    history.append(_rec("c", "new q", "new a", _ts(2025, 3)))
+    assert [t["user"] for t in history.get_conversation("c")] == ["old q", "new q"]
+    rows = history.search("")
+    assert [r["conv"] for r in rows] == ["c", "other"]
+    assert rows[0]["ts"] == _ts(2025, 3)
+
+
+def test_limit_stops_early_without_changing_order() -> None:
+    for i in range(6):
+        history.append(_rec(f"c{i}", f"q{i}", f"a{i}", _ts(2025, i + 1)))
+    assert [r["conv"] for r in history.search("", limit=3)] == ["c5", "c4", "c3"]
+    assert [r["conv"] for r in history.search("q", limit=2)] == ["c5", "c4"]
+    assert [r["conv"] for r in history.search("")] == [f"c{i}" for i in range(5, -1, -1)]

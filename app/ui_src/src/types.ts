@@ -442,7 +442,7 @@ export interface AppSettings {
 export type WindowMode = 'normal' | 'maximized' | 'fullscreen'
 
 export interface StreamEventPayload {
-  type: 'delta' | 'done' | 'error' | 'status' | 'cleared' | 'quota' | 'models'
+  type: 'delta' | 'done' | 'error' | 'status' | 'cleared' | 'quota' | 'models' | 'plugins'
   presetId: string
   messageId?: string
   text?: string
@@ -452,6 +452,7 @@ export interface StreamEventPayload {
   statusText?: string
   quota?: QuotaGroup[]
   models?: ModelOption[]
+  plugins?: ExternalPluginMeta[]
 }
 
 export interface HostActionPayload {

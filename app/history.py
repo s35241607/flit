@@ -14,7 +14,7 @@ import threading
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any
 
 from storage import get_data_dir
 
@@ -56,11 +56,6 @@ def _read(path: Path) -> list[dict[str, Any]]:
     except OSError:
         pass
     return records
-
-
-def _records_newest_first() -> Iterator[dict[str, Any]]:
-    for path in _month_files_newest_first():
-        yield from reversed(_read(path))
 
 
 def _rewrite(path: Path, records: list[dict[str, Any]]) -> None:
@@ -128,22 +123,56 @@ def _snippet(text: str, query: str) -> str:
     return prefix + flat[start : start + SNIPPET_CHARS]
 
 
+def _parse(line: str) -> dict[str, Any] | None:
+    try:
+        rec = json.loads(line)
+    except ValueError:
+        return None  # a torn last line after a crash must not hide the rest
+    return rec if isinstance(rec, dict) and rec.get("conv") else None
+
+
+def _lines_newest_first(path: Path) -> list[str]:
+    try:
+        with path.open(encoding="utf-8") as fh:
+            return fh.readlines()[::-1]
+    except OSError:
+        return []
+
+
+# A query with none of these characters appears in a record's JSON line exactly as in
+# its fields (json.dumps escapes only them; sigma lowercases by context), so the raw
+# line can be tested before paying for json.loads.
+_UNSAFE_PREFILTER = set('"\\\u03a3\u03c3\u03c2') | {chr(c) for c in range(0x20)}
+
+
 def search(query: str = "", limit: int = 50) -> list[dict[str, Any]]:
     """Newest conversations first, one row per conversation: its latest turn that
     matches `query` (case-insensitive substring of question, answer or preset name).
-    An empty query lists the most recent conversations."""
+    An empty query lists the most recent conversations.
+
+    Files and lines are read newest first and reading stops once `limit` conversations
+    are found, so the common case (the newest few) never parses old months."""
     q = (query or "").strip().lower()
     limit = max(1, min(int(limit or 50), 200))
+    prefilter = bool(q) and not (set(q) & _UNSAFE_PREFILTER)
     best: dict[str, dict[str, Any]] = {}  # conv -> its newest matching turn
     with _lock:
-        for rec in _records_newest_first():
-            user = str(rec.get("user") or "")
-            assistant = str(rec.get("assistant") or "")
-            if q and q not in user.lower() and q not in assistant.lower() and q not in str(rec.get("presetName") or "").lower():
-                continue
-            prev = best.get(rec["conv"])
-            if prev is None or int(rec.get("ts") or 0) > int(prev.get("ts") or 0):
-                best[rec["conv"]] = rec
+        for path in _month_files_newest_first():
+            for line in _lines_newest_first(path):
+                if prefilter and q not in line.lower():
+                    continue
+                rec = _parse(line)
+                if rec is None:
+                    continue
+                user = str(rec.get("user") or "")
+                assistant = str(rec.get("assistant") or "")
+                if q and q not in user.lower() and q not in assistant.lower() and q not in str(rec.get("presetName") or "").lower():
+                    continue
+                prev = best.get(rec["conv"])
+                if prev is None or int(rec.get("ts") or 0) > int(prev.get("ts") or 0):
+                    best[rec["conv"]] = rec
+            if len(best) >= limit:
+                break  # older months can only add older conversations
     rows: list[dict[str, Any]] = []
     for rec in sorted(best.values(), key=lambda r: int(r.get("ts") or 0), reverse=True)[:limit]:
         user = str(rec.get("user") or "")
@@ -163,9 +192,21 @@ def search(query: str = "", limit: int = 50) -> list[dict[str, Any]]:
 
 
 def get_conversation(conv: str) -> list[dict[str, Any]]:
+    """Every turn of one conversation, oldest first. A continued conversation can span
+    months, so every file is scanned; only lines naming the id are parsed."""
     conv = str(conv or "")
+    if not conv:
+        return []
+    needle = json.dumps(conv, ensure_ascii=False)
+    turns: list[dict[str, Any]] = []
     with _lock:
-        turns = [r for path in _month_files_newest_first() for r in _read(path) if r["conv"] == conv]
+        for path in _month_files_newest_first():
+            for line in _lines_newest_first(path):
+                if needle not in line:
+                    continue
+                rec = _parse(line)
+                if rec is not None and rec["conv"] == conv:
+                    turns.append(rec)
     return sorted(turns, key=lambda r: r.get("ts", 0))
 
 

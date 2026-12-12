@@ -1170,6 +1170,10 @@ function handleStreamEvent(payload: StreamEventPayload) {
     models.value = payload.models
     return
   }
+  if (payload.type === 'plugins') {
+    if (Array.isArray(payload.plugins)) externalPlugins.value = payload.plugins
+    return
+  }
   const pid = payload.presetId
   if (payload.type === 'status') {
     if (payload.statusText === 'warming') warmStateByPreset[pid] = 'warming'

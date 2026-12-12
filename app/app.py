@@ -427,7 +427,9 @@ class FlitApp:
             get_trusted=lambda: dict(self.settings.get("trustedPlugins") or {}),
             set_trusted=self._set_trusted_plugins,
         )
-        self.external_plugins: list[dict[str, Any]] = self.plugin_manager.discover()
+        # Filled by run()'s background discovery: each trusted .py plugin costs a child
+        # process (up to 8 s), which must not hold up the window.
+        self.external_plugins: list[dict[str, Any]] = []
         self.show_signal = ShowSignalListener(on_show=self.show_window)
         self.selection_tooltip = FloatingSelectionTooltip(
             get_host_form=lambda: getattr(self.window, "native", None) if self.window else None,
@@ -1824,6 +1826,19 @@ class FlitApp:
             update_agy_async()
 
         threading.Thread(target=_load_models_and_quota, daemon=True, name="FlitModels").start()
+
+        def _discover_plugins() -> None:
+            try:
+                plugins = self.plugin_manager.discover()
+            except Exception:
+                log.exception("plugin discovery failed")
+                return
+            self.external_plugins = plugins
+            log.info("plugins discovered: %d", len(plugins))
+            # The UI may have asked for its initial state before this finished.
+            self._emit_to_js({"type": "plugins", "presetId": "", "plugins": plugins})
+
+        threading.Thread(target=_discover_plugins, daemon=True, name="FlitPlugins").start()
 
         ui_file = APP_DIR / "ui" / "index.html"
         if not ui_file.exists():
