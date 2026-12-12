@@ -238,6 +238,12 @@ class JsApi:
     def clear_session(self, preset_id: str) -> dict[str, Any]:
         return self._app.clear_session(preset_id)
 
+    def drop_last_turn(self, preset_id: str) -> dict[str, Any]:
+        return self._app.drop_last_turn(str(preset_id or ""))
+
+    def restore_context(self, preset_id: str, conv: str) -> dict[str, Any]:
+        return self._app.restore_context(str(preset_id or ""), str(conv or ""))
+
     def append_history(self, record: dict[str, Any]) -> bool:
         if not self._app.settings.get("saveHistory", True) or not isinstance(record, dict):
             return False
@@ -444,26 +450,20 @@ class FlitApp:
         )
 
     def _emit_to_js(self, payload: dict[str, Any]) -> None:
-        if not self.window:
-            return
-        try:
-            serialized = json.dumps(payload, ensure_ascii=True)
-            self.window.evaluate_js(
-                f"window.__flitEvent && window.__flitEvent({serialized});"
-            )
-        except Exception:
-            pass
+        self._call_page("__flitEvent", payload)
 
     def _emit_action_to_js(self, payload: dict[str, Any]) -> None:
+        self._call_page("__flitAction", payload)
+
+    def _call_page(self, fn: str, payload: dict[str, Any]) -> None:
         if not self.window:
             return
         try:
             serialized = json.dumps(payload, ensure_ascii=True)
-            self.window.evaluate_js(
-                f"window.__flitAction && window.__flitAction({serialized});"
-            )
-        except Exception:
-            pass
+            self.window.evaluate_js(f"window.{fn} && window.{fn}({serialized});")
+        except Exception as exc:
+            # Event type only: payloads carry reply text, which never goes to the log.
+            log.warning("%s to page failed: %s (%s)", fn, type(exc).__name__, payload.get("type"))
 
     def _find_preset(self, preset_id: str) -> dict[str, Any]:
         for preset in self.settings.get("presets", []):
@@ -875,6 +875,26 @@ class FlitApp:
         self.bridge.clear_session(preset_id, auto_clean=auto_clean)
         self.prewarm_preset(preset_id)
         return {"ok": True}
+
+    def drop_last_turn(self, preset_id: str) -> dict[str, Any]:
+        auto_clean = bool(self.settings.get("autoCleanConversations", True))
+        return {"ok": True, "dropped": self.bridge.drop_last_turn(preset_id, auto_clean=auto_clean)}
+
+    def restore_context(self, preset_id: str, conv: str) -> dict[str, Any]:
+        """Continue a saved conversation: its turns are read here from history (never
+        taken from the page) and become the preset's context in every engine."""
+        try:
+            turns = history.get_conversation(conv)
+        except Exception as exc:
+            log.exception("history read failed")
+            return {"ok": False, "error": str(exc)}
+        if not turns:
+            return {"ok": False, "error": "找不到這段對話"}
+        auto_clean = bool(self.settings.get("autoCleanConversations", True))
+        restored = self.bridge.restore_context(preset_id, turns, auto_clean=auto_clean)
+        self.prewarm_preset(preset_id)
+        log.info("restored %d turns into preset %s", restored, preset_id)
+        return {"ok": True, "turns": turns}
 
     def _reload_engine_models(self) -> None:
         """Re-list the non-agy models (the Gemini key decides which API models exist)."""

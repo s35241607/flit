@@ -354,6 +354,8 @@ export interface ChatMessage {
   error?: boolean
   durationSeconds?: number
   totalTokens?: number
+  /** Stopped by the user: the engine never kept this reply as context. */
+  stopped?: boolean
   timestamp: number
   /** User messages: what was actually sent, so the reply can be regenerated. */
   request?: { prompt: string; images?: ImageAttachment[] }
@@ -523,6 +525,11 @@ export interface PyWebViewApi {
   ) => Promise<{ ok: boolean; error?: string }>
   stop_generation: (presetId: string) => Promise<{ ok: boolean }>
   clear_session: (presetId: string) => Promise<{ ok: boolean }>
+  drop_last_turn: (presetId: string) => Promise<{ ok: boolean; dropped?: boolean }>
+  restore_context: (
+    presetId: string,
+    conv: string
+  ) => Promise<{ ok: boolean; turns?: HistoryTurn[]; error?: string }>
   append_history: (record: HistoryRecord) => Promise<boolean>
   search_history: (query: string, limit?: number) => Promise<HistoryRow[]>
   get_conversation: (conv: string) => Promise<HistoryTurn[]>

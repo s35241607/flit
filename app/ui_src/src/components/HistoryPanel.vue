@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
-import { ArrowLeft, Copy, CornerDownLeft, Search, Trash2 } from 'lucide-vue-next'
+import { ArrowLeft, Copy, CornerDownLeft, MessageSquareReply, Search, Trash2 } from 'lucide-vue-next'
 import type { HistoryRow, HistoryTurn } from '../types'
 import { callApi } from '../utils/bridge'
 import { renderMarkdown } from '../utils/markdown'
@@ -10,6 +10,7 @@ const emit = defineEmits<{
   (e: 'use-text', text: string): void
   (e: 'copy', text: string): void
   (e: 'open-url', url: string): void
+  (e: 'continue', conv: string, preset: string): void
 }>()
 
 const query = ref('')
@@ -142,6 +143,16 @@ function handleBodyClick(e: MouseEvent) {
         </button>
         <span class="hp-chip">{{ openRow?.presetName || openRow?.preset || '對話' }}</span>
         <span class="hp-conv-title">{{ openRow?.title }}</span>
+        <button
+          v-if="openConv && turns.length"
+          type="button"
+          class="hp-continue"
+          title="把這段對話載回聊天，接著問下去"
+          @click="emit('continue', openConv, openRow?.preset || turns[turns.length - 1].preset)"
+        >
+          <MessageSquareReply :size="12" />
+          繼續對話
+        </button>
       </div>
       <div class="hp-conv">
         <div v-for="(t, i) in turns" :key="i" class="hp-turn">
@@ -318,6 +329,27 @@ function handleBodyClick(e: MouseEvent) {
 .hp-del:hover {
   color: var(--danger);
   background: var(--danger-soft);
+}
+
+.hp-continue {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  white-space: nowrap;
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--skin-accent-soft);
+  border-radius: 6px;
+  background: var(--skin-accent-soft);
+  color: var(--skin-accent);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.hp-continue:hover {
+  border-color: var(--skin-accent);
 }
 
 .hp-icon-btn {

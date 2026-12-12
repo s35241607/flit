@@ -68,6 +68,8 @@ import {
   type AppSettings,
   type ChatMessage,
   type ExternalPluginMeta,
+  type HistoryRow,
+  type HistoryTurn,
   type HostActionPayload,
   type ImageAttachment,
   type InstantSuggestion,
@@ -97,6 +99,8 @@ const conversationIdByPreset = reactive<Record<string, string>>({})
 function newConversationId(): string {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
 }
+// Newest saved conversation per preset, offered as 繼續上次對話 in an empty chat.
+const lastConvByPreset = ref<Record<string, HistoryRow>>({})
 const historyByPreset = reactive<Record<string, string[]>>({})
 const historyCursorByPreset = reactive<Record<string, number>>({})
 
@@ -696,6 +700,65 @@ async function handleClear() {
   await callApi('clear_session', pid)
   showToast(`已清空「${activePreset.value.name}」`)
   focusInput()
+  void loadResumeCandidates()
+}
+
+async function loadResumeCandidates() {
+  if (!hasBridge() || !settings.value.saveHistory) {
+    lastConvByPreset.value = {}
+    return
+  }
+  const rows = (await callApi('search_history', '', 50)) ?? []
+  const next: Record<string, HistoryRow> = {}
+  for (const row of rows) if (row.preset && !next[row.preset]) next[row.preset] = row // newest first
+  lastConvByPreset.value = next
+}
+
+/** Saved conversation offered in the active preset's empty state, if any. */
+const resumeCandidate = computed(() => lastConvByPreset.value[activePreset.value.id] ?? null)
+
+function turnsToMessages(turns: HistoryTurn[]): ChatMessage[] {
+  const out: ChatMessage[] = []
+  turns.forEach((t, i) => {
+    const user = t.user || '（附件）'
+    out.push({
+      id: `h-u-${t.ts}-${i}`,
+      role: 'user',
+      content: user,
+      timestamp: t.ts,
+      // Text-only turns can be regenerated; attachments are not kept in history.
+      request: t.attachments?.length ? undefined : { prompt: user },
+    })
+    out.push({ id: `h-a-${t.ts}-${i}`, role: 'assistant', content: t.assistant, timestamp: t.ts })
+  })
+  return out
+}
+
+/** Continue a saved conversation: its turns fill the chat and become the engine's context. */
+async function continueConversation(conv: string, presetId: string) {
+  const pid = settings.value.presets.some((p) => p.id === presetId) ? presetId : activePreset.value.id
+  if (streamingByPreset[pid]) {
+    showToast('這個主題仍在回覆中，請稍候或先停止')
+    return
+  }
+  const res = await callApi('restore_context', pid, conv)
+  if (!res) return
+  if (!res.ok || !res.turns?.length) {
+    showToast(res.error || '無法載入這段對話')
+    return
+  }
+  stopSpeaking()
+  flushDeltas()
+  messagesByPreset[pid] = turnsToMessages(res.turns)
+  conversationIdByPreset[pid] = conv // new turns join the same saved conversation
+  warmStateByPreset[pid] = 'idle'
+  showHistory.value = false
+  if (settings.value.activePresetId !== pid) selectPreset(pid)
+  else {
+    scrollToBottom(true)
+    focusInput()
+  }
+  showToast(`已載入 ${res.turns.length} 則問答，可以接著問`)
 }
 
 function saveTurnToHistory(pid: string, reply: ChatMessage) {
@@ -951,6 +1014,7 @@ async function handleStop() {
   const last = list[list.length - 1]
   if (last && last.streaming) {
     last.streaming = false
+    last.stopped = true
     if (!last.content) last.content = '（已中止生成）'
   }
   streamingByPreset[pid] = false
@@ -1359,8 +1423,12 @@ async function handleRegenerate(assistantId: string) {
   const user = idx > 0 ? list[idx - 1] : undefined
   if (!user?.request || streamingByPreset[pid]) return
   stopSpeaking()
+  const replaced = list[idx]
   // Replace the last exchange with a fresh one carrying the same request.
   list.splice(idx - 1, 2)
+  // The engine kept the old answer as context (unless it failed or was stopped): drop it
+  // there too, or the next turn would still see the replaced reply.
+  if (!replaced.error && !replaced.stopped) await callApi('drop_last_turn', pid)
   await handleSend(user.request.prompt, {
     displayContent: user.content,
     actionLabel: user.actionLabel,
@@ -1677,6 +1745,7 @@ async function initBridge() {
     switchHotkeyError.value = state.switchHotkeyError ?? null
     glassSupported.value = state.glassSupported === true
     appVersion.value = typeof state.appVersion === 'string' ? state.appVersion : ''
+    void loadResumeCandidates()
     applyTheme()
     applyZoom()
     resizeTextarea()
@@ -1923,6 +1992,7 @@ onUnmounted(() => {
               v-if="showHistory"
               ref="historyPanelRef"
               @use-text="useHistoryText"
+              @continue="continueConversation"
               @copy="(t: string) => { void handleCopy(t); showToast('已複製回覆') }"
               @open-url="openMarkdownLink"
             />
@@ -2015,11 +2085,31 @@ onUnmounted(() => {
           </div>
         </div>
 
-        <div v-if="activePreset.starters && activePreset.starters.length" class="command-section">
+        <div
+          v-if="resumeCandidate || (activePreset.starters && activePreset.starters.length)"
+          class="command-section"
+        >
           <div class="section-label">快速開始</div>
           <div class="command-list">
             <button
-              v-for="s in activePreset.starters"
+              v-if="resumeCandidate"
+              type="button"
+              class="command-row"
+              :title="`繼續上次對話：${resumeCandidate.title}`"
+              @click="continueConversation(resumeCandidate.conv, resumeCandidate.preset)"
+            >
+              <span class="cmd-left">
+                <span class="cmd-icon">
+                  <History :size="12" />
+                </span>
+                <span class="cmd-text">繼續上次對話：{{ resumeCandidate.title }}</span>
+              </span>
+              <span class="cmd-return">
+                <CornerDownLeft :size="11" />
+              </span>
+            </button>
+            <button
+              v-for="s in activePreset.starters || []"
               :key="s"
               type="button"
               class="command-row"

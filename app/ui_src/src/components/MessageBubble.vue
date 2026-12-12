@@ -110,6 +110,10 @@ const stalledSeconds = computed(() => {
   return idle >= STALL_AFTER_MS ? Math.floor(idle / 1000) : 0
 })
 
+function formatTokens(n: number): string {
+  return n >= 10000 ? `${(n / 1000).toFixed(1)}k` : n.toLocaleString('en-US')
+}
+
 const isTranslatePreset = computed(() => props.presetId === 'translate')
 
 const parsed = computed(() => {
@@ -282,6 +286,9 @@ function handleMarkdownClick(event: MouseEvent) {
             <span class="assistant-label">{{ presetName }}</span>
             <span v-if="message.durationSeconds" class="meta-time">
               {{ message.durationSeconds.toFixed(1) }}s
+            </span>
+            <span v-if="message.totalTokens" class="meta-time" title="這一回合用掉的 token 數">
+              {{ formatTokens(message.totalTokens) }} tokens
             </span>
           </div>
 
@@ -762,6 +769,8 @@ html[data-motion='off'] .msg-block {
 }
 
 .meta-time {
+  white-space: nowrap;
+  flex-shrink: 0;
   font-family: var(--font-mono);
   font-size: 10.5px;
   color: var(--text-muted);

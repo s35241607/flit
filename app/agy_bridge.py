@@ -379,6 +379,28 @@ def _claude_api_user_content(text: str, attachments: list[dict[str, Any]]) -> li
     return blocks
 
 
+def _pop_last_pair(history: list[Any]) -> bool:
+    """Remove the newest user/assistant pair (any history shape). False if there is none."""
+    if len(history) < 2:
+        return False
+    del history[-2:]
+    return True
+
+
+def _text_turns(turns: list[dict[str, Any]]) -> list[tuple[str, str]]:
+    """History records -> (user, assistant) text pairs, newest HISTORY_MAX_TURNS kept."""
+    pairs: list[tuple[str, str]] = []
+    for t in turns:
+        user = str(t.get("user") or "").strip()
+        names = [str(n) for n in (t.get("attachments") or []) if n]
+        if names:
+            user = f"（附件：{', '.join(names)}）\n{user}".strip()
+        answer = str(t.get("assistant") or "").strip()
+        if answer:
+            pairs.append((user or "（附件）", answer))
+    return pairs[-HISTORY_MAX_TURNS:]
+
+
 def _codex_transcript(history: list[tuple[str, str]]) -> str:
     lines = []
     for role, body in history[-20:]:
@@ -435,6 +457,8 @@ class PresetSession:
     lock: threading.Lock = field(default_factory=threading.Lock)
     engine: str = ENGINE_AGY
     last_assistant_text: str = ""
+    # The user's text of the running turn, kept so a finished turn can join the transcript.
+    current_user_text: str = ""
 
 
 # Inline (selection action) sessions rotate: "__inline__" is a fresh, pre-initialised
@@ -539,6 +563,12 @@ class AgyBridge:
         self._anthropic_api_key = ""
         self._codex_histories: dict[str, list[tuple[str, str]]] = {}
         self._codex_procs: dict[str, subprocess.Popen[str]] = {}
+        # agy / Claude Code turns as plain text, replayed into the first message of a new
+        # process (after stop, idle reclaim, a model change or a restored conversation) so
+        # the engine's context always matches the conversation on screen.
+        self._transcripts: dict[str, list[tuple[str, str]]] = {}
+        # Engine of each preset's latest chat turn: decides which history drop_last_turn edits.
+        self._last_engine: dict[str, str] = {}
         self._inline_callbacks: dict[str, Callable[[str, str | None], None]] = {}
         self._inline_delta_callbacks: dict[str, Callable[[str], None]] = {}
         self._lock = threading.Lock()
@@ -751,6 +781,13 @@ class AgyBridge:
                 pass
             return
         if ok:
+            user_text, session.current_user_text = session.current_user_text, ""
+            if session.preset_id not in (INLINE_STANDBY, INLINE_RUN) and text.strip():
+                with self._lock:
+                    transcript = self._transcripts.setdefault(session.preset_id, [])
+                    transcript.append(("user", user_text or "（附件）"))
+                    transcript.append(("assistant", text))
+                    _trim_history(transcript)
             self._emit(
                 {
                     "type": "done",
@@ -900,7 +937,7 @@ class AgyBridge:
             tool_line = "Only use the Read tool if the user attaches local files (images, PDF or text) to inspect."
         elif engine == ENGINE_CODEX:
             tool_line = "Only read files from disk if the user attaches local files to inspect; never modify anything."
-        elif engine == ENGINE_CLAUDE_API:
+        elif engine in (ENGINE_CLAUDE_API, ENGINE_GEMINI_API):
             tool_line = "Attached files are included directly in the user's message."
         else:
             tool_line = (
@@ -989,7 +1026,8 @@ class AgyBridge:
                 )
         if text.strip():
             user_parts.append({"text": text})
-        history.append({"role": "user", "parts": user_parts})
+        user_turn: dict[str, Any] = {"role": "user", "parts": user_parts}
+        history.append(user_turn)
 
         def _stream() -> None:
             t0 = time.perf_counter()
@@ -1000,9 +1038,10 @@ class AgyBridge:
             body: dict[str, Any] = {
                 "contents": history,
                 "generationConfig": {"temperature": 0.7},
+                "systemInstruction": {
+                    "parts": [{"text": self._build_initial_instructions(system_prompt, ENGINE_GEMINI_API)}]
+                },
             }
-            if system_prompt.strip():
-                body["systemInstruction"] = {"parts": [{"text": system_prompt.strip()}]}
 
             req = urllib.request.Request(
                 url,
@@ -1014,6 +1053,7 @@ class AgyBridge:
                 method="POST",
             )
             acc = []
+            total_tokens: int | None = None
             try:
                 with urllib.request.urlopen(req, timeout=45) as resp:
                     for raw_line in resp:
@@ -1029,6 +1069,9 @@ class AgyBridge:
                             chunk = json.loads(payload_str)
                         except json.JSONDecodeError:
                             continue
+                        usage = chunk.get("usageMetadata") or {}
+                        if isinstance(usage.get("totalTokenCount"), int):
+                            total_tokens = usage["totalTokenCount"]
                         candidates = chunk.get("candidates") or []
                         if not candidates:
                             continue
@@ -1045,10 +1088,18 @@ class AgyBridge:
                                         "text": delta,
                                     }
                                 )
+                if cancel_ev.is_set():
+                    # Stopped: the page already closed the bubble; a partial answer
+                    # must not become context (or history) for the next turn.
+                    if history and history[-1] is user_turn:
+                        history.pop()
+                    return
                 full_text = "".join(acc)
                 if full_text:
                     history.append({"role": "model", "parts": [{"text": full_text}]})
                     _trim_history(history)
+                elif history and history[-1] is user_turn:
+                    history.pop()
                 self._emit(
                     {
                         "type": "done",
@@ -1056,11 +1107,12 @@ class AgyBridge:
                         "messageId": message_id,
                         "text": full_text,
                         "durationSeconds": round(time.perf_counter() - t0, 2),
+                        "totalTokens": total_tokens,
                     }
                 )
             except urllib.error.HTTPError as err:
                 err_body = err.read().decode("utf-8", errors="replace")[:300]
-                if history and history[-1].get("role") == "user":
+                if history and history[-1] is user_turn:
                     history.pop()
                 self._emit(
                     {
@@ -1071,7 +1123,7 @@ class AgyBridge:
                     }
                 )
             except Exception as exc:
-                if history and history[-1].get("role") == "user":
+                if history and history[-1] is user_turn:
                     history.pop()
                 self._emit(
                     {
@@ -1082,8 +1134,7 @@ class AgyBridge:
                     }
                 )
             finally:
-                with self._lock:
-                    self._api_busy.discard(preset_id)
+                self._end_external(preset_id)
 
         threading.Thread(target=_stream, daemon=True, name=f"GeminiApi-{preset_id}").start()
 
@@ -1467,6 +1518,7 @@ class AgyBridge:
         img_list = images or []
         engine = split_engine(model)[0]
         self._turn_log.start(message_id, preset_id, model)
+        self._last_engine[preset_id] = engine
         if engine == ENGINE_CLAUDE_API:
             self._send_via_claude_api(preset_id, message_id, text, system_prompt, model, img_list)
             return
@@ -1523,16 +1575,19 @@ class AgyBridge:
                     user_block = _attachment_prompt(saved_files, text, tool)
 
                     if not session.first_turn_sent:
-                        payload_text = (
-                            self._build_initial_instructions(system_prompt, session.engine)
-                            + f"\n\n[User Message]\n{user_block}"
-                        )
+                        with self._lock:
+                            earlier = list(self._transcripts.get(preset_id) or [])
+                        payload_text = self._build_initial_instructions(system_prompt, session.engine)
+                        if earlier:
+                            payload_text += f"\n\n[Conversation so far]\n{_codex_transcript(earlier)}"
+                        payload_text += f"\n\n[User Message]\n{user_block}"
                         session.first_turn_sent = True
                     else:
                         payload_text = user_block
 
                     session.busy = True
                     session.current_message_id = message_id
+                    session.current_user_text = text
                     session.turn_start_time = time.perf_counter()
                     session.last_activity = time.monotonic()
                     self._write_user(session, payload_text)
@@ -1765,7 +1820,60 @@ class AgyBridge:
         self._api_histories.pop(preset_id, None)
         self._claude_histories.pop(preset_id, None)
         self._codex_histories.pop(preset_id, None)
+        with self._lock:
+            self._transcripts.pop(preset_id, None)
+            self._last_engine.pop(preset_id, None)
         self.stop_generation(preset_id, auto_clean=auto_clean)
+
+    def drop_last_turn(self, preset_id: str, auto_clean: bool = True) -> bool:
+        """Forget the preset's newest finished exchange (the page is regenerating it).
+        Only the history of the engine that answered it changes. For agy / Claude Code
+        the process still remembers it, so it is ended: the next turn starts a new one
+        and replays the shortened transcript."""
+        engine = self._last_engine.get(preset_id)
+        stores: dict[str, dict[str, list[Any]]] = {
+            ENGINE_GEMINI_API: self._api_histories,
+            ENGINE_CLAUDE_API: self._claude_histories,
+            ENGINE_CODEX: self._codex_histories,
+        }
+        if engine in stores:
+            return _pop_last_pair(stores[engine].get(preset_id) or [])
+        stale: PresetSession | None = None
+        with self._lock:
+            if engine is None:
+                # Restored conversation with no turn sent yet: every store holds it.
+                for store in stores.values():
+                    _pop_last_pair(store.get(preset_id) or [])
+            dropped = _pop_last_pair(self._transcripts.get(preset_id) or [])
+            session = self._sessions.get(preset_id)
+            if session is not None and not session.busy:
+                stale = self._sessions.pop(preset_id)
+        if stale is not None:
+            self._terminate_session(stale, auto_clean=auto_clean)
+        return dropped
+
+    def restore_context(self, preset_id: str, turns: list[dict[str, Any]], auto_clean: bool = True) -> int:
+        """Start the preset over with an earlier conversation (history records) as its
+        context, in every engine's history shape. Returns the number of turns restored."""
+        self.clear_session(preset_id, auto_clean=auto_clean)
+        pairs = _text_turns(turns)
+        gemini: list[dict[str, Any]] = []
+        claude: list[dict[str, Any]] = []
+        plain: list[tuple[str, str]] = []
+        for user, answer in pairs:
+            gemini += [{"role": "user", "parts": [{"text": user}]}, {"role": "model", "parts": [{"text": answer}]}]
+            claude += [
+                {"role": "user", "content": [{"type": "text", "text": user}]},
+                {"role": "assistant", "content": [{"type": "text", "text": answer}]},
+            ]
+            plain += [("user", user), ("assistant", answer)]
+        if pairs:
+            self._api_histories[preset_id] = gemini
+            self._claude_histories[preset_id] = claude
+            self._codex_histories[preset_id] = list(plain)
+            with self._lock:
+                self._transcripts[preset_id] = list(plain)
+        return len(pairs)
 
     def cleanup_all(self, auto_clean: bool = True) -> None:
         self._stop_reaper.set()
@@ -1775,6 +1883,8 @@ class AgyBridge:
         self._claude_histories.clear()
         self._codex_histories.clear()
         with self._lock:
+            self._transcripts.clear()
+            self._last_engine.clear()
             codex_procs = list(self._codex_procs.values())
             self._codex_procs.clear()
             self._api_busy.clear()
