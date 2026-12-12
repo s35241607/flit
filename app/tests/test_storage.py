@@ -109,3 +109,42 @@ def test_only_three_corrupt_backups_are_kept(data_dir: Path) -> None:
     (data_dir / "settings.json").write_text("{bad", encoding="utf-8")
     storage.load_settings()
     assert len(list(data_dir.glob("settings.corrupt-*.json"))) == 3
+
+
+def test_settings_export_leaves_out_secrets_trust_and_machine_state() -> None:
+    current = {**storage.DEFAULT_SETTINGS, "geminiApiKey": "secret", "trustedPlugins": {"p.py": "abc"},
+               "launchAtLogin": True, "windowWidth": 900, "theme": "midnight"}
+    data = storage.export_payload(current)
+    assert data["format"] == storage.EXPORT_FORMAT
+    exported = data["settings"]
+    for key in ("geminiApiKey", "anthropicApiKey", "trustedPlugins", "launchAtLogin", "windowWidth", "windowHeight"):
+        assert key not in exported
+    assert exported["theme"] == "midnight"
+
+
+def test_settings_import_never_touches_secrets_or_trust() -> None:
+    current = {**storage.DEFAULT_SETTINGS, "trustedPlugins": {"p.py": "abc"}}
+    incoming = {
+        "format": "flit-settings",
+        "settings": {
+            "geminiApiKey": "stolen",
+            "anthropicApiKeyClear": True,
+            "trustedPlugins": {"evil.py": "000"},
+            "launchAtLogin": True,
+            "theme": "not-a-skin",
+            "uiZoom": 999,
+            "historyRetentionDays": 7,
+            "unknownKey": 1,
+        },
+    }
+    picked = storage.importable_settings(current, incoming)
+    assert set(picked) == {"theme", "uiZoom", "historyRetentionDays"}
+    assert picked["theme"] == "midnight"  # normalized like any saved value
+    assert picked["uiZoom"] == storage.clamp_ui_zoom(999)
+    assert current["trustedPlugins"] == {"p.py": "abc"}
+
+
+def test_settings_import_rejects_files_without_settings() -> None:
+    for bad in ([1, 2], {"settings": {"nope": 1}}, "text"):
+        with pytest.raises(ValueError):
+            storage.importable_settings(dict(storage.DEFAULT_SETTINGS), bad)

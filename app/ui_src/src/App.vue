@@ -60,6 +60,7 @@ import {
   revealStep,
   takeChars,
 } from './utils/motion'
+import { conversationToMarkdown, exportFileName, type ExportTurn } from './utils/conversationMarkdown'
 import { parseTranslation } from './utils/translationParser'
 import { stopSpeaking, toggleSpeak } from './utils/tts'
 import { DEFAULT_SELECTION_ACTIONS, DEFAULT_WEB_SHORTCUTS } from './utils/webShortcuts'
@@ -459,6 +460,7 @@ const {
   inputText,
   activePreset,
   handleClear,
+  handleExport,
   handleSend,
   handleCopy,
   openExternalUrl,
@@ -701,6 +703,46 @@ async function handleClear() {
   showToast(`已清空「${activePreset.value.name}」`)
   focusInput()
   void loadResumeCandidates()
+}
+
+async function saveExport(title: string, turns: ExportTurn[], presetName: string) {
+  if (!turns.length) {
+    showToast('目前沒有可匯出的對話')
+    return
+  }
+  const res = await callApi(
+    'save_text_file',
+    exportFileName(title),
+    conversationToMarkdown(title, turns, presetName)
+  )
+  if (!res || res.cancelled) return
+  showToast(res.ok ? `已匯出「${res.name}」` : res.error || '匯出失敗')
+}
+
+/** /export: the active chat as Markdown (local tool cards and failed replies left out). */
+async function handleExport() {
+  flushDeltas()
+  const list = messagesByPreset[activePreset.value.id] || []
+  const turns: ExportTurn[] = []
+  list.forEach((m, i) => {
+    const prev = list[i - 1]
+    if (m.role !== 'assistant' || m.error || m.toolResult || !m.content.trim() || prev?.role !== 'user') return
+    turns.push({
+      user: prev.content,
+      assistant: m.content,
+      ts: m.timestamp,
+      attachments: prev.images?.map((a) => a.name),
+    })
+  })
+  if (!hasBridge()) {
+    showToast('匯出需要在 Flit 主程式中使用')
+    return
+  }
+  await saveExport(turns[0]?.user.split('\n')[0] || activePreset.value.name, turns, activePreset.value.name)
+}
+
+function exportHistoryConversation(title: string, turns: HistoryTurn[]) {
+  void saveExport(title, turns, turns[turns.length - 1]?.presetName || '')
 }
 
 async function loadResumeCandidates() {
@@ -1274,6 +1316,11 @@ function handleHostAction(payload: HostActionPayload) {
   }
   if (payload.type === 'openWindowSwitcher') {
     windowSwitcher.openFromHotkey(Boolean(payload.refresh))
+    return
+  }
+  if (payload.type === 'openSettings') {
+    showHistory.value = false
+    showSettings.value = true
     return
   }
   if (payload.type === 'runSelectionAction') {
@@ -1997,6 +2044,7 @@ onUnmounted(() => {
               ref="historyPanelRef"
               @use-text="useHistoryText"
               @continue="continueConversation"
+              @export="exportHistoryConversation"
               @copy="(t: string) => { void handleCopy(t); showToast('已複製回覆') }"
               @open-url="openMarkdownLink"
             />

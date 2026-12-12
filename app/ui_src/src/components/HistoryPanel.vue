@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
-import { ArrowLeft, Copy, CornerDownLeft, MessageSquareReply, Search, Trash2 } from 'lucide-vue-next'
+import { ArrowLeft, Copy, CornerDownLeft, Download, MessageSquareReply, Search, Trash2 } from 'lucide-vue-next'
 import type { HistoryRow, HistoryTurn } from '../types'
 import { callApi } from '../utils/bridge'
 import { renderMarkdown } from '../utils/markdown'
@@ -11,6 +11,7 @@ const emit = defineEmits<{
   (e: 'copy', text: string): void
   (e: 'open-url', url: string): void
   (e: 'continue', conv: string, preset: string): void
+  (e: 'export', title: string, turns: HistoryTurn[]): void
 }>()
 
 const query = ref('')
@@ -143,6 +144,16 @@ function handleBodyClick(e: MouseEvent) {
         </button>
         <span class="hp-chip">{{ openRow?.presetName || openRow?.preset || '對話' }}</span>
         <span class="hp-conv-title">{{ openRow?.title }}</span>
+        <button
+          v-if="turns.length"
+          type="button"
+          class="hp-icon-btn"
+          title="匯出成 Markdown 檔"
+          aria-label="匯出成 Markdown 檔"
+          @click="emit('export', openRow?.title || turns[0].user || '對話', turns)"
+        >
+          <Download :size="13" />
+        </button>
         <button
           v-if="openConv && turns.length"
           type="button"

@@ -332,6 +332,15 @@ export interface HistoryRecord {
 
 export type HistoryTurn = HistoryRecord
 
+/** save_text_file / export_settings: the user picks the path in a native save dialog. */
+export interface FileExportResult {
+  ok: boolean
+  cancelled?: boolean
+  error?: string
+  /** File name written (no folder). */
+  name?: string
+}
+
 /** search_history result: one row per conversation, its latest matching turn. */
 export interface HistoryRow {
   conv: string
@@ -462,6 +471,7 @@ export interface HostActionPayload {
     | 'runSelectionAction'
     | 'continueSelectionResult'
     | 'openWindowSwitcher'
+    | 'openSettings'
   text?: string
   actionId?: string
   /** continueSelectionResult: the tooltip result and the action that produced it */
@@ -527,6 +537,14 @@ export interface PyWebViewApi {
   stop_generation: (presetId: string) => Promise<{ ok: boolean }>
   clear_session: (presetId: string) => Promise<{ ok: boolean }>
   drop_last_turn: (presetId: string) => Promise<{ ok: boolean; dropped?: boolean }>
+  save_text_file: (suggestedName: string, text: string) => Promise<FileExportResult>
+  export_settings: () => Promise<FileExportResult>
+  import_settings: () => Promise<{
+    ok: boolean
+    cancelled?: boolean
+    error?: string
+    settings?: Partial<AppSettings>
+  }>
   restore_context: (
     presetId: string,
     conv: string

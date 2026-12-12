@@ -590,6 +590,31 @@ def _normalize(settings: dict[str, Any]) -> dict[str, Any]:
     return settings
 
 
+# Never taken from (or written to) a settings export: secrets, plugin trust (granted only
+# through trust_plugin()), launch at login (a system change) and this screen's window size.
+TRANSFER_EXCLUDED = frozenset({*SECRET_KEYS, "trustedPlugins", "launchAtLogin", "windowWidth", "windowHeight"})
+EXPORT_FORMAT = "flit-settings"
+
+
+def export_payload(settings: dict[str, Any]) -> dict[str, Any]:
+    data = {k: copy.deepcopy(v) for k, v in settings.items() if k not in TRANSFER_EXCLUDED}
+    return {"format": EXPORT_FORMAT, "version": 1, "settings": data}
+
+
+def importable_settings(current: dict[str, Any], data: Any) -> dict[str, Any]:
+    """The fields of an exported settings file (or a bare settings.json) that may be
+    applied, already passed through _normalize(). Raises ValueError when none are."""
+    if isinstance(data, dict) and isinstance(data.get("settings"), dict):
+        data = data["settings"]
+    if not isinstance(data, dict):
+        raise ValueError("這不是 Flit 的設定檔")
+    picked = {k: v for k, v in data.items() if k in current and k not in TRANSFER_EXCLUDED}
+    if not picked:
+        raise ValueError("檔案裡沒有可匯入的設定")
+    merged = _normalize({**copy.deepcopy(current), **copy.deepcopy(picked)})
+    return {k: merged[k] for k in picked}
+
+
 def load_settings() -> dict[str, Any]:
     path = settings_path()
     data = copy.deepcopy(DEFAULT_SETTINGS)

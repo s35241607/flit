@@ -2,6 +2,7 @@
 import { ref } from 'vue'
 import {
   AppWindow,
+  ArchiveRestore,
   History,
   KeyRound,
   Keyboard,
@@ -61,6 +62,25 @@ async function clearAllHistory() {
   clearArmed.value = false
   const res = await callApi('delete_history', 'all')
   if (res?.ok) clearNote.value = `已刪除 ${res.removed ?? 0} 筆紀錄`
+}
+
+// Import fills the draft (applied on 儲存 like any edit); export writes the saved settings.
+// Neither carries API keys, plugin trust, launch at login or the window size.
+const transferNote = ref('')
+async function exportSettings() {
+  const res = await callApi('export_settings')
+  if (!res || res.cancelled) return
+  transferNote.value = res.ok ? `已匯出「${res.name}」` : res.error || '匯出失敗'
+}
+async function importSettings() {
+  const res = await callApi('import_settings')
+  if (!res || res.cancelled) return
+  if (!res.ok || !res.settings) {
+    transferNote.value = res.error || '匯入失敗'
+    return
+  }
+  Object.assign(draft.value, res.settings)
+  transferNote.value = `已載入 ${Object.keys(res.settings).length} 項設定，按「儲存」後套用`
 }
 
 const idleOptions: SelectOption[] = [
@@ -235,6 +255,18 @@ const idleOptions: SelectOption[] = [
           </button>
           <small v-if="clearNote" class="history-note">{{ clearNote }}</small>
         </div>
+      </div>
+
+      <div class="field transfer-row">
+        <span class="label-inline">
+          <ArchiveRestore :size="12" />
+          備份與還原（不含 API 金鑰與外掛信任）
+        </span>
+        <span class="api-input-row">
+          <button type="button" class="btn-secondary api-clear-btn" @click="exportSettings">匯出已儲存的設定</button>
+          <button type="button" class="btn-secondary api-clear-btn" @click="importSettings">從檔案匯入…</button>
+        </span>
+        <small v-if="transferNote" class="history-note">{{ transferNote }}</small>
       </div>
 
       <label class="field api-box">

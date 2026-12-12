@@ -76,6 +76,8 @@ from hotkey import (
 from plugin_loader import PluginManager
 from selection_tooltip import FloatingSelectionTooltip, resolve_motion, system_reduced_motion
 from storage import (
+    export_payload,
+    importable_settings,
     clamp_ui_zoom,
     get_data_dir,
     get_plugins_dir,
@@ -172,6 +174,14 @@ def _pythonw_path() -> Path:
     return windowless if windowless.exists() else exe
 
 
+MAX_EXPORT_BYTES = 20 * 1024 * 1024
+MAX_IMPORT_BYTES = 1024 * 1024
+EXPORT_FILE_TYPES: dict[str, tuple[str, ...]] = {
+    ".md": ("Markdown (*.md)",),
+    ".json": ("JSON (*.json)",),
+}
+
+
 class TrayIcon(pystray.Icon):
     """pystray's icon, but the tray image comes from app.ico at the small-icon size for
     this DPI. pystray would save its PIL image as an .ico and let Windows scale a
@@ -240,6 +250,15 @@ class JsApi:
 
     def drop_last_turn(self, preset_id: str) -> dict[str, Any]:
         return self._app.drop_last_turn(str(preset_id or ""))
+
+    def save_text_file(self, suggested_name: str, text: str) -> dict[str, Any]:
+        return self._app.save_text_file(str(suggested_name or ""), str(text or ""))
+
+    def export_settings(self) -> dict[str, Any]:
+        return self._app.export_settings()
+
+    def import_settings(self) -> dict[str, Any]:
+        return self._app.import_settings()
 
     def restore_context(self, preset_id: str, conv: str) -> dict[str, Any]:
         return self._app.restore_context(str(preset_id or ""), str(conv or ""))
@@ -877,6 +896,74 @@ class FlitApp:
         self.bridge.clear_session(preset_id, auto_clean=auto_clean)
         self.prewarm_preset(preset_id)
         return {"ok": True}
+
+    def _pick_file(self, dialog: int, save_filename: str = "", file_types: tuple[str, ...] = ()) -> Path | None:
+        """A native open / save dialog; the user picks the path (the page never names one)."""
+        if not self.window:
+            return None
+        self.set_file_dialog_open(True)
+        try:
+            res = self.window.create_file_dialog(dialog, save_filename=save_filename, file_types=file_types)
+        finally:
+            self.set_file_dialog_open(False)
+        if not res:
+            return None
+        picked = res[0] if isinstance(res, (list, tuple)) else res
+        return Path(str(picked)) if picked else None
+
+    def _write_export(self, suggested_name: str, data: bytes, ext: str) -> dict[str, Any]:
+        name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", Path(suggested_name).name).strip(" .")[:120]
+        if not name.lower().endswith(ext):
+            name = f"{name or 'flit'}{ext}"
+        try:
+            target = self._pick_file(webview.FileDialog.SAVE, name, EXPORT_FILE_TYPES[ext])
+        except Exception as exc:
+            log.exception("save dialog failed")
+            return {"ok": False, "error": str(exc)}
+        if target is None:
+            return {"ok": False, "cancelled": True}
+        if target.suffix.lower() != ext:
+            target = target.with_name(target.name + ext)
+        try:
+            target.write_bytes(data)
+        except OSError as exc:
+            return {"ok": False, "error": f"無法寫入檔案：{exc.strerror or exc}"}
+        log.info("exported %d bytes (%s)", len(data), ext)  # no path: it holds the user name
+        return {"ok": True, "name": target.name}
+
+    def save_text_file(self, suggested_name: str, text: str) -> dict[str, Any]:
+        ext = Path(suggested_name).suffix.lower()
+        if ext not in EXPORT_FILE_TYPES:
+            return {"ok": False, "error": "只能匯出 .md 或 .json"}
+        data = text.encode("utf-8")
+        if len(data) > MAX_EXPORT_BYTES:
+            return {"ok": False, "error": "內容太大，無法匯出"}
+        return self._write_export(suggested_name, data, ext)
+
+    def export_settings(self) -> dict[str, Any]:
+        data = json.dumps(export_payload(self.settings), ensure_ascii=False, indent=2).encode("utf-8")
+        return self._write_export(f"Flit-settings-{time.strftime('%Y%m%d')}.json", data, ".json")
+
+    def import_settings(self) -> dict[str, Any]:
+        """Read a settings export; the page puts the result in its Settings draft, so it
+        applies only when the user presses 儲存 (which keeps keys and plugin trust)."""
+        try:
+            path = self._pick_file(webview.FileDialog.OPEN, file_types=EXPORT_FILE_TYPES[".json"])
+        except Exception as exc:
+            log.exception("open dialog failed")
+            return {"ok": False, "error": str(exc)}
+        if path is None:
+            return {"ok": False, "cancelled": True}
+        try:
+            if path.stat().st_size > MAX_IMPORT_BYTES:
+                return {"ok": False, "error": "檔案太大，不像是 Flit 的設定檔"}
+            data = json.loads(path.read_text(encoding="utf-8-sig"))
+            picked = importable_settings(self.settings, data)
+        except (OSError, UnicodeDecodeError, ValueError) as exc:
+            msg = str(exc) if isinstance(exc, ValueError) and not isinstance(exc, json.JSONDecodeError) else ""
+            return {"ok": False, "error": msg or "這不是 Flit 的設定檔"}
+        log.info("settings import read: %d fields", len(picked))
+        return {"ok": True, "settings": picked}
 
     def drop_last_turn(self, preset_id: str) -> dict[str, Any]:
         auto_clean = bool(self.settings.get("autoCleanConversations", True))
@@ -1773,8 +1860,21 @@ class FlitApp:
         def _quit(_icon: pystray.Icon, _item: pystray.MenuItem) -> None:
             self.shutdown()
 
+        def _settings(_icon: pystray.Icon, _item: pystray.MenuItem) -> None:
+            if not self.visible:
+                self.show_window()
+            self._emit_action_to_js({"type": "openSettings"})
+
+        def _data_folder(_icon: pystray.Icon, _item: pystray.MenuItem) -> None:
+            try:
+                os.startfile(str(get_data_dir()))
+            except OSError:
+                log.exception("opening the data folder failed")
+
         menu = pystray.Menu(
             pystray.MenuItem("顯示 / 隱藏 Flit", _toggle, default=True),
+            pystray.MenuItem("設定…", _settings),
+            pystray.MenuItem("開啟資料夾（設定、紀錄、外掛）", _data_folder),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("結束 Flit", _quit),
         )

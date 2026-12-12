@@ -1606,6 +1606,12 @@
 .qc-settings .api-clear-btn {
   height: 28px;
   padding: 0 10px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.qc-settings .transfer-row .api-input-row {
+  flex-wrap: wrap;
 }
 
 .qc-settings .hint-error {

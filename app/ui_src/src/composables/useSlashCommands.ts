@@ -38,6 +38,7 @@ export interface SlashCommandDeps {
   inputText: Ref<string>
   activePreset: ComputedRef<Preset>
   handleClear: () => Promise<void>
+  handleExport: () => Promise<void>
   handleSend: (prefill?: string, options?: { displayContent?: string; actionLabel?: string }) => Promise<void>
   handleCopy: (text: string) => Promise<void>
   openExternalUrl: (url: string, label?: string) => Promise<void>
@@ -60,6 +61,7 @@ export function useSlashCommands(deps: SlashCommandDeps) {
     inputText,
     activePreset,
     handleClear,
+    handleExport,
     handleSend,
     handleCopy,
     openExternalUrl,
@@ -267,6 +269,16 @@ export function useSlashCommands(deps: SlashCommandDeps) {
       })
     }
 
+    if (cmd && 'export'.startsWith(cmd)) {
+      items.push({
+        id: 'builtin-export',
+        kind: 'builtin',
+        cmd: 'export',
+        title: '匯出目前對話',
+        subtitle: `把「${activePreset.value.name}」的對話存成 Markdown 檔`,
+      })
+    }
+
     // 5. Built-in window switcher: first when its name is typed in full, so Enter opens it
     const swCmd = windowSwitcherCommand.value
     if (swCmd && (!cmd || ['w', 'win', 'window'].some((a) => a.startsWith(cmd)) || '切換視窗'.includes(cmd))) {
@@ -414,6 +426,12 @@ export function useSlashCommands(deps: SlashCommandDeps) {
       await handleClear()
       return
     }
+    if (item.kind === 'builtin' && item.cmd === 'export') {
+      inputText.value = ''
+      resizeTextarea()
+      await handleExport()
+      return
+    }
     if (item.id === SWITCHER_ITEM_ID) {
       inputText.value = `/${item.cmd} ` // "/w " + query is the switcher's search box
       resizeTextarea()
@@ -474,6 +492,12 @@ export function useSlashCommands(deps: SlashCommandDeps) {
 
     if (cmd === 'clear') {
       await handleClear()
+      return true
+    }
+    if (cmd === 'export') {
+      inputText.value = ''
+      resizeTextarea()
+      await handleExport()
       return true
     }
 
