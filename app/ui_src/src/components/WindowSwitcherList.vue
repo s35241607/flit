@@ -171,13 +171,6 @@ onBeforeUnmount(() => boundObserver?.disconnect())
   overflow: hidden;
 }
 
-@supports (corner-shape: squircle) {
-  .ws-panel {
-    border-radius: 16px;
-    corner-shape: squircle;
-  }
-}
-
 .ws-list {
   position: relative;
   isolation: isolate;

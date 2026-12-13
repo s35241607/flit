@@ -37,6 +37,26 @@ foreach ($p in @($hit | Sort-Object { if ($_.CommandLine -like '*launcher.py*') 
     Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue
 }
 Start-Sleep -Milliseconds 500
+# Flit's WebView2 processes (profile in $DataDir\webview) leave soon after Flit; wait so
+# -RemoveData can delete the profile, and stop any straggler.
+$profileDir = Join-Path $DataDir 'webview'
+function Wait-FlitWebViewGone([double]$Seconds) {
+    # The WebView2 processes still on Flit's profile after waiting up to $Seconds for them.
+    $deadline = (Get-Date).AddSeconds($Seconds)
+    while ($true) {
+        $left = @(Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" | Where-Object {
+            $_.CommandLine -and $_.CommandLine.IndexOf($profileDir, [StringComparison]::OrdinalIgnoreCase) -ge 0
+        })
+        if ($left.Count -eq 0 -or (Get-Date) -ge $deadline) { return $left }
+        Start-Sleep -Milliseconds 200
+    }
+}
+$left = @(Wait-FlitWebViewGone 5)
+if ($left.Count -gt 0) {
+    foreach ($p in $left) { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue }
+    # Stop-Process returns before the process is gone.
+    [void](Wait-FlitWebViewGone 5)
+}
 
 foreach ($file in $Shortcut, $StartupEntry) {
     if (Test-Path $file) { Remove-Item $file -Force; Write-Host "  已刪除 $file" }

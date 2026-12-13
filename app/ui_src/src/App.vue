@@ -63,6 +63,7 @@ import {
   takeChars,
 } from './utils/motion'
 import { conversationToMarkdown, exportFileName, type ExportTurn } from './utils/conversationMarkdown'
+import { composerTextOrigin, planSendFlight } from './utils/sendFlight'
 import { parseTranslation } from './utils/translationParser'
 import { stopSpeaking, toggleSpeak } from './utils/tts'
 import { DEFAULT_SELECTION_ACTIONS, DEFAULT_WEB_SHORTCUTS } from './utils/webShortcuts'
@@ -361,6 +362,7 @@ function handleWillHide(): number {
   // Shown again, Flit opens on the chat with the draft back, not on the switcher.
   const leftSwitcher = windowSwitcher.active.value
   windowSwitcher.exit()
+  warmSlashPaletteWhenHidden()
   const root = document.documentElement
   root.dataset.paused = ''
   if (effectiveMotion.value === 'off') return leftSwitcher ? 1 : 0
@@ -451,6 +453,7 @@ const {
   slashActiveIdx,
   slashPaletteRef,
   slashPaletteItems,
+  slashWarm,
   windowSwitcherCommand,
   windowSwitcherQuery,
   instantSuggestions,
@@ -610,24 +613,38 @@ function selectPreset(id: string) {
 }
 
 
-// Sliding highlights (full motion; CSS hides them otherwise): one box glides between
-// preset tabs, another between rows of the / palette. offsetLeft / offsetTop are in
-// the same zoomed layout space as the box, so they stay right at any UI zoom.
+// Sliding highlights (full motion; CSS hides them otherwise): one box stretches between
+// preset tabs, another glides between rows of the / palette.
+//
+// The tab box is a rubber band: its left and right edges spring on their own, and the edge
+// on the side it moves toward leaves 70ms before the other (.lead-right / .lead-left).
+// It sits in a zero-width track at the strip's start, so both offsets count from there
+// (right = -(tab's right edge)) and the strip's own width, which changes with the window
+// and the model name beside it, never moves it. offsetLeft / offsetWidth are in the same
+// zoomed layout space as the box, so it stays right at any UI zoom.
 const presetStripRef = ref<HTMLElement | null>(null)
-const tabIndicator = reactive({ x: 0, y: 0, w: 0, h: 0, ready: false })
+const tabIndicatorRef = ref<HTMLElement | null>(null)
+const tabIndicatorReady = ref(false)
 let tabObserver: ResizeObserver | null = null
+let tabLeft = 0
 
 function updateTabIndicator() {
+  const box = tabIndicatorRef.value
   const tab = presetStripRef.value?.querySelector<HTMLElement>('.preset-tab.active')
-  if (!tab) {
-    tabIndicator.ready = false
+  if (!box || !tab) {
+    tabIndicatorReady.value = false
     return
   }
-  tabIndicator.x = tab.offsetLeft
-  tabIndicator.y = tab.offsetTop
-  tabIndicator.w = tab.offsetWidth
-  tabIndicator.h = tab.offsetHeight
-  tabIndicator.ready = true
+  const left = tab.offsetLeft
+  const first = !tabIndicatorReady.value
+  box.classList.toggle('lead-right', !first && left > tabLeft)
+  box.classList.toggle('lead-left', !first && left < tabLeft)
+  box.style.left = `${left}px`
+  box.style.right = `${-(left + tab.offsetWidth)}px`
+  box.style.top = `${tab.offsetTop}px`
+  box.style.height = `${tab.offsetHeight}px`
+  tabLeft = left
+  tabIndicatorReady.value = true
 }
 
 // A tab changes size when its busy dot appears or the zoom changes, and that moves the
@@ -639,6 +656,26 @@ function observePresetTabs() {
   tabObserver.disconnect()
   strip.querySelectorAll('.preset-tab').forEach((el) => tabObserver?.observe(el))
 }
+
+// Full motion: after a switch the new preset's content slides in from the side of its
+// tab (the new tab to the right: from the right). Cleared once it has played, and by a
+// send, so the first message of a conversation does not slide in with it.
+const presetSlide = ref<'' | 'left' | 'right'>('')
+let presetSlideTimer = 0
+
+watch(
+  () => settings.value.activePresetId,
+  (id, old) => {
+    if (!old || id === old || effectiveMotion.value !== 'full') return
+    const ids = settings.value.presets.map((p) => p.id)
+    const from = ids.indexOf(old)
+    const to = ids.indexOf(id)
+    if (from < 0 || to < 0) return
+    presetSlide.value = to > from ? 'right' : 'left'
+    window.clearTimeout(presetSlideTimer)
+    presetSlideTimer = window.setTimeout(() => (presetSlide.value = ''), 600)
+  }
+)
 
 watch(
   () => [
@@ -661,6 +698,36 @@ watch(
   () => placeSlashGlide(slashPaletteRef.value?.querySelector<HTMLElement>('.slash-row.active')),
   { flush: 'post' }
 )
+
+// The palette's first open shapes some 700 characters in fonts and sizes nothing else on
+// the page has used: about 35 ms of layout in WebView2, once per launch (every new glyph
+// is measured on first use). Laying it out once, unseen, while the window is hidden fills
+// those caches, which outlive the copy and the hiding: the first real open costs ~1 ms.
+let slashWarmed = false
+function warmSlashPalette() {
+  if (slashWarmed || switcherActive.value) return
+  if (slashPaletteItems.value.length > 0) {
+    slashWarmed = true // open right now, so laid out already
+    return
+  }
+  slashWarm.value = true
+  void nextTick(() => {
+    // Rendered with every row and invisible (.slash-warm): reading its size lays it out.
+    if (slashPaletteRef.value) {
+      void slashPaletteRef.value.offsetHeight
+      slashWarmed = true
+    }
+    slashWarm.value = false
+  })
+}
+
+/** Warms the palette once the window has gone (handleWillHide), if nothing did yet. */
+function warmSlashPaletteWhenHidden() {
+  if (slashWarmed) return
+  window.setTimeout(() => {
+    if (windowHidden) warmSlashPalette()
+  }, 250)
+}
 
 // The keycaps of a bottom-bar hint light up when their shortcut is pressed.
 const flashingHint = ref('')
@@ -910,6 +977,11 @@ async function handleReloadPlugins() {
 }
 
 
+// The composer's placeholder waits until the sent text has flown off (it would show
+// through the departing text) and then fades in.
+const composerSent = ref(false)
+let composerSentTimer = 0
+
 async function handleSend(
   prefill?: string,
   options?: { displayContent?: string; actionLabel?: string; images?: ImageAttachment[] }
@@ -981,6 +1053,19 @@ async function handleSend(
 
   if (!messagesByPreset[pid]) messagesByPreset[pid] = []
 
+  // Full motion: typed text flies from the composer into its bubble. Measured before the
+  // composer is cleared; not for prefilled sends, attachments or a selection the typed
+  // text was an instruction for (the bubble then shows other text).
+  const flight =
+    prefill === undefined &&
+    !attached.length &&
+    !actionLabel &&
+    effectiveMotion.value === 'full' &&
+    !windowHidden &&
+    textareaRef.value
+      ? composerTextOrigin(textareaRef.value)
+      : null
+
   const userMsg: ChatMessage = {
     id: `u-${Date.now()}`,
     role: 'user',
@@ -999,6 +1084,13 @@ async function handleSend(
     timestamp: Date.now(),
   }
 
+  presetSlide.value = ''
+  if (flight) {
+    planSendFlight(userMsg.id, assistantMsgId, flight)
+    composerSent.value = true
+    window.clearTimeout(composerSentTimer)
+    composerSentTimer = window.setTimeout(() => (composerSent.value = false), 320)
+  }
   messagesByPreset[pid].push(userMsg, assistantMsg)
   streamingByPreset[pid] = true
   needsLogin.value = false
@@ -1790,6 +1882,10 @@ async function initBridge() {
     applyZoom()
     resizeTextarea()
     focusInput()
+    // Started hidden (at login), the window has no focus: warm the palette now, unseen.
+    window.setTimeout(() => {
+      if (!document.hasFocus()) warmSlashPalette()
+    }, 1500)
   } catch (err) {
     // Keep running on the built-in defaults, but say so instead of failing silently.
     console.error('initBridge failed', err)
@@ -1885,15 +1981,9 @@ onUnmounted(() => {
     <!-- Top Header (Draggable) -->
     <header class="topbar pywebview-drag-region" @dblclick="handleTopbarDblclick">
       <div ref="presetStripRef" class="preset-strip">
-        <span
-          v-show="tabIndicator.ready"
-          class="tab-indicator"
-          :style="{
-            width: `${tabIndicator.w}px`,
-            height: `${tabIndicator.h}px`,
-            transform: `translate(${tabIndicator.x}px, ${tabIndicator.y}px)`,
-          }"
-        />
+        <span class="tab-track" aria-hidden="true">
+          <span v-show="tabIndicatorReady" ref="tabIndicatorRef" class="tab-indicator" />
+        </span>
         <button
           v-for="(preset, index) in settings.presets"
           :key="preset.id"
@@ -2115,7 +2205,12 @@ onUnmounted(() => {
 
     <!-- Chat Area -->
     <main ref="chatScrollRef" class="chat-canvas qc-edge-fade" @scroll.passive="handleChatScroll">
-      <div v-if="currentMessages.length === 0" class="empty-state">
+      <div
+        v-if="currentMessages.length === 0"
+        :key="`empty-${activePreset.id}`"
+        class="empty-state"
+        :class="presetSlide && `qc-slide-${presetSlide}`"
+      >
         <div class="hero-row">
           <div class="hero-squircle">
             <PresetIcon :name="activePreset.icon" :size="19" :stroke-width="1.9" />
@@ -2170,7 +2265,12 @@ onUnmounted(() => {
         </div>
       </div>
 
-      <div v-else class="messages-list">
+      <div
+        v-else
+        :key="`list-${activePreset.id}`"
+        class="messages-list"
+        :class="presetSlide && `qc-slide-${presetSlide}`"
+      >
         <MessageBubble
           v-for="msg in currentMessages"
           :key="msg.id"
@@ -2235,6 +2335,7 @@ onUnmounted(() => {
         v-else-if="slashPaletteItems.length > 0"
         ref="slashPaletteRef"
         class="slash-palette qc-pop-in-up"
+        :class="{ 'slash-warm': slashWarm }"
       >
         <span
           class="qc-glide"
@@ -2347,8 +2448,14 @@ onUnmounted(() => {
 
       <div
         class="composer-box"
-        :class="{ multiline: isMultiline, generating: isStreaming, 'just-done': justDone }"
+        :class="{
+          multiline: isMultiline,
+          generating: isStreaming,
+          'just-done': justDone,
+          'qc-sent': composerSent,
+        }"
       >
+        <span v-if="justDone && !isStreaming" class="composer-sheen" aria-hidden="true"></span>
         <input
           ref="fileInputRef"
           type="file"
@@ -2612,21 +2719,38 @@ html[data-motion='reduced'][data-enter='run'] .shell {
   min-width: 0;
 }
 
-/* Full motion: the active-tab background is one box gliding between tabs. */
-.tab-indicator {
-  display: none;
+/* Full motion: the active-tab background is one box that stretches to the next tab like
+   a rubber band (updateTabIndicator sets left / right / top / height). Its offsets count
+   from a zero-width track at the strip's start, so the strip's width never moves it. */
+.tab-track {
   position: absolute;
   top: 0;
   left: 0;
+  width: 0;
+  height: 0;
   z-index: -1;
+}
+
+.tab-indicator {
+  display: none;
+  position: absolute;
   border-radius: 8px;
   background: var(--bg-active);
   border: 1px solid var(--border-subtle);
   box-shadow: var(--specular);
   pointer-events: none;
   transition:
-    transform var(--dur-glide) var(--glide),
-    width var(--dur-glide) var(--glide);
+    left var(--dur-spring) var(--spring),
+    right var(--dur-spring) var(--spring);
+}
+
+/* The edge on the side it moves toward leads; the trailing edge follows 70ms later. */
+.tab-indicator.lead-right {
+  transition-delay: 70ms, 0ms;
+}
+
+.tab-indicator.lead-left {
+  transition-delay: 0ms, 70ms;
 }
 
 html[data-motion='full'] .tab-indicator {
@@ -2721,13 +2845,6 @@ html[data-motion='full'] .preset-tab.active {
   background-image: var(--grain);
   box-shadow: var(--shadow-popover), var(--specular);
   z-index: 50;
-}
-
-@supports (corner-shape: squircle) {
-  .glass-menu {
-    border-radius: 18px;
-    corner-shape: squircle;
-  }
 }
 
 .menu-group-label {
@@ -2919,23 +3036,47 @@ html[data-motion='full'] .submit-btn:active:not(:disabled) {
   margin: 16px 0 0;
 }
 
+/* Switching presets (full motion): the new content slides in from the side of its tab.
+   The canvas clips sideways meanwhile, or the shifted content would scroll it. */
+html[data-motion='full'] .qc-slide-right,
+html[data-motion='full'] .qc-slide-left {
+  animation:
+    qcFadeIn var(--dur-base) ease-out backwards,
+    slideAcross var(--dur-spring) var(--spring) backwards;
+}
+
+.qc-slide-right {
+  --slide-from: 18px;
+}
+
+.qc-slide-left {
+  --slide-from: -18px;
+}
+
+.chat-canvas:has(> .qc-slide-right, > .qc-slide-left) {
+  overflow-x: hidden;
+}
+
+@keyframes slideAcross {
+  from {
+    transform: translateX(var(--slide-from));
+  }
+}
+
 .hero-row {
   display: flex;
   align-items: center;
   gap: 14px;
   padding: 14px 16px;
   border-radius: 12px;
-  background: var(--bg-surface);
-  border: 1px solid var(--border-subtle);
+  /* Lit edge (main.css MATERIAL): fill and border colour as layers under a clear border. */
+  border: 1px solid transparent;
+  background:
+    linear-gradient(var(--bg-surface), var(--bg-surface)) padding-box,
+    var(--lit) border-box,
+    linear-gradient(var(--border-subtle), var(--border-subtle)) border-box;
   box-shadow: var(--specular), var(--shadow-lift);
   margin-bottom: 18px;
-}
-
-@supports (corner-shape: squircle) {
-  .hero-row {
-    border-radius: 19px;
-    corner-shape: squircle;
-  }
 }
 
 /* Glass (DESIGN.md "Glass"): the preset header is a label, not reading text. A faint
@@ -2943,6 +3084,7 @@ html[data-motion='full'] .submit-btn:active:not(:disabled) {
    stack into a solid block) keeps it reading as a frosted card. */
 html[data-glass] .hero-row {
   background: color-mix(in srgb, var(--text-primary) 5%, transparent);
+  border-color: var(--border-subtle);
 }
 
 .hero-squircle {
@@ -3153,11 +3295,10 @@ html[data-glass] .hero-row {
   z-index: 25;
 }
 
-@supports (corner-shape: squircle) {
-  .slash-palette {
-    border-radius: 16px;
-    corner-shape: squircle;
-  }
+/* Laid out once, unseen, so the first real open is cheap (warmSlashPalette). */
+.slash-palette.slash-warm {
+  visibility: hidden;
+  animation: none;
 }
 
 .slash-row {
@@ -3455,9 +3596,14 @@ html[data-motion='full'] .slash-row.active {
   align-items: center;
   gap: 8px;
   min-height: 44px;
-  background: var(--bg-surface);
-  background-image: var(--grain);
-  border: 1px solid var(--border-strong);
+  /* Lit edge (main.css MATERIAL): fill and border colour as layers under a clear border;
+     focus paints a real border colour over them. */
+  border: 1px solid transparent;
+  background:
+    var(--grain) padding-box,
+    linear-gradient(var(--bg-surface), var(--bg-surface)) padding-box,
+    var(--lit) border-box,
+    linear-gradient(var(--border-strong), var(--border-strong)) border-box;
   box-shadow: var(--specular), var(--shadow-lift);
   border-radius: 12px;
   padding: 7px 8px 7px 9px;
@@ -3467,7 +3613,7 @@ html[data-motion='full'] .slash-row.active {
 /* Full motion: while the active preset generates, a light with a bright head runs
    around the border (::after) inside a glow that breathes (::before, opacity only).
    When the reply is done the head races on round the ring until it is full, the ring
-   and the glow fade, and a sheen crosses the composer once (its own background). The
+   and the glow fade, and a sheen crosses the composer once (.composer-sheen). The
    pseudo-elements exist only in those states, so an idle composer costs nothing. */
 .composer-box::before,
 .composer-box::after {
@@ -3483,18 +3629,6 @@ html[data-motion='full'] .slash-row.active {
   -webkit-mask-composite: xor;
   mask-composite: exclude;
   pointer-events: none;
-}
-
-@supports (corner-shape: squircle) {
-  .composer-box {
-    border-radius: 19px;
-    corner-shape: squircle;
-  }
-
-  .composer-box::before,
-  .composer-box::after {
-    corner-shape: inherit;
-  }
 }
 
 .composer-box::after {
@@ -3522,8 +3656,8 @@ html[data-motion='full'] .composer-box.just-done::before {
   -webkit-mask: none;
   mask: none;
   box-shadow:
-    0 0 0 1px color-mix(in srgb, var(--skin-accent) 18%, transparent),
-    0 0 16px 0 color-mix(in srgb, var(--skin-accent) 32%, transparent);
+    0 0 0 1px color-mix(in srgb, var(--skin-accent) 16%, transparent),
+    0 0 26px 1px color-mix(in srgb, var(--skin-accent) 32%, transparent);
 }
 
 html[data-motion='full'] .composer-box.generating::before {
@@ -3553,16 +3687,40 @@ html[data-motion='full'] .composer-box.just-done:not(.generating)::after {
     composerFadeOut 0.45s ease-out 0.42s forwards;
 }
 
-html[data-motion='full'] .composer-box.just-done:not(.generating) {
-  background-image:
-    linear-gradient(
-      100deg,
-      transparent calc(var(--qc-sweep) - 18%),
-      color-mix(in srgb, var(--beam-head) 14%, transparent) var(--qc-sweep),
-      transparent calc(var(--qc-sweep) + 18%)
-    ),
-    var(--grain);
-  animation: composerSweep 0.7s ease-in-out 0.12s both;
+/* The sheen is a soft band that slides across once, by transform inside the composer's
+   clip: the compositor moves it, so the composer is never repainted for it. It exists
+   only while .just-done (v-if). */
+.composer-sheen {
+  display: none;
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.composer-sheen::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 45%;
+  background: linear-gradient(
+    100deg,
+    transparent,
+    color-mix(in srgb, var(--beam-head) 14%, transparent) 50%,
+    transparent
+  );
+  transform: translateX(-110%);
+}
+
+html[data-motion='full'] .composer-sheen {
+  display: block;
+}
+
+html[data-motion='full'] .composer-sheen::after {
+  animation: composerSheen 0.7s ease-in-out 0.12s both;
 }
 
 @keyframes composerFlow {
@@ -3613,12 +3771,12 @@ html[data-motion='full'] .composer-box.just-done:not(.generating) {
   }
 }
 
-@keyframes composerSweep {
+@keyframes composerSheen {
   from {
-    --qc-sweep: -30%;
+    transform: translateX(-110%);
   }
   to {
-    --qc-sweep: 130%;
+    transform: translateX(260%);
   }
 }
 
@@ -3671,6 +3829,15 @@ html[data-motion='full'] .composer-box.just-done:not(.generating) {
 
 .composer-box textarea::placeholder {
   color: var(--text-muted);
+}
+
+/* Send flight: no placeholder under the departing text, then it fades back in. */
+.composer-box.qc-sent textarea::placeholder {
+  color: transparent;
+}
+
+html[data-motion='full'] .composer-box textarea::placeholder {
+  transition: color var(--dur-slow) ease-out;
 }
 
 .submit-btn {

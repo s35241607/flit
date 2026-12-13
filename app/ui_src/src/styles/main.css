@@ -645,11 +645,13 @@ html[data-glass] #app {
    The conversation cards let the faint effect through instead of blocking it; code keeps
    more of its own colour, and the composer and popovers stay opaque. */
 html[data-ambience] .assistant-card {
+  /* A plain fill and border: the lit edge's layers would show through this one. */
   background: color-mix(in srgb, var(--bg-surface) 40%, transparent);
+  border-color: var(--border-subtle);
 }
 
 html[data-ambience] .user-pill {
-  background: color-mix(in srgb, var(--bg-user-bubble) 55%, transparent);
+  --pill-fill: color-mix(in srgb, var(--bg-user-bubble) 55%, transparent);
 }
 
 html[data-ambience] .assistant-card .code-block {
@@ -677,11 +679,14 @@ html[data-ambience] .assistant-card .code-block-header {
      duration is the time to settle, not the time the motion is seen: both reach 90% in
      about a third of it. --spring (stiffness 380, damping 27) is for things that open
      or appear and passes the target by 5%; --glide (520, 38) moves a highlight between
-     rows and settles without a visible overshoot. */
+     rows and settles without a visible overshoot; --soft (290, 30) carries something
+     over a distance and lands it (the sent text flying into its bubble). */
   --spring: linear(0, 0.022, 0.071, 0.143, 0.224, 0.317, 0.407, 0.499, 0.583, 0.665, 0.735, 0.8, 0.854, 0.902, 0.94, 0.973, 0.997, 1.016, 1.03, 1.039, 1.045, 1.048, 1.048, 1.047, 1.044, 1.04, 1.036, 1.032, 1.027, 1.023, 1.019, 1.015, 1.012, 1.009, 1.006, 1.004, 1.002, 1.001, 1, 0.999, 1);
   --dur-spring: 410ms;
   --glide: linear(0, 0.022, 0.069, 0.137, 0.217, 0.296, 0.381, 0.458, 0.536, 0.608, 0.669, 0.727, 0.778, 0.82, 0.858, 0.888, 0.915, 0.937, 0.954, 0.968, 0.98, 0.988, 0.995, 0.999, 1.003, 1.005, 1.007, 1.008, 1.008, 1.008, 1.008, 1.007, 1.007, 1.006, 1.005, 1.005, 1.004, 1.003, 1.003, 1.002, 1);
   --dur-glide: 350ms;
+  --soft: linear(0, 0.02, 0.066, 0.13, 0.202, 0.282, 0.36, 0.439, 0.511, 0.58, 0.641, 0.698, 0.746, 0.791, 0.828, 0.861, 0.888, 0.911, 0.93, 0.947, 0.96, 0.971, 0.979, 0.986, 0.991, 0.995, 0.998, 1, 1.002, 1.003, 1.003, 1.004, 1.004, 1.004, 1.004, 1.003, 1.003, 1.003, 1.003, 1.002, 1);
+  --dur-soft: 470ms;
 }
 
 /* A WebView2 runtime older than linear() (Edge 113) gets short cubic stand-ins. */
@@ -691,6 +696,8 @@ html[data-ambience] .assistant-card .code-block-header {
     --dur-spring: 200ms;
     --glide: cubic-bezier(0.22, 1, 0.36, 1);
     --dur-glide: 160ms;
+    --soft: cubic-bezier(0.22, 1, 0.36, 1);
+    --dur-soft: 260ms;
   }
 }
 
@@ -706,13 +713,6 @@ html[data-ambience] .assistant-card .code-block-header {
   syntax: '<angle>';
   inherits: false;
   initial-value: 0deg;
-}
-
-/* Position of the sheen that crosses the composer once when a reply is done. */
-@property --qc-sweep {
-  syntax: '<percentage>';
-  inherits: false;
-  initial-value: -30%;
 }
 
 /* Depth of the faded band at the top and bottom of a scrolled list (.qc-edge-fade). */
@@ -901,6 +901,7 @@ html[data-motion='full'] .qc-row-in {
   z-index: -1;
   border-radius: 7px;
   background: var(--bg-active);
+  box-shadow: var(--specular);
   pointer-events: none;
 }
 
@@ -970,14 +971,19 @@ html[data-motion='full'] .qc-edge-fade {
 
 /* ============================================================
    MATERIAL (DESIGN.md "Material")
-   Static, so it costs nothing at any motion level. Cards and floating surfaces get
-   --shadow-lift (a contact shadow under a soft one) beside --specular, and floating
-   surfaces a faint grain. Where corner-shape is supported, cards and popovers use
-   squircle corners at 1.6x their radius, which reads as the same size.
+   Static styles, no animation. Cards and the composer get --shadow-lift (contact, near
+   and far shadow) beside --specular, and a lit edge: their border brightens toward the
+   top (--lit, a border-box layer under a transparent border, so opaque fills only).
+   Floating surfaces get a faint grain. No corner-shape: measured in WebView2, squircle
+   corners made every repaint of those surfaces about three times as costly.
    ============================================================ */
 :root {
-  --shadow-lift: 0 1px 2px rgba(0, 0, 0, 0.22), 0 6px 16px -8px rgba(0, 0, 0, 0.4);
-  --grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.8' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 .055 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  --shadow-lift: 0 1px 2px rgba(0, 0, 0, 0.28), 0 6px 14px -4px rgba(0, 0, 0, 0.34),
+    0 18px 38px -14px rgba(0, 0, 0, 0.5);
+  --grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 .08 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  /* Light on the top edge, faded out by 40% of the height. */
+  --edge-light: rgba(255, 255, 255, 0.1);
+  --lit: linear-gradient(180deg, var(--edge-light), transparent 40%);
   /* The bright head of the light running around the composer. */
   --beam-head: color-mix(in srgb, var(--skin-accent) 28%, #fff);
 }
@@ -990,8 +996,11 @@ html[data-motion='full'] .qc-edge-fade {
 [data-theme='sunset-peach'],
 [data-theme='paper'],
 [data-theme='morandi'] {
-  --shadow-lift: 0 1px 2px rgba(15, 23, 42, 0.06), 0 6px 16px -8px rgba(15, 23, 42, 0.14);
-  --grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.8' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 .04 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  --shadow-lift: 0 1px 2px rgba(15, 23, 42, 0.06), 0 6px 14px -4px rgba(15, 23, 42, 0.08),
+    0 18px 38px -14px rgba(15, 23, 42, 0.14);
+  --grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 .05 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  /* A light top edge on a light card only blurs its outline: keep the border crisp. */
+  --edge-light: transparent;
   --beam-head: var(--skin-accent);
 }
 
@@ -999,6 +1008,7 @@ html[data-motion='full'] .qc-edge-fade {
 [data-theme='contrast'] {
   --shadow-lift: 0 0 0 transparent;
   --grain: none;
+  --edge-light: transparent;
   --beam-head: var(--skin-accent);
 }
 

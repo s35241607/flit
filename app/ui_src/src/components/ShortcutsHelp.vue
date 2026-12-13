@@ -151,13 +151,6 @@ const groups = computed<{ title: string; note?: string; rows: Row[] }[]>(() => [
   overflow: hidden;
 }
 
-@supports (corner-shape: squircle) {
-  .shortcuts-card {
-    border-radius: 22px;
-    corner-shape: squircle;
-  }
-}
-
 .sc-head {
   display: flex;
   align-items: center;

@@ -49,6 +49,9 @@ export interface SlashCommandDeps {
   focusInput: () => void
 }
 
+/** What a bare "/" parses to: every command, unfiltered. */
+const BARE_SLASH = { cmd: '', arg: '', hasSpace: false }
+
 /**
  * The "/" command system: palette items (web shortcuts, custom / external plugins,
  * built-in local tools, /clear), keyboard selection, instant suggestions, and running
@@ -73,6 +76,8 @@ export function useSlashCommands(deps: SlashCommandDeps) {
   } = deps
   const slashActiveIdx = ref(0)
   const slashPaletteRef = ref<HTMLElement | null>(null)
+  /** Lists every command, as for a bare "/", while App.vue lays the palette out unseen. */
+  const slashWarm = ref(false)
   let lastSlashPointer = { x: -1, y: -1 }
 
   const parsedSlash = computed(() => {
@@ -125,7 +130,7 @@ export function useSlashCommands(deps: SlashCommandDeps) {
   })
 
   const slashPaletteItems = computed<SlashPaletteItem[]>(() => {
-    const parsed = parsedSlash.value
+    const parsed = slashWarm.value ? BARE_SLASH : parsedSlash.value
     if (!parsed) return []
     const { cmd, arg, hasSpace } = parsed
     const shortcuts = settings.value.webShortcuts || []
@@ -556,6 +561,7 @@ export function useSlashCommands(deps: SlashCommandDeps) {
     slashActiveIdx,
     slashPaletteRef,
     slashPaletteItems,
+    slashWarm,
     windowSwitcherCommand,
     windowSwitcherQuery,
     instantSuggestions,

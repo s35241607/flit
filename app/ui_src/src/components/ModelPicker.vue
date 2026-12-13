@@ -635,13 +635,6 @@ onUnmounted(() => {
   container-type: inline-size;
 }
 
-@supports (corner-shape: squircle) {
-  .mp {
-    border-radius: 18px;
-    corner-shape: squircle;
-  }
-}
-
 /* ---- Compact Header with Brand Logos ---- */
 .mp-header {
   flex: none;

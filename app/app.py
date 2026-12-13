@@ -36,6 +36,7 @@ from engines import (
     fallback_model,
 )
 import history
+from inline_text import clean_result, preview_result
 from hotkey import (
     MultiHotkeyManager,
     ShowSignalListener,
@@ -81,6 +82,7 @@ from storage import (
     clamp_ui_zoom,
     get_data_dir,
     get_plugins_dir,
+    get_webview_dir,
     is_light_skin,
     SECRET_KEYS,
     load_settings,
@@ -409,6 +411,7 @@ class FlitApp:
         self._last_shown_at: float = 0.0
         self._suppress_blur_until: float = 0.0
         self._glass_on = False  # acrylic backdrop currently shown (see set_glass)
+        self._page_loads = 0  # pages that called get_initial_state (one per load)
         self._prev_hwnd: int = 0
         # Screen point of the last selection hotkey (caret / focused box / cursor),
         # so windows opened from the selection flow stay on that monitor.
@@ -534,6 +537,11 @@ class FlitApp:
         log.info("first run without agy: presets use %s", model)
 
     def get_initial_state(self) -> dict[str, Any]:
+        # The page asks once per load: the first sign that WebView2, the page and the bridge
+        # all work ("webview started" comes before WebView2 has even initialised).
+        # scripts/deploy-local.ps1 waits for this line to confirm a boot.
+        self._page_loads += 1
+        log.info("page ready (load %d)", self._page_loads)
         return {
             "settings": self._public_settings(),
             "models": self.models,
@@ -1473,23 +1481,6 @@ class FlitApp:
         self.switcher.record_use(target)
         return self._paste_to(prepare_activation(target), cleaned)
 
-    @staticmethod
-    def _extract_clean_replacement(raw: str) -> str:
-        text = (raw or "").strip()
-        if not text:
-            return ""
-        m_main = re.search(r"\[MAIN[^\]]*\](.*?)\[/MAIN\]", text, flags=re.DOTALL | re.IGNORECASE)
-        if m_main:
-            return m_main.group(1).strip()
-        m_item = re.search(r"\[ITEM[^\]]*\](.*?)\[/ITEM\]", text, flags=re.DOTALL | re.IGNORECASE)
-        if m_item:
-            return m_item.group(1).strip()
-        # Strip wrapping markdown code fence if the entire output is fenced
-        m_fence = re.match(r"^```[a-zA-Z0-9_-]*\s*\n(.*?)\n```\s*$", text, flags=re.DOTALL)
-        if m_fence:
-            return m_fence.group(1).strip()
-        return text
-
     def _paste_tooltip_result(self, text: str) -> None:
         target = self._prev_hwnd
 
@@ -1592,6 +1583,7 @@ class FlitApp:
             timing: dict[str, float] = {}
             streamed: list[str] = []
             last_push = [0.0]
+            last_shown = [""]
 
             def _on_delta(delta: str) -> None:
                 if cancel_ev.is_set():
@@ -1601,10 +1593,13 @@ class FlitApp:
                 streamed.append(delta)
                 # Read-only target: show the answer growing inside the tooltip instead
                 # of waiting for the final result (throttled to keep WinForms calm).
+                # Only what the final result keeps is shown (no [MAIN]/[ITEM] tags, no
+                # note after them), so the card never shrinks when the answer ends.
                 if not in_place and now - last_push[0] >= 0.08:
-                    partial = "".join(streamed).strip()
-                    if partial:
+                    partial = preview_result("".join(streamed))
+                    if partial and partial != last_shown[0]:
                         last_push[0] = now
+                        last_shown[0] = partial
                         self.selection_tooltip.show_result(action_name, partial, streaming=True)
 
             def _on_done(resp_text: str, err: str | None) -> None:
@@ -1625,7 +1620,7 @@ class FlitApp:
                     log.warning("inline replace failed: %s", err)
                     self.selection_tooltip.show_error(err)
                     return
-                cleaned = self._extract_clean_replacement(resp_text)
+                cleaned = clean_result(resp_text)
                 if not cleaned:
                     self.selection_tooltip.show_error("模型未回傳可替換的文字")
                     return
@@ -2020,7 +2015,16 @@ class FlitApp:
                     hwnd=hwnd,
                 )
 
-        webview.start(_on_started, gui="edgechromium", debug=False)
+        # pywebview's default private mode runs WebView2 in a temp profile deleted on exit,
+        # so every start recompiled each effect's GPU shaders on first draw (100-200 ms
+        # freezes). The kept profile holds caches only (see storage.get_webview_dir).
+        webview.start(
+            _on_started,
+            gui="edgechromium",
+            debug=False,
+            private_mode=False,
+            storage_path=str(get_webview_dir()),
+        )
 
 
 def main() -> None:

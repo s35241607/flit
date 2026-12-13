@@ -361,6 +361,16 @@ def get_plugins_dir() -> Path:
     return plugins
 
 
+def get_webview_dir() -> Path:
+    """WebView2's own profile, kept between runs for its GPU shader cache: in a fresh
+    profile every effect compiles its shaders the first time it is drawn, a visible
+    100-200 ms freeze per effect after each start. The page keeps nothing of its own
+    here (no cookies or web storage, and its CSP allows no connections)."""
+    webview = get_data_dir() / "webview"
+    webview.mkdir(parents=True, exist_ok=True)
+    return webview
+
+
 def settings_path() -> Path:
     return get_data_dir() / "settings.json"
 

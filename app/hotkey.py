@@ -10,7 +10,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable
 
 from brand import APP_USER_MODEL_ID, LEGACY_STARTUP_SCRIPT, MUTEX_NAME, SHOW_EVENT_NAME, STARTUP_SCRIPT
 
@@ -228,6 +228,17 @@ if hasattr(user32, "SwitchToThisWindow"):
 if hasattr(user32, "GetDpiForWindow"):
     user32.GetDpiForWindow.argtypes = [wintypes.HWND]
     user32.GetDpiForWindow.restype = wintypes.UINT
+if hasattr(user32, "GetDpiForSystem"):
+    user32.GetDpiForSystem.argtypes = []
+    user32.GetDpiForSystem.restype = wintypes.UINT
+try:
+    _shcore: Any = ctypes.WinDLL("shcore", use_last_error=True)
+    _shcore.GetDpiForMonitor.argtypes = [
+        wintypes.HMONITOR, ctypes.c_int, ctypes.POINTER(wintypes.UINT), ctypes.POINTER(wintypes.UINT)
+    ]
+    _shcore.GetDpiForMonitor.restype = ctypes.c_long  # HRESULT
+except (OSError, AttributeError):
+    _shcore = None
 kernel32.GetTickCount.restype = wintypes.DWORD
 
 VK_MAP: dict[str, int] = {
@@ -904,31 +915,54 @@ def get_screen_center(
     width: int, height: int, point: tuple[int, int] | None = None
 ) -> tuple[int, int]:
     """Top-left position centering a window on the monitor containing `point`
-    (default: the mouse cursor), so the window follows the active screen."""
+    (default: the mouse cursor), so the window follows the active screen.
+
+    `width` / `height` and the result are pywebview's logical pixels: it multiplies
+    both by the window's DPI scale. The work area comes in whatever space the process
+    is in right now (96-DPI logical before pywebview makes it DPI aware, physical
+    after), so it is converted with the DPI read at the same moment."""
+    scale = get_system_dpi() / 96.0
     work = _monitor_work_area(_monitor_from_point(point))
-    x, y, _w, _h = _centered_in_work_area(work, width, height)
-    return x, y
+    x, y, _w, _h = _centered_in_work_area(work, int(round(width * scale)), int(round(height * scale)))
+    return int(round(x / scale)), int(round(y / scale))
+
+
+def _mostly_visible(rect: tuple[int, int, int, int], work: tuple[int, int, int, int]) -> bool:
+    """True when at least half of `rect` lies in `work` and its top strip (where the
+    window is dragged from) is inside it, so the user can still see and move it."""
+    left, top, right, bottom = rect
+    w_left, w_top, w_right, w_bottom = work
+    area = max(1, right - left) * max(1, bottom - top)
+    seen_w = max(0, min(right, w_right) - max(left, w_left))
+    seen_h = max(0, min(bottom, w_bottom) - max(top, w_top))
+    if seen_w * seen_h * 2 < area:
+        return False
+    # A little above the work area is fine (a maximized frameless window may overhang).
+    return w_top - 16 <= top <= w_bottom - 40
 
 
 def move_window_to_active_monitor(hwnd: int, point: tuple[int, int] | None = None) -> bool:
     """If `hwnd` sits on a different monitor than `point` (default: mouse cursor),
     re-center it on that monitor's work area. A window already on the target monitor
-    keeps its user-chosen position. Returns True when the window was moved."""
+    keeps its user-chosen position unless it is mostly off that monitor's work area
+    (a monitor unplugged or a resolution lowered while it was hidden): it would show
+    where nobody can see or drag it. Returns True when the window was moved."""
     if not hwnd:
         return False
     try:
         target = _monitor_from_point(point)
         if not target:
             return False
-        current = int(user32.MonitorFromWindow(wintypes.HWND(hwnd), MONITOR_DEFAULTTONEAREST) or 0)
-        if current == target:
-            return False
         rect = wintypes.RECT()
         if not user32.GetWindowRect(wintypes.HWND(hwnd), ctypes.byref(rect)):
             return False
-        x, y, w, h = _centered_in_work_area(
-            _monitor_work_area(target), rect.right - rect.left, rect.bottom - rect.top
-        )
+        work = _monitor_work_area(target)
+        current = int(user32.MonitorFromWindow(wintypes.HWND(hwnd), MONITOR_DEFAULTTONEAREST) or 0)
+        if current == target and _mostly_visible(
+            (int(rect.left), int(rect.top), int(rect.right), int(rect.bottom)), work
+        ):
+            return False
+        x, y, w, h = _centered_in_work_area(work, rect.right - rect.left, rect.bottom - rect.top)
         return bool(
             user32.SetWindowPos(
                 wintypes.HWND(hwnd), 0, int(x), int(y), int(w), int(h),
@@ -991,6 +1025,36 @@ def get_window_dpi(hwnd: int) -> int:
         except Exception:
             pass
     return 96
+
+
+def get_system_dpi() -> int:
+    """The DPI this process draws at while it is system DPI aware (pywebview makes Flit
+    so); 96 while it is still DPI unaware (coordinates are then 96-DPI logical)."""
+    if hasattr(user32, "GetDpiForSystem"):
+        try:
+            dpi = int(user32.GetDpiForSystem())
+            if dpi > 0:
+                return dpi
+        except Exception:
+            pass
+    return 96
+
+
+def get_monitor_dpi(hmon: int) -> int:
+    """The DPI Flit's own windows are drawn at on monitor `hmon`. Windows answers for
+    the calling process: the system DPI while Flit is system DPI aware (it scales the
+    window itself on a monitor with another DPI), the monitor's DPI under per-monitor
+    awareness. Never the DPI of another program's window: a DPI-unaware program
+    reports 96 on a 150% screen, which drew the toolbar at two thirds of its size."""
+    if hmon and _shcore is not None:
+        try:
+            dx, dy = wintypes.UINT(0), wintypes.UINT(0)
+            if _shcore.GetDpiForMonitor(wintypes.HMONITOR(hmon), 0, ctypes.byref(dx), ctypes.byref(dy)) == 0:
+                if dx.value > 0:
+                    return int(dx.value)
+        except Exception:
+            pass
+    return get_system_dpi()
 
 
 def get_selection_anchor(
@@ -1093,7 +1157,7 @@ def get_selection_anchor(
             work_right = int(mi.rcWork.right)
             work_bottom = int(mi.rcWork.bottom)
 
-    dpi = get_window_dpi(fg_hwnd) if fg_hwnd else 96
+    dpi = get_monitor_dpi(int(hmon or 0))
     return {
         "x": anchor_x,
         "top": anchor_top,

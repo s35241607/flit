@@ -125,13 +125,6 @@ const hoverChip = (e: MouseEvent) => placeGlide(e.currentTarget as HTMLElement)
   flex-shrink: 0;
 }
 
-@supports (corner-shape: squircle) {
-  .selection-bar {
-    border-radius: 18px;
-    corner-shape: squircle;
-  }
-}
-
 .sel-head {
   display: flex;
   align-items: center;

@@ -64,6 +64,35 @@ function Stop-FlitProcesses([string]$root) {
     return $ordered.Count
 }
 
+function Wait-FlitWebViewGone([double]$Seconds) {
+    # The WebView2 processes still on Flit's profile ($DataDir\webview) after waiting up to
+    # $Seconds for them.
+    $profileDir = Join-Path $DataDir 'webview'
+    $deadline = (Get-Date).AddSeconds($Seconds)
+    while ($true) {
+        $left = @(Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" | Where-Object {
+            $_.CommandLine -and $_.CommandLine.IndexOf($profileDir, [StringComparison]::OrdinalIgnoreCase) -ge 0
+        })
+        if ($left.Count -eq 0 -or (Get-Date) -ge $deadline) { return $left }
+        Start-Sleep -Milliseconds 200
+    }
+}
+
+function Wait-FlitWebView {
+    # Flit's WebView2 processes leave on their own soon after Flit stops. Wait for them so the
+    # next start finds the profile free (a WebView2 started while they still hold it fails
+    # with 0x800700AA and the page never loads); stop stragglers.
+    $left = @(Wait-FlitWebViewGone 5)
+    if ($left.Count -eq 0) { return }
+    foreach ($p in $left) { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue }
+    # Stop-Process returns before the process is gone.
+    $left = @(Wait-FlitWebViewGone 5)
+    if ($left.Count -gt 0) {
+        $pids = ($left | ForEach-Object { $_.ProcessId }) -join ', '
+        Write-Warning "Flit 的 WebView2 程序（PID $pids）還沒結束：Flit 啟動後頁面可能載入失敗，若是如此請重新執行安裝。"
+    }
+}
+
 function Invoke-AppPython([string[]]$arguments) {
     Push-Location $AppDir
     try {
@@ -87,6 +116,7 @@ if (-not (Get-Command uv -ErrorAction SilentlyContinue)) {
 
 Write-Step '停止執行中的 Flit'
 $stopped = Stop-FlitProcesses $InstallDir
+Wait-FlitWebView
 Write-Host "  已停止 $stopped 個程序"
 Start-Sleep -Milliseconds 300
 

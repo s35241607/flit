@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import {
+  INK_SETTLE_MS,
   ROLL_CELLS,
   ambienceEnabled,
   ambienceKind,
+  clusterStart,
+  nextInkRuns,
   resolveMotion,
   revealStep,
   rollDigit,
@@ -160,3 +163,72 @@ describe('ambienceEnabled', () => {
     expect(ambienceEnabled(undefined, 'full')).toBe(false)
   })
 })
+
+describe('clusterStart', () => {
+  it('keeps plain offsets and clamps at the ends', () => {
+    expect(clusterStart('abc', 1)).toBe(1)
+    expect(clusterStart('abc', -2)).toBe(0)
+    expect(clusterStart('abc', 9)).toBe(3)
+  })
+
+  it('never splits a surrogate pair, a skin tone or a ZWJ sequence', () => {
+    const thumb = 'ok \u{1F44D}\u{1F3FB}!'
+    expect(clusterStart(thumb, 4)).toBe(3)
+    expect(clusterStart(thumb, 5)).toBe(3)
+    expect(clusterStart(thumb, 7)).toBe(7)
+    const family = 'a\u{1F468}\u200D\u{1F469}\u200D\u{1F467}b'
+    for (let i = 2; i < family.length - 1; i++) expect(clusterStart(family, i)).toBe(1)
+    expect(clusterStart(family, family.length - 1)).toBe(family.length - 1)
+  })
+})
+
+describe('nextInkRuns', () => {
+  it('starts a run for text added after the last render', () => {
+    expect(nextInkRuns([], '', 'Hello', 100)).toEqual([{ start: 0, end: 5, at: 100 }])
+    const runs = nextInkRuns([{ start: 0, end: 5, at: 100 }], 'Hello', 'Hello world', 130)
+    expect(runs).toEqual([
+      { start: 0, end: 5, at: 100 },
+      { start: 5, end: 11, at: 130 },
+    ])
+  })
+
+  it('drops runs once they have settled', () => {
+    const runs = nextInkRuns([{ start: 0, end: 5, at: 0 }], 'Hello', 'Hello!', INK_SETTLE_MS)
+    expect(runs).toEqual([{ start: 5, end: 6, at: INK_SETTLE_MS }])
+  })
+
+  it('re-inks from the first change when earlier text changed shape', () => {
+    // "**bold" rendered literally, then the closing ** turns it into bold text.
+    const prev = 'say **bold'
+    const next = 'say bold!'
+    const runs = nextInkRuns(
+      [
+        { start: 0, end: 4, at: 10 },
+        { start: 4, end: 10, at: 40 },
+      ],
+      prev,
+      next,
+      70
+    )
+    expect(runs).toEqual([
+      { start: 0, end: 4, at: 10 },
+      { start: 4, end: 9, at: 70 },
+    ])
+  })
+
+  it('adds nothing when the text did not grow or change', () => {
+    const runs = [{ start: 0, end: 3, at: 5 }]
+    expect(nextInkRuns(runs, 'abc', 'abc', 20)).toEqual(runs)
+    expect(nextInkRuns([], 'abc', 'ab', 20)).toEqual([])
+  })
+
+  it('moves a boundary inside an emoji back to its start', () => {
+    const prev = 'hi \u{1F44D}'
+    const next = 'hi \u{1F44D}\u{1F3FB} there'
+    expect(nextInkRuns([{ start: 0, end: 5, at: 1 }], prev, next, 30)).toEqual([
+      { start: 0, end: 3, at: 1 },
+      { start: 3, end: next.length, at: 30 },
+    ])
+  })
+})
+

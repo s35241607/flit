@@ -28,13 +28,6 @@
   display: flex;
 }
 
-@supports (corner-shape: squircle) {
-  .qc-settings .modal-card {
-    border-radius: 22px;
-    corner-shape: squircle;
-  }
-}
-
 .qc-settings .modal-shell {
   display: flex;
   width: 100%;
@@ -282,13 +275,6 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
-}
-
-@supports (corner-shape: squircle) {
-  .qc-settings .tpl-dropdown {
-    border-radius: 16px;
-    corner-shape: squircle;
-  }
 }
 
 .qc-settings .tpl-head {

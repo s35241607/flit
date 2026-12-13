@@ -9,6 +9,12 @@ import pytest
 import storage
 
 
+def test_webview_profile_lives_in_the_data_dir(data_dir: Path) -> None:
+    webview = storage.get_webview_dir()
+    assert webview == data_dir / "webview"
+    assert webview.is_dir()
+
+
 def test_defaults_when_no_file() -> None:
     s = storage.load_settings()
     assert s["saveHistory"] is True

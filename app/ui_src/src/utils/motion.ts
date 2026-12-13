@@ -91,3 +91,116 @@ export function ambienceKind(theme: ThemeSkin | string): AmbienceKind | null {
 export function ambienceEnabled(setting: unknown, motion: MotionLevel): boolean {
   return setting === true && motion === 'full'
 }
+
+/** How long streamed text takes to settle from the accent into its own colour (ink). */
+export const INK_SETTLE_MS = 750
+
+/**
+ * A stretch of a streaming reply's rendered text that is still settling: `[start, end)` in
+ * `textContent` offsets of the rendered markdown, first shown at `at` (performance.now()).
+ */
+export interface InkRun {
+  start: number
+  end: number
+  at: number
+}
+
+let graphemes: Intl.Segmenter | null | undefined
+
+/**
+ * The start of the user-perceived character at offset `i` of `text`, so a boundary never
+ * splits an emoji from its skin tone or ZWJ parts (or a surrogate pair): two halves in
+ * separate spans would draw as two broken glyphs.
+ */
+export function clusterStart(text: string, i: number): number {
+  if (i <= 0) return 0
+  if (i >= text.length) return text.length
+  if (graphemes === undefined) {
+    graphemes =
+      typeof Intl !== 'undefined' && 'Segmenter' in Intl
+        ? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+        : null
+  }
+  if (!graphemes) {
+    const c = text.charCodeAt(i - 1)
+    return c >= 0xd800 && c <= 0xdbff ? i - 1 : i
+  }
+  // Clusters are short: a window around i is enough and keeps this cheap on long replies.
+  const from = Math.max(0, i - 32)
+  let start = from
+  for (const seg of graphemes.segment(text.slice(from, Math.min(text.length, i + 32)))) {
+    const s = from + seg.index
+    if (s > i) break
+    start = s
+  }
+  return start
+}
+
+/**
+ * The runs after a streaming reply was rendered again. `prev` and `next` are its rendered
+ * text before and after. Whatever follows their common prefix is new: it just arrived, or
+ * an earlier part changed shape (a closing `**` turns literal stars into bold), and it
+ * starts settling now. Runs reaching past that prefix are cut back to it, settled ones
+ * are dropped.
+ */
+export function nextInkRuns(
+  runs: InkRun[],
+  prev: string,
+  next: string,
+  now: number,
+  settleMs = INK_SETTLE_MS
+): InkRun[] {
+  const max = Math.min(prev.length, next.length)
+  let p = 0
+  while (p < max && prev.charCodeAt(p) === next.charCodeAt(p)) p++
+  if (p < next.length) p = clusterStart(next, p)
+  const out: InkRun[] = []
+  for (const run of runs) {
+    if (now - run.at >= settleMs || run.start >= p) continue
+    out.push(run.end > p ? { start: run.start, end: p, at: run.at } : run)
+  }
+  if (next.length > p) out.push({ start: p, end: next.length, at: now })
+  return out
+}
+
+/**
+ * Wraps the text of each unsettled run in `<span class="qc-ink">`, its animation started
+ * as long ago as the run arrived (a negative delay), so text keeps settling across the
+ * re-renders a streaming reply goes through. `root` holds freshly rendered markdown;
+ * whitespace and code block headers are left alone.
+ */
+export function inkRendered(root: HTMLElement, runs: InkRun[], now: number): void {
+  if (!runs.length) return
+  const first = runs[0].start
+  const nodes: [Text, number][] = []
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+  let pos = 0
+  for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+    const text = n as Text
+    const end = pos + text.data.length
+    if (end > first) nodes.push([text, pos])
+    pos = end
+  }
+  // Collected first: wrapping while walking would move the walker into the new spans.
+  for (const [node, start] of nodes) {
+    if (node.parentElement?.closest('.code-block-header')) continue
+    let end = start + node.data.length
+    for (let k = runs.length - 1; k >= 0 && end > start; k--) {
+      const run = runs[k]
+      const a = Math.max(run.start, start)
+      const b = Math.min(run.end, end)
+      if (a >= b) continue
+      if (b < end) node.splitText(b - start)
+      const piece = a > start ? node.splitText(a - start) : node
+      if (piece.data.trim()) {
+        const span = document.createElement('span')
+        span.className = 'qc-ink'
+        span.style.animationDelay = `${Math.round(run.at - now)}ms`
+        piece.before(span)
+        span.append(piece)
+      }
+      if (piece === node) break
+      end = a
+    }
+  }
+}

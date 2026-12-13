@@ -147,13 +147,6 @@ onUnmounted(() => {
   z-index: 80;
 }
 
-@supports (corner-shape: squircle) {
-  .cselect-menu {
-    border-radius: 16px;
-    corner-shape: squircle;
-  }
-}
-
 .cselect-item {
   width: 100%;
   display: flex;

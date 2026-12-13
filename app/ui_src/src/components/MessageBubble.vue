@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onUnmounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import {
   Copy,
   Check,
@@ -23,6 +23,8 @@ import RollingNumber from './RollingNumber.vue'
 import ToolResultCard from './ToolResultCard.vue'
 import type { ChatMessage } from '../types'
 import { renderMarkdown, COPY_ICON, CHECK_ICON } from '../utils/markdown'
+import { inkRendered, nextInkRuns, type InkRun } from '../utils/motion'
+import { flyFromComposer, takeArrival } from '../utils/sendFlight'
 import { parseTranslation, stripStreamingTags } from '../utils/translationParser'
 import { loadingKey, playingKey, toggleSpeak } from '../utils/tts'
 
@@ -50,6 +52,44 @@ const emit = defineEmits<{
 }>()
 
 const copiedKey = ref<string | null>(null)
+
+function fullMotion(): boolean {
+  return document.documentElement.dataset.motion === 'full'
+}
+
+// Send flight (utils/sendFlight.ts): a message just sent from the composer hides its
+// bubble while a copy flies in from the composer; its reply rises in after it.
+const arrival = takeArrival(props.message.id)
+const flying = ref(arrival?.kind === 'fly')
+const following = ref(arrival?.kind === 'follow')
+const pillRef = ref<HTMLElement | null>(null)
+const userTextRef = ref<HTMLElement | null>(null)
+
+// Dropped once played, or a later change of the motion level would play it again.
+function endArrival(e: AnimationEvent) {
+  if (e.target === e.currentTarget && e.animationName.startsWith('replyRise')) {
+    following.value = false
+  }
+}
+
+onMounted(() => {
+  if (arrival?.kind !== 'fly') return
+  // A page that runs no frames (an occluded window) would keep the bubble hidden: after
+  // a moment it is shown without the flight.
+  const fallback = window.setTimeout(() => {
+    cancelAnimationFrame(frame)
+    flying.value = false
+  }, 200)
+  // After the chat has scrolled to the new bubble, before the first frame shows it.
+  const frame = requestAnimationFrame(() => {
+    window.clearTimeout(fallback)
+    if (!pillRef.value || !userTextRef.value || !fullMotion()) {
+      flying.value = false
+      return
+    }
+    flyFromComposer(pillRef.value, userTextRef.value, arrival.from, () => (flying.value = false))
+  })
+})
 
 // Long pasted user messages fold to a few lines until expanded.
 const USER_FOLD_LINES = 8
@@ -133,6 +173,49 @@ const renderedHtml = computed(() => {
   return renderMarkdown(raw)
 })
 
+// Ink (full motion): streamed text appears in the accent and settles into its own colour
+// over INK_SETTLE_MS. Every render replaces the markdown, so the text still settling is
+// wrapped again each time, its animation picked up where it was (utils/motion.ts).
+const markdownRef = ref<HTMLElement | null>(null)
+let inkRuns: InkRun[] = []
+let inkText = ''
+
+watch(
+  renderedHtml,
+  () => {
+    const root = markdownRef.value
+    const text = root?.textContent ?? ''
+    if (!root || !(props.message.streaming || inkRuns.length) || !fullMotion()) {
+      inkRuns = []
+      inkText = text
+      return
+    }
+    const now = performance.now()
+    inkRuns = nextInkRuns(inkRuns, inkText, text, now)
+    inkText = text
+    inkRendered(root, inkRuns, now)
+  },
+  { flush: 'post' }
+)
+
+// Text already there when the bubble mounts (history, switching back mid-reply) is settled.
+onMounted(() => {
+  inkText = markdownRef.value?.textContent ?? ''
+})
+
+// Edge light (full motion): a light on the card's border that follows the pointer. Only
+// the light moves (transform) inside a ring mask that is drawn once.
+const edgeSpotRef = ref<HTMLElement | null>(null)
+
+function moveEdgeLight(e: PointerEvent) {
+  const spot = edgeSpotRef.value
+  if (!spot || e.pointerType === 'touch' || !fullMotion()) return
+  const card = e.currentTarget as HTMLElement
+  const r = card.getBoundingClientRect()
+  const z = card.offsetWidth ? r.width / card.offsetWidth : 1
+  spot.style.transform = `translate(${(e.clientX - r.left) / z}px, ${(e.clientY - r.top) / z}px)`
+}
+
 const renderedNotesHtml = computed(() => {
   if (!parsed.value?.notes) return ''
   return renderMarkdown(parsed.value.notes)
@@ -203,7 +286,11 @@ function handleMarkdownClick(event: MouseEvent) {
 </script>
 
 <template>
-  <div class="msg-block" :class="message.role">
+  <div
+    class="msg-block"
+    :class="[message.role, { 'qc-flying': flying, 'qc-follow': following }]"
+    @animationend="endArrival"
+  >
     <template v-if="message.role === 'user'">
       <div v-if="message.content" class="user-actions">
         <button
@@ -226,7 +313,7 @@ function handleMarkdownClick(event: MouseEvent) {
           <Copy v-else :size="12" />
         </button>
       </div>
-      <div class="user-pill">
+      <div ref="pillRef" class="user-pill">
         <div v-if="message.actionLabel" class="user-action-tag">{{ message.actionLabel }}</div>
         <div v-if="message.images && message.images.length" class="user-images">
           <template v-for="img in message.images" :key="img.id">
@@ -250,6 +337,7 @@ function handleMarkdownClick(event: MouseEvent) {
         </div>
         <div
           v-if="message.content"
+          ref="userTextRef"
           class="user-text"
           :class="{ folded: userFoldable && !userExpanded }"
         >{{ message.content }}</div>
@@ -271,7 +359,8 @@ function handleMarkdownClick(event: MouseEvent) {
     </template>
 
     <template v-else>
-      <div class="assistant-card">
+      <div class="assistant-card" @pointermove="moveEdgeLight">
+        <span class="edge-light" aria-hidden="true"><span ref="edgeSpotRef" class="edge-light-spot" /></span>
         <div class="assistant-head">
           <div class="assistant-id">
             <span
@@ -531,6 +620,7 @@ function handleMarkdownClick(event: MouseEvent) {
           <template v-else>
             <div
               v-if="message.content"
+              ref="markdownRef"
               class="markdown-body"
               v-html="renderedHtml"
               @click="handleMarkdownClick"
@@ -602,9 +692,65 @@ html[data-motion='off'] .msg-block {
   }
 }
 
+/* Send flight (utils/sendFlight.ts): the bubble stays hidden while its copy flies in from
+   the composer, then the reply card rises in once the text is nearly there. */
+.msg-block.qc-flying {
+  animation: none;
+}
+
+.msg-block.qc-flying .user-pill {
+  visibility: hidden;
+}
+
+html[data-motion='full'] .msg-block.qc-follow {
+  animation:
+    qcFadeIn var(--dur-fast) ease-out 300ms backwards,
+    replyRise var(--dur-spring) var(--spring) 300ms backwards;
+}
+
+@keyframes replyRise {
+  from {
+    transform: translateY(12px) scale(0.97);
+  }
+}
+
+/* The flying copy on <body>: text solid from the start, the bubble's fill, border and
+   shadow (::before) fading in around it as it lands. */
+.user-pill.qc-fly-ghost {
+  position: fixed;
+  z-index: 90;
+  margin: 0;
+  max-width: none;
+  pointer-events: none;
+  background: none;
+  border-color: transparent;
+  box-shadow: none;
+  animation: flyIn var(--dur-soft) var(--soft) both;
+}
+
+.user-pill.qc-fly-ghost::before {
+  content: '';
+  position: absolute;
+  inset: -1px;
+  z-index: -1;
+  border-radius: inherit;
+  background: var(--pill-fill);
+  border: 1px solid var(--border-subtle);
+  box-shadow: var(--specular), var(--shadow-lift);
+  animation: qcFadeIn var(--dur-soft) var(--soft) both;
+}
+
+@keyframes flyIn {
+  from {
+    transform: var(--fly-from);
+  }
+}
+
 .user-pill {
   max-width: min(82%, calc(100% - 58px));
-  background: var(--bg-user-bubble);
+  /* A variable so the flying copy's fill matches (main.css thins it under ambience). */
+  --pill-fill: var(--bg-user-bubble);
+  background: var(--pill-fill);
   border: 1px solid var(--border-subtle);
   box-shadow: var(--specular), var(--shadow-lift);
   border-radius: 12px 12px 4px 12px;
@@ -729,20 +875,64 @@ html[data-motion='off'] .msg-block {
 }
 
 .assistant-card {
+  position: relative;
   width: 100%;
   padding: 10px 12px 12px;
   border-radius: 11px;
-  background: var(--bg-surface);
-  background-image: var(--grain);
-  border: 1px solid var(--border-subtle);
+  /* Lit edge (main.css MATERIAL): fill and border colour as layers under a clear border.
+     With ambience on, main.css swaps in a see-through fill and a plain border. */
+  border: 1px solid transparent;
+  background:
+    var(--grain) padding-box,
+    linear-gradient(var(--bg-surface), var(--bg-surface)) padding-box,
+    var(--lit) border-box,
+    linear-gradient(var(--border-subtle), var(--border-subtle)) border-box;
   box-shadow: var(--specular), var(--shadow-lift);
 }
 
-@supports (corner-shape: squircle) {
-  .assistant-card {
-    border-radius: 18px;
-    corner-shape: squircle;
-  }
+/* Edge light (full motion): a soft light on the border near the pointer. The ring is a
+   mask drawn once; only the light inside it moves (moveEdgeLight sets its transform), so
+   the card is never repainted for it. */
+.edge-light {
+  display: none;
+}
+
+html[data-motion='full'] .edge-light {
+  display: block;
+  position: absolute;
+  inset: -1px;
+  padding: 1px;
+  border-radius: inherit;
+  overflow: hidden;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 250ms ease-out;
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+}
+
+html[data-motion='full'] .assistant-card:hover .edge-light {
+  opacity: 1;
+}
+
+.edge-light-spot {
+  position: absolute;
+  left: -150px;
+  top: -150px;
+  width: 300px;
+  height: 300px;
+  background: radial-gradient(
+    closest-side,
+    color-mix(in srgb, var(--beam-head) 80%, transparent),
+    transparent 70%
+  );
+}
+
+html[data-motion='full'] .assistant-card:hover .edge-light-spot {
+  will-change: transform;
 }
 
 .assistant-head {
@@ -1042,6 +1232,27 @@ html[data-motion='full'] .thinking-label {
 @keyframes pulseDot {
   0%, 100% { opacity: 0.3; transform: scale(0.85); }
   50% { opacity: 1; transform: scale(1.15); }
+}
+
+/* Ink (full motion): new text fades in as the accent and settles into its own colour
+   (the 100% keyframe is left out, so it ends on the colour it inherits: prose, link or a
+   highlighted code token). The duration is INK_SETTLE_MS in utils/motion.ts. It shows
+   where the reply is growing, so the caret is left out then. */
+html[data-motion='full'] .markdown-body :deep(.qc-ink) {
+  animation: inkSettle 750ms ease-out;
+}
+
+@keyframes inkSettle {
+  0% {
+    color: transparent;
+  }
+  30% {
+    color: var(--skin-accent);
+  }
+}
+
+html[data-motion='full'] .stream-cursor {
+  display: none;
 }
 
 .stream-cursor {
