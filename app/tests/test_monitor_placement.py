@@ -334,3 +334,59 @@ def test_cursor_fallback_picks_the_cursors_own_monitor(monkeypatch: pytest.Monke
     anchor = hotkey.get_selection_anchor(0)
     assert asked == [(500, 1084)]
     assert anchor["dpi"] == 144 and anchor["top"] == 1074
+
+
+@pytest.mark.parametrize(("bar", "cleared"), [
+    # the hidden taskbar of the screen above: 2 px on that screen, the rest reaching
+    # 70 px into this one, which it does not belong to
+    ((0, -2, 3840, 70), (0, 0, 3840, 2160)),
+    # the same from the screen below (its hidden top-edge taskbar) and from the left
+    ((0, 2090, 3840, 2162), (0, 0, 3840, 2160)),
+    ((-2, 0, 70, 2160), (0, 0, 3840, 2160)),
+])
+def test_a_neighbours_hidden_taskbar_is_not_this_screens(
+    bar: tuple[int, int, int, int], cleared: tuple[int, int, int, int]
+) -> None:
+    assert hotkey.clear_autohide_taskbars(MON, MON, [bar]) == cleared
+
+
+@pytest.mark.parametrize(("rect", "fitted"), [
+    ((100, 100, 1300, 900), (100, 100, 1300, 900)),  # inside: as it is
+    ((100, 1500, 1300, 2400), (100, 1188, 1300, 2088)),  # bottom past the work area
+    ((-300, 100, 900, 900), (0, 100, 1200, 900)),  # off the left edge
+    ((0, 0, 4000, 2500), (0, 0, 3840, 2088)),  # larger than the work area
+])
+def test_fit_in_work_area(rect: tuple[int, int, int, int], fitted: tuple[int, int, int, int]) -> None:
+    assert hotkey.fit_in_work_area(rect, (0, 0, 3840, 2088)) == fitted
+
+
+def test_flit_window_that_no_longer_fits_is_pulled_inside(desk: FakeDesk) -> None:
+    """Still mostly on its monitor, but the composer (its bottom) is past a work area
+    that got smaller while it was hidden: one of Flit's windows is pulled inside it."""
+    _l, w_top, _r, w_bottom = WORKS[1]
+    tall = (200, w_bottom - 1000, 1400, w_bottom + 300)
+    desk.rects[7] = tall
+    desk.follow(7)
+    assert hotkey.move_window_to_active_monitor(7, (100, 100))
+    assert desk.rects[7] == (200, w_bottom - 1300, 1400, w_bottom)
+    # Maximized / full screen are refitted by the caller instead.
+    desk.rects[7] = tall
+    assert not hotkey.move_window_to_active_monitor(7, (100, 100), fit=False)
+    # Another program's window is left where its user put it.
+    desk.rects[9] = tall
+    assert not hotkey.move_window_to_active_monitor(9, (100, 100))
+    assert desk.rects[9] == tall
+
+
+def test_caret_scale_for_programs_that_are_not_per_monitor_aware(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(hotkey.user32, "MonitorFromWindow", lambda h, flags: 1)
+    monkeypatch.setattr(hotkey, "get_monitor_dpi", lambda hmon: 144)
+    for own, scale in ((96, 1.5), (144, 1.0), (120, 1.2)):
+        monkeypatch.setattr(hotkey, "get_window_dpi", lambda hwnd, own=own: own)
+        assert hotkey.caret_scale(5) == pytest.approx(scale)
+
+
+def test_anchor_reports_the_point_its_monitor_was_chosen_by(monkeypatch: pytest.MonkeyPatch) -> None:
+    _anchor_at(monkeypatch, (500, 1084))
+    anchor = hotkey.get_selection_anchor(0)
+    assert (anchor["monX"], anchor["monY"]) == (500, 1084)

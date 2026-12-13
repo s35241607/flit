@@ -551,10 +551,11 @@ export interface PyWebViewApi {
   ) => Promise<{ ok: boolean; turns?: HistoryTurn[]; error?: string }>
   append_history: (record: HistoryRecord) => Promise<boolean>
   search_history: (query: string, limit?: number) => Promise<HistoryRow[]>
+  recent_history: (limit?: number) => Promise<HistoryRow[]>
   get_conversation: (conv: string) => Promise<HistoryTurn[]>
   delete_history: (conv: string) => Promise<{ ok: boolean; removed?: number; error?: string }>
   prewarm_preset: (presetId: string, modelOverride?: string) => Promise<void>
-  report_graphics: (softwareRendering: boolean) => Promise<void>
+  report_graphics: (kind: string, medianMs?: number) => Promise<void>
   save_settings: (settings: AppSettings) => Promise<
     {
       ok: boolean
@@ -576,6 +577,7 @@ export interface PyWebViewApi {
   toggle_window_mode: (mode: WindowMode) => Promise<{ mode: WindowMode }>
   set_window_mode: (mode: WindowMode) => Promise<{ mode: WindowMode }>
   start_resize?: (edge: string) => Promise<void>
+  start_move?: () => Promise<void>
   hide_window: () => Promise<void>
   set_file_dialog_open: (open: boolean) => Promise<void>
   toggle_always_on_top: (value: boolean) => Promise<void>

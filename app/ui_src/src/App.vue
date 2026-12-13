@@ -62,7 +62,8 @@ import {
   revealStep,
   takeChars,
 } from './utils/motion'
-import { detectSoftwareRendering } from './utils/gpu'
+import { detectSoftwareRendering, graphicsCap, markSlowFrames } from './utils/gpu'
+import { FramePacer } from './utils/framePacing'
 import { conversationToMarkdown, exportFileName, type ExportTurn } from './utils/conversationMarkdown'
 import { composerTextOrigin, planSendFlight } from './utils/sendFlight'
 import { parseTranslation } from './utils/translationParser'
@@ -279,34 +280,58 @@ const systemReducedMotion = ref(Boolean(reducedMotionQuery?.matches))
 function handleReducedMotionChange(e: MediaQueryListEvent) {
   systemReducedMotion.value = e.matches
 }
-// WebView2 drawing without the GPU (utils/gpu.ts): probed once, when the page is idle,
-// and told to the host for its log as soon as both the answer and the bridge are there
+// Graphics that cap full motion (utils/gpu.ts): WebView2 drawing without the GPU (probed
+// once, when the page is idle) or frames falling behind while a reply streams
+// (utils/framePacing.ts). What was found goes to the host's log once the bridge is up
 // (the probe can run before pywebview has injected its API).
-const softwareRendering = ref(false)
-let graphicsProbed = false
-let graphicsReported = false
-function reportGraphics() {
-  if (!graphicsProbed || graphicsReported || !hasBridge()) return
-  graphicsReported = true
-  void callApi('report_graphics', softwareRendering.value)
+const graphicsReports: Array<[string, number]> = []
+function reportGraphics(kind?: string, medianMs = 0) {
+  if (kind) graphicsReports.push([kind, medianMs])
+  if (!hasBridge()) return
+  for (const [k, ms] of graphicsReports.splice(0)) void callApi('report_graphics', k, ms)
 }
 function probeGraphics() {
-  softwareRendering.value = detectSoftwareRendering()
-  graphicsProbed = true
-  reportGraphics()
+  reportGraphics(detectSoftwareRendering() ? 'software' : 'gpu')
 }
+let frameVerdicts = 0
+const framePacer = new FramePacer(
+  () =>
+    isStreaming.value &&
+    effectiveMotion.value === 'full' &&
+    windowFocused.value &&
+    !windowHidden &&
+    document.visibilityState === 'visible',
+  (slow, medianMs) => {
+    if (slow) markSlowFrames()
+    // The log keeps the first measurement and a slow one, not every round.
+    if (slow || frameVerdicts++ === 0) reportGraphics(slow ? 'slow' : 'frames', medianMs)
+  }
+)
 const effectiveMotion = computed<MotionLevel>(() =>
   resolveMotion(
     motionPreview.value ?? settings.value.motionLevel,
     themePreview.value ?? settings.value.theme,
     systemReducedMotion.value,
-    softwareRendering.value
+    graphicsCap.value !== ''
   )
 )
 watch(
   effectiveMotion,
   (level) => {
     document.documentElement.dataset.motion = level
+  },
+  { immediate: true }
+)
+watch(
+  () => isStreaming.value && effectiveMotion.value === 'full',
+  (on) => (on ? framePacer.start() : framePacer.stop())
+)
+// The same graphics also drop backdrop blurs (main.css): without the GPU, each one
+// blurs everything behind it again on the CPU whenever anything there changes.
+watch(
+  graphicsCap,
+  (cap) => {
+    document.documentElement.toggleAttribute('data-graphics-cap', cap !== '')
   },
   { immediate: true }
 )
@@ -391,7 +416,9 @@ function handleWillHide(): number {
 let enterTimer = 0
 /** Undo handleWillHide: resume animations, and play the summon fade if the shell was parked. */
 function revealShell() {
+  const wasHidden = windowHidden
   windowHidden = false
+  if (wasHidden && pendingDeltas.size) flushDeltas() // what arrived while hidden
   const root = document.documentElement
   if (root.dataset.paused !== undefined) delete root.dataset.paused
   if (root.dataset.enter !== 'pre') return
@@ -847,7 +874,7 @@ async function loadResumeCandidates() {
     lastConvByPreset.value = {}
     return
   }
-  const rows = (await callApi('search_history', '', 50)) ?? []
+  const rows = (await callApi('recent_history', 50)) ?? []
   const next: Record<string, HistoryRow> = {}
   for (const row of rows) if (row.preset && !next[row.preset]) next[row.preset] = row // newest first
   lastConvByPreset.value = next
@@ -1225,8 +1252,10 @@ function speakLatestReply() {
 // reply re-parses its markdown once per frame instead of once per token. With full
 // motion a frame-paced pump shows a share of each backlog per step (revealStep): a reply
 // that arrives in large chunks types out instead of jumping, and a finished turn waits
-// until its text has caught up. Otherwise (reduced / off, window hidden) deltas are
-// simply coalesced.
+// until its text has caught up. Otherwise (reduced / off) deltas are simply coalesced;
+// while the window is hidden, only about once a second (nobody sees the steps, and
+// WebView2 keeps rendering a hidden page), and all at once when it shows again.
+const HIDDEN_FLUSH_MS = 1000
 const pendingDeltas = new Map<ChatMessage, string>()
 const pendingFinish = new Map<ChatMessage, () => void>()
 let deltaTimer = 0
@@ -1354,7 +1383,7 @@ function handleStreamEvent(payload: StreamEventPayload) {
   if (payload.type === 'delta' && target) {
     pendingDeltas.set(target, (pendingDeltas.get(target) ?? '') + (payload.text || ''))
     if (smoothReveal()) scheduleReveal()
-    else if (!deltaTimer) deltaTimer = window.setTimeout(flushDeltas, 32)
+    else if (!deltaTimer) deltaTimer = window.setTimeout(flushDeltas, windowHidden ? HIDDEN_FLUSH_MS : 32)
     return
   }
   if (payload.type === 'done' && target) {
@@ -1574,10 +1603,46 @@ function startWindowResize(edge: (typeof RESIZE_EDGES)[number]) {
   void callApi('start_resize', edge)
 }
 
-function handleTopbarDblclick(e: MouseEvent) {
-  // Double-click on empty title-bar space, like a native window caption.
-  if ((e.target as HTMLElement).closest('button, input, select, a, [role="button"]')) return
-  void toggleWindowMode('maximized')
+const TOPBAR_CONTROLS = 'button, a, [role="button"], .zoom-control'
+const TOPBAR_FIELDS = 'input, select, textarea, [contenteditable]'
+/** How far a press on the title bar moves before it drags the window (CSS px). */
+const TITLE_DRAG_PX = 4
+let titlePress: { x: number; y: number } | null = null
+
+// The title bar behaves like a native caption: a press anywhere on it (its tabs and
+// buttons too, which fill most of it in a narrow window) drags the window once it has
+// moved a few pixels, so a click stays a click; a double-click on empty space maximizes
+// or restores. The drag is Windows' own move loop (app.py start_move), which keeps the
+// window under the cursor across monitors of different scale; its mouseup goes to the
+// loop, so the button pressed is not clicked as well. The second press of a double-click
+// is told by `detail`.
+function handleTopbarMousedown(e: MouseEvent) {
+  const target = e.target as HTMLElement
+  if (e.button !== 0 || target.closest(TOPBAR_FIELDS)) return
+  if (e.detail >= 2 && !target.closest(TOPBAR_CONTROLS)) {
+    void toggleWindowMode('maximized')
+    return
+  }
+  titlePress = { x: e.screenX, y: e.screenY }
+  window.addEventListener('mousemove', watchTitleDrag)
+  window.addEventListener('mouseup', endTitlePress)
+}
+
+function watchTitleDrag(e: MouseEvent) {
+  if (!titlePress) return
+  if (!(e.buttons & 1)) {
+    endTitlePress()
+    return
+  }
+  if (Math.hypot(e.screenX - titlePress.x, e.screenY - titlePress.y) < TITLE_DRAG_PX) return
+  endTitlePress()
+  void callApi('start_move')
+}
+
+function endTitlePress() {
+  titlePress = null
+  window.removeEventListener('mousemove', watchTitleDrag)
+  window.removeEventListener('mouseup', endTitlePress)
 }
 
 /** Latest reply of the active preset, which can be regenerated once finished. */
@@ -2028,7 +2093,7 @@ onUnmounted(() => {
     </template>
 
     <!-- Top Header (Draggable) -->
-    <header class="topbar pywebview-drag-region" @dblclick="handleTopbarDblclick">
+    <header class="topbar" @mousedown="handleTopbarMousedown">
       <div ref="presetStripRef" class="preset-strip">
         <span class="tab-track" aria-hidden="true">
           <span v-show="tabIndicatorReady" ref="tabIndicatorRef" class="tab-indicator" />

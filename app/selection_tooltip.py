@@ -72,6 +72,24 @@ class _WNDCLASSEXW(ctypes.Structure):
     ]
 
 
+_user32.GetSystemMetricsForDpi.argtypes = [ctypes.c_int, wintypes.UINT]
+_user32.GetSystemMetricsForDpi.restype = ctypes.c_int
+_SM_CXVSCROLL = 2
+
+
+def _vscroll_width(dpi: int) -> int:
+    """Width of a vertical scroll bar drawn at `dpi`. A text box on a per-monitor aware
+    window draws it at its monitor's DPI; SystemInformation answers for the system DPI,
+    so the snapshot taken for a morph wrapped at another width than the box."""
+    try:
+        width = int(_user32.GetSystemMetricsForDpi(_SM_CXVSCROLL, int(dpi)))
+        if width > 0:
+            return width
+    except (AttributeError, OSError):
+        pass
+    return round(17 * dpi / 96)
+
+
 _user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
 _user32.ShowWindow.restype = wintypes.BOOL
 _user32.SetWindowPos.argtypes = [
@@ -3072,7 +3090,7 @@ class FloatingSelectionTooltip:
             "show_orig": show_orig,
             "body_pad": body_pad,
             "orig_pad": orig_pad,
-            "vscroll": int(WF.SystemInformation.VerticalScrollBarWidth),
+            "vscroll": _vscroll_width(self._dpi),
         }
 
         self._present(int(total_w), int(total_h), view=view, snapshot=snapshot, old_progress=old_progress)

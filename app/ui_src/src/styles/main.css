@@ -1330,3 +1330,12 @@ button:focus-visible {
   font-family: var(--font-mono);
   font-size: 10.5px;
 }
+
+/* Graphics that cap full motion (utils/gpu.ts: drawn without the GPU, or frames falling
+   behind) also drop backdrop blurs: each one blurs everything behind it again whenever
+   anything there changes, on the CPU without a GPU. The overlays keep their scrims. */
+html[data-graphics-cap] *,
+html[data-graphics-cap] *::before,
+html[data-graphics-cap] *::after {
+  backdrop-filter: none !important;
+}

@@ -22,8 +22,8 @@ import PresetIcon from './PresetIcon.vue'
 import RollingNumber from './RollingNumber.vue'
 import ToolResultCard from './ToolResultCard.vue'
 import type { ChatMessage } from '../types'
-import { renderMarkdown, COPY_ICON, CHECK_ICON } from '../utils/markdown'
-import { inkRendered, nextInkRuns, type InkRun } from '../utils/motion'
+import { renderMarkdown, renderMarkdownBlocks, COPY_ICON, CHECK_ICON } from '../utils/markdown'
+import { INK_SETTLE_MS, inkRendered, nextInkRuns, unwrapInk, type InkRun } from '../utils/motion'
 import { flyFromComposer, takeArrival } from '../utils/sendFlight'
 import { parseTranslation, stripStreamingTags } from '../utils/translationParser'
 import { loadingKey, playingKey, toggleSpeak } from '../utils/tts'
@@ -165,43 +165,92 @@ const parsed = computed(() => {
   return res.structured ? res : null
 })
 
-const renderedHtml = computed(() => {
-  if (props.message.role === 'user') return ''
-  const raw = props.message.streaming
-    ? stripStreamingTags(props.message.content)
-    : props.message.content
-  return renderMarkdown(raw)
+const renderedBlocks = computed<string[]>(() => {
+  if (props.message.role === 'user') return []
+  const streaming = Boolean(props.message.streaming)
+  const raw = streaming ? stripStreamingTags(props.message.content) : props.message.content
+  return renderMarkdownBlocks(raw, streaming)
 })
 
-// Ink (full motion): streamed text appears in the accent and settles into its own colour
-// over INK_SETTLE_MS. Every render replaces the markdown, so the text still settling is
-// wrapped again each time, its animation picked up where it was (utils/motion.ts).
+// The markdown body is patched by top-level block (utils/markdown.ts): the blocks from
+// the first one that changed are replaced, the ones before stay. A streaming reply then
+// lays out its last block at each step instead of all of it; re-rendering the whole
+// reply cost ~30 ms a step at 11K characters on a fast PC, and grew with the reply.
 const markdownRef = ref<HTMLElement | null>(null)
+let patchedRoot: HTMLElement | null = null
+let shownBlocks: string[] = []
+let blockNodes: ChildNode[][] = []
+let blockChars: number[] = []
+
+/** Show `blocks` in `root`; returns the text offset where the replaced part starts. */
+function patchMarkdown(root: HTMLElement, blocks: string[]): number {
+  if (root !== patchedRoot) {
+    root.textContent = ''
+    patchedRoot = root
+    shownBlocks = []
+    blockNodes = []
+    blockChars = []
+  }
+  let same = 0
+  while (same < shownBlocks.length && same < blocks.length && shownBlocks[same] === blocks[same]) same++
+  for (let k = same; k < blockNodes.length; k++) for (const node of blockNodes[k]) node.remove()
+  blockNodes.length = same
+  blockChars.length = same
+  let from = 0
+  for (let k = 0; k < same; k++) from += blockChars[k]
+  const tpl = document.createElement('template')
+  for (let k = same; k < blocks.length; k++) {
+    tpl.innerHTML = blocks[k]
+    const nodes = [...tpl.content.childNodes]
+    blockChars.push(nodes.reduce((n, node) => n + (node.textContent?.length ?? 0), 0))
+    blockNodes.push(nodes)
+    root.append(tpl.content)
+  }
+  shownBlocks = blocks
+  return from
+}
+
+// Ink (full motion): streamed text appears in the accent and settles into its own colour
+// over INK_SETTLE_MS. Only the replaced blocks are new DOM, so the text still settling
+// there is wrapped again, its animation picked up where it was (utils/motion.ts); the
+// kept blocks keep their spans.
 let inkRuns: InkRun[] = []
 let inkText = ''
+let settleTimer = 0
 
-watch(
-  renderedHtml,
-  () => {
-    const root = markdownRef.value
-    const text = root?.textContent ?? ''
-    if (!root || !(props.message.streaming || inkRuns.length) || !fullMotion()) {
-      inkRuns = []
-      inkText = text
-      return
-    }
+function syncMarkdown(mounting = false) {
+  const root = markdownRef.value
+  if (!root) return
+  const from = patchMarkdown(root, renderedBlocks.value)
+  const text = root.textContent ?? ''
+  // Text already there when the bubble mounts (history, switching back mid-reply) is settled.
+  if (mounting || !(props.message.streaming || inkRuns.length) || !fullMotion()) {
+    inkRuns = []
+    inkText = text
+  } else {
     const now = performance.now()
     inkRuns = nextInkRuns(inkRuns, inkText, text, now)
     inkText = text
-    inkRendered(root, inkRuns, now)
-  },
+    inkRendered(root, inkRuns, now, from)
+  }
+  // The reply is done: once its last text has settled, its spans go.
+  window.clearTimeout(settleTimer)
+  if (!props.message.streaming && root.querySelector('.qc-ink')) {
+    settleTimer = window.setTimeout(() => {
+      if (markdownRef.value !== root || props.message.streaming) return
+      inkRuns = []
+      unwrapInk(root)
+    }, INK_SETTLE_MS + 100)
+  }
+}
+onUnmounted(() => window.clearTimeout(settleTimer))
+
+watch(
+  [renderedBlocks, markdownRef],
+  ([, root], [, oldRoot]) => syncMarkdown(root !== oldRoot && !props.message.streaming),
   { flush: 'post' }
 )
-
-// Text already there when the bubble mounts (history, switching back mid-reply) is settled.
-onMounted(() => {
-  inkText = markdownRef.value?.textContent ?? ''
-})
+onMounted(() => syncMarkdown(true))
 
 // Edge light (full motion): a light on the card's border that follows the pointer. Only
 // the light moves (transform) inside a ring mask that is drawn once.
@@ -623,7 +672,6 @@ function handleMarkdownClick(event: MouseEvent) {
               v-if="message.content"
               ref="markdownRef"
               class="markdown-body"
-              v-html="renderedHtml"
               @click="handleMarkdownClick"
             />
             <div v-if="message.streaming && !message.content" class="thinking-bar">

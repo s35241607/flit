@@ -12,7 +12,7 @@ import logging
 import re
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -131,35 +131,140 @@ def _parse(line: str) -> dict[str, Any] | None:
     return rec if isinstance(rec, dict) and rec.get("conv") else None
 
 
-def _lines_newest_first(path: Path) -> list[str]:
+def _read_bytes(path: Path) -> bytes:
     try:
-        with path.open(encoding="utf-8") as fh:
-            return fh.readlines()[::-1]
+        return path.read_bytes()
     except OSError:
-        return []
+        return b""
 
 
-# A query with none of these characters appears in a record's JSON line exactly as in
-# its fields (json.dumps escapes only them; sigma lowercases by context), so the raw
-# line can be tested before paying for json.loads.
-_UNSAFE_PREFILTER = set('"\\\u03a3\u03c3\u03c2') | {chr(c) for c in range(0x20)}
+def _decode(raw: bytes) -> str:
+    """A month file's bytes as text-mode reading gives them (universal newlines: the
+    files are written in text mode, so on Windows every line ends in \\r\\n)."""
+    text = raw.decode("utf-8")
+    if "\r" in text:
+        text = text.replace("\r\n", "\n").replace("\r", "\n")
+    return text
 
 
-def search(query: str = "", limit: int = 50) -> list[dict[str, Any]]:
+# The scan tests a record's raw JSON line before paying for json.loads. The needle is
+# the query as json.dumps writes it (it escapes '"', '\\' and control characters one
+# character at a time, and lowercasing leaves those escapes as they are), so a field
+# that contains the query puts the needle in the lowercased line. Sigma lowercases by
+# context, which can differ between a field and the line: queries with it parse every line.
+_UNSAFE_PREFILTER = set("\u03a3\u03c3\u03c2")
+# Non-ASCII characters whose lowercase contains an ASCII letter (U+0130 -> i + U+0307,
+# KELVIN SIGN -> k). Checked over every code point in test_history.
+_ASCII_FROM_NON_ASCII = (("i", "\u0130".encode()), ("k", "\u212a".encode()))
+# A newer search() makes an older one still scanning give up: the page shows only the
+# newest result. Checked before each file and every _CHECK_EVERY lines.
+_search_gen = 0
+_search_gen_lock = threading.Lock()
+_CHECK_EVERY = 2048
+
+
+def _next_search() -> int:
+    global _search_gen
+    with _search_gen_lock:
+        _search_gen += 1
+        return _search_gen
+
+
+def _superseded(gen: int | None) -> bool:
+    return gen is not None and _search_gen != gen
+
+
+def _caseless(ch: str) -> bool:
+    """str.lower() keeps ch and makes it from no other character (U+0307 also comes
+    from U+0130), so text contains ch exactly where its lowercase does. Checked over
+    every code point in test_history."""
+    return ch.lower() == ch == ch.upper() and ch != "\u0307"
+
+
+def _byte_probe(needle: str) -> tuple[bytes, bool, list[bytes]] | None:
+    """A test on a file's raw bytes that rules a month out without decoding or
+    lowercasing it: the needle's longest run of ASCII and caseless characters (all of
+    it for CJK, ASCII or a mix), searched in the ASCII-lowered bytes when it has
+    letters. None when the needle has no such run (the file is decoded and lowercased)."""
+    start = best_start = best_len = 0
+    for i, ch in enumerate(needle):
+        if not (ch < "\x80" or _caseless(ch)):
+            start = i + 1
+        elif i + 1 - start > best_len:
+            best_start, best_len = start, i + 1 - start
+    if not best_len:
+        return None
+    longest = needle[best_start : best_start + best_len]
+    fold = any("a" <= ch <= "z" for ch in longest)
+    guards = [seq for ch, seq in _ASCII_FROM_NON_ASCII if ch in longest]
+    return longest.encode("utf-8", "surrogatepass"), fold, guards
+
+
+def _raw_may_contain(raw: bytes, probe: tuple[bytes, bool, list[bytes]]) -> bool:
+    data, fold, guards = probe
+    if data in (raw.lower() if fold else raw):
+        return True
+    return any(seq in raw for seq in guards)  # lowercased, these could still match
+
+
+def _month_lines(
+    raw: bytes, needle: str | None, probe: tuple[bytes, bool, list[bytes]] | None
+) -> tuple[list[str], list[str] | None] | None:
+    """One month file split into lines (as text-mode reading splits them, without the
+    "\\n") and, with a needle, the same lines lowercased, index for index. None when no
+    line can contain the needle."""
+    if needle is None:
+        return _decode(raw).split("\n"), None
+    if probe is not None and not _raw_may_contain(raw, probe):
+        return None
+    text = _decode(raw)
+    lowered = text.lower()
+    if needle not in lowered:
+        return None
+    lines = text.split("\n")
+    del text
+    # str.lower() never adds or removes "\n" (it may change line lengths, so only line
+    # numbers carry over between the two, never character offsets).
+    low_lines = lowered.split("\n")
+    del lowered
+    if len(low_lines) != len(lines):  # never expected; stay correct anyway
+        low_lines = [line.lower() for line in lines]
+    return lines, low_lines
+
+
+def search(query: str = "", limit: int = 50, supersede: bool = True) -> list[dict[str, Any]]:
     """Newest conversations first, one row per conversation: its latest turn that
     matches `query` (case-insensitive substring of question, answer or preset name).
     An empty query lists the most recent conversations.
 
     Files and lines are read newest first and reading stops once `limit` conversations
-    are found, so the common case (the newest few) never parses old months."""
+    are found, so the common case (the newest few) never parses old months. A month
+    that cannot contain the query is skipped whole. Returns [] when a newer search
+    started meanwhile (the page discards an older result anyway). With
+    `supersede=False` it neither stops another search nor is stopped by one (the
+    "resume a conversation" list, which no keystroke replaces)."""
+    # Before waiting for _lock, so a running scan stops for this one.
+    gen = _next_search() if supersede else None
     q = (query or "").strip().lower()
     limit = max(1, min(int(limit or 50), 200))
-    prefilter = bool(q) and not (set(q) & _UNSAFE_PREFILTER)
+    needle = json.dumps(q, ensure_ascii=False)[1:-1] if q and not (set(q) & _UNSAFE_PREFILTER) else None
+    probe = _byte_probe(needle) if needle is not None else None
     best: dict[str, dict[str, Any]] = {}  # conv -> its newest matching turn
     with _lock:
         for path in _month_files_newest_first():
-            for line in _lines_newest_first(path):
-                if prefilter and q not in line.lower():
+            if _superseded(gen):
+                return []
+            month = _month_lines(_read_bytes(path), needle, probe)
+            if month is None:
+                continue
+            lines, low_lines = month
+            for k in range(len(lines) - 1, -1, -1):
+                if k % _CHECK_EVERY == 0 and _superseded(gen):
+                    return []
+                line = lines[k]
+                if not line:
+                    continue
+                if low_lines is not None and needle not in low_lines[k]:
                     continue
                 rec = _parse(line)
                 if rec is None:
@@ -171,8 +276,11 @@ def search(query: str = "", limit: int = 50) -> list[dict[str, Any]]:
                 prev = best.get(rec["conv"])
                 if prev is None or int(rec.get("ts") or 0) > int(prev.get("ts") or 0):
                     best[rec["conv"]] = rec
+            del month, lines, low_lines
             if len(best) >= limit:
                 break  # older months can only add older conversations
+        if _superseded(gen):
+            return []
     rows: list[dict[str, Any]] = []
     for rec in sorted(best.values(), key=lambda r: int(r.get("ts") or 0), reverse=True)[:limit]:
         user = str(rec.get("user") or "")
@@ -191,17 +299,47 @@ def search(query: str = "", limit: int = 50) -> list[dict[str, Any]]:
     return rows
 
 
+_CONV_TIME_RE = re.compile(r"[0-9a-z]{1,12}")
+_MONTH_RE = re.compile(r"[0-9]{4}-[0-9]{2}")
+_CONV_TIME_MIN_MS = int(datetime(2020, 1, 1, tzinfo=timezone.utc).timestamp() * 1000)
+_CONV_TIME_MAX_MS = int(datetime(2100, 1, 1, tzinfo=timezone.utc).timestamp() * 1000)
+
+
+def _oldest_month(conv: str) -> str | None:
+    """The oldest month file ("YYYY-MM", local time like append()) that can hold turns
+    of `conv`. The page makes ids as Date.now() in base 36, "-", random (App.vue
+    newConversationId) and saves turns after that, so earlier months hold none; one
+    month of margin covers clock and time-zone changes. None: scan every month."""
+    head, sep, _ = conv.partition("-")
+    if not sep or not _CONV_TIME_RE.fullmatch(head):
+        return None
+    ms = int(head, 36)
+    if not _CONV_TIME_MIN_MS <= ms < _CONV_TIME_MAX_MS:
+        return None
+    made = datetime.fromtimestamp(ms / 1000)
+    year, month = (made.year, made.month - 1) if made.month > 1 else (made.year - 1, 12)
+    return f"{year:04d}-{month:02d}"
+
+
 def get_conversation(conv: str) -> list[dict[str, Any]]:
     """Every turn of one conversation, oldest first. A continued conversation can span
-    months, so every file is scanned; only lines naming the id are parsed."""
+    months, so every month from the one before its id was made is scanned (all of them
+    for an id without a time); only lines naming the id are parsed."""
     conv = str(conv or "")
     if not conv:
         return []
     needle = json.dumps(conv, ensure_ascii=False)
+    raw_needle = needle.encode("utf-8", "surrogatepass")  # a lone surrogate never matches
+    oldest = _oldest_month(conv)
     turns: list[dict[str, Any]] = []
     with _lock:
         for path in _month_files_newest_first():
-            for line in _lines_newest_first(path):
+            if oldest and _MONTH_RE.fullmatch(path.stem) and path.stem < oldest:
+                continue
+            raw = _read_bytes(path)
+            if raw_needle not in raw:
+                continue
+            for line in reversed(_decode(raw).split("\n")):
                 if needle not in line:
                     continue
                 rec = _parse(line)

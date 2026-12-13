@@ -1,7 +1,16 @@
-import { Marked } from 'marked'
+import { Marked, type Token } from 'marked'
 // The "common" build (~37 languages) keeps the single-file bundle ~half the size of
 // the full 190-language import and makes highlightAuto far cheaper while streaming.
 import hljs from 'highlight.js/lib/common'
+// Not in the common build, and common on Windows: a ```powershell block was detected
+// as Perl by highlightAuto (wrong colours, and the slowest path).
+import powershell from 'highlight.js/lib/languages/powershell'
+import dos from 'highlight.js/lib/languages/dos'
+import dockerfile from 'highlight.js/lib/languages/dockerfile'
+
+hljs.registerLanguage('powershell', powershell)
+hljs.registerLanguage('dos', dos)
+hljs.registerLanguage('dockerfile', dockerfile)
 
 function escapeHtml(str: string): string {
   return str
@@ -19,9 +28,29 @@ const SVG_ATTRS =
 export const COPY_ICON = `<svg ${SVG_ATTRS}><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>`
 export const CHECK_ICON = `<svg ${SVG_ATTRS}><path d="M20 6 9 17l-5-5"/></svg>`
 
-// A streaming reply re-renders its whole markdown every frame; caching by content means
-// only the block still being written is re-highlighted.
-const highlightCache = new Map<string, string>()
+/** A Map kept to its newest `max` entries (a read counts as use). */
+class Lru<V> {
+  private map = new Map<string, V>()
+  constructor(private readonly max: number) {}
+  get(key: string): V | undefined {
+    const hit = this.map.get(key)
+    if (hit !== undefined) {
+      this.map.delete(key)
+      this.map.set(key, hit)
+    }
+    return hit
+  }
+  set(key: string, value: V): void {
+    this.map.delete(key)
+    if (this.map.size >= this.max) this.map.delete(this.map.keys().next().value as string)
+    this.map.set(key, value)
+  }
+}
+
+// Finished code blocks only (one still being written is not highlighted, see plainCode).
+const highlightCache = new Lru<string>(200)
+/** Unlabelled code longer than this is not auto-detected: it tries every language. */
+const AUTO_DETECT_MAX = 20_000
 
 function highlight(text: string, language: string): string {
   const key = `${language}\0${text}`
@@ -29,16 +58,30 @@ function highlight(text: string, language: string): string {
   if (hit !== undefined) return hit
   let html: string
   try {
-    html =
-      language && hljs.getLanguage(language)
-        ? hljs.highlight(text, { language }).value
-        : hljs.highlightAuto(text).value
+    if (language && hljs.getLanguage(language)) html = hljs.highlight(text, { language }).value
+    else if (text.length <= AUTO_DETECT_MAX) html = hljs.highlightAuto(text).value
+    else html = escapeHtml(text)
   } catch {
     html = escapeHtml(text)
   }
-  if (highlightCache.size >= 200) highlightCache.clear()
   highlightCache.set(key, html)
   return html
+}
+
+// Set while the code block a reply is still writing is rendered: its text is escaped,
+// not highlighted. Highlighting it again at every step cost a 5 KB PowerShell block
+// ~23 ms a step (auto-detection over every language, as nothing matched its label).
+let plainCode = false
+
+/** False for a fenced code block whose closing fence has not arrived yet. */
+export function fenceClosed(raw: string): boolean {
+  const open = /^ {0,3}(`{3,}|~{3,})/.exec(raw)
+  if (!open) return true // indented code: nothing to wait for
+  const body = raw.slice(open[0].length).replace(/\s+$/, '')
+  const nl = body.lastIndexOf('\n')
+  if (nl < 0) return false
+  const last = body.slice(nl + 1).trim()
+  return last.length >= open[1].length && /^(`+|~+)$/.test(last) && last[0] === open[1][0]
 }
 
 const marked = new Marked({
@@ -57,7 +100,7 @@ marked.use({
     },
     code({ text, lang }: { text: string; lang?: string }) {
       const language = (lang || '').trim().split(/\s+/)[0]
-      const highlighted = highlight(text, language)
+      const highlighted = plainCode ? escapeHtml(text) : highlight(text, language)
       const displayLang = escapeHtml(language || 'text')
       const encodedRaw = encodeURIComponent(text)
       return `
@@ -83,11 +126,54 @@ marked.use({
   },
 })
 
-export function renderMarkdown(raw: string): string {
-  if (!raw) return ''
+// Rendered top-level blocks by type and source: a streaming reply renders only its
+// last block again, and a list mounted again (switching topics, a theme change) reuses
+// every block it had.
+const blockCache = new Lru<string>(600)
+
+/**
+ * The markdown as HTML, one string per top-level block (paragraph, list, code block...),
+ * so a caller can replace only the blocks that changed. `streaming`: the last block is
+ * still being written; it is never cached, and a code block whose fence is still open
+ * is shown escaped, without highlighting. Joined, the blocks equal `marked.parse(raw)`.
+ */
+export function renderMarkdownBlocks(raw: string, streaming = false): string[] {
+  if (!raw) return []
+  let tokens: Token[]
   try {
-    return marked.parse(raw) as string
+    tokens = marked.lexer(raw)
   } catch {
-    return `<p>${escapeHtml(raw)}</p>`
+    return [`<p>${escapeHtml(raw)}</p>`]
   }
+  // Consecutive top-level text tokens render as one paragraph (marked's parser joins
+  // them), so they stay one block.
+  const groups: Token[][] = []
+  for (const token of tokens) {
+    if (token.type === 'space' || token.type === 'def') continue // render nothing
+    const prev = groups[groups.length - 1]
+    if (token.type === 'text' && prev?.[0].type === 'text') prev.push(token)
+    else groups.push([token])
+  }
+  return groups.map((group, i) => {
+    const writing = streaming && i === groups.length - 1
+    const open = writing && group[0].type === 'code' && !fenceClosed(group[0].raw)
+    const key = `${open ? 'open' : group[0].type}\0${group.map((t) => t.raw).join('')}`
+    const hit = blockCache.get(key)
+    if (hit !== undefined) return hit
+    let html: string
+    plainCode = open
+    try {
+      html = marked.parser(group)
+    } catch {
+      html = `<p>${escapeHtml(group.map((t) => t.raw).join(''))}</p>`
+    } finally {
+      plainCode = false
+    }
+    if (!writing) blockCache.set(key, html)
+    return html
+  })
+}
+
+export function renderMarkdown(raw: string): string {
+  return renderMarkdownBlocks(raw).join('')
 }

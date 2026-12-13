@@ -11,7 +11,7 @@ import {
   Layers,
 } from 'lucide-vue-next'
 import { THEME_SKINS, type MotionLevel, type ThemeSkin } from '../../types'
-import { softwareRenderingDetected } from '../../utils/gpu'
+import { graphicsCap } from '../../utils/gpu'
 import { useSettingsContext } from './context'
 import ThemeSkinCard from '../ThemeSkinCard.vue'
 import ThemeAmbience from '../ThemeAmbience.vue'
@@ -58,7 +58,8 @@ const motionCapNote = computed(() => {
   if (draft.value.motionLevel !== 'full') return ''
   if (draft.value.theme === 'contrast') return '高對比主題會自動改用精簡動畫'
   if (systemReducedMotion) return 'Windows 已關閉「動畫效果」，目前以精簡動畫執行'
-  if (softwareRenderingDetected()) return '沒有偵測到 GPU 加速，目前以精簡動畫執行'
+  if (graphicsCap.value === 'software') return '沒有偵測到 GPU 加速，目前以精簡動畫執行'
+  if (graphicsCap.value === 'slow') return '畫面更新跟不上，這次執行改用精簡動畫'
   return ''
 })
 
@@ -72,7 +73,8 @@ const ambienceBlocker = computed(() => {
   if (draft.value.motionLevel !== 'full') return '需要「完整」動畫效果才會播放'
   if (draft.value.theme === 'contrast') return '高對比主題不顯示氛圍特效'
   if (systemReducedMotion) return 'Windows 已關閉「動畫效果」，目前不會播放'
-  if (softwareRenderingDetected()) return '沒有偵測到 GPU 加速，目前不會播放'
+  if (graphicsCap.value === 'software') return '沒有偵測到 GPU 加速，目前不會播放'
+  if (graphicsCap.value === 'slow') return '畫面更新跟不上，這次執行不會播放'
   return ''
 })
 

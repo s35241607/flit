@@ -168,12 +168,15 @@ export function nextInkRuns(
 /**
  * Wraps the text of each unsettled run in `<span class="qc-ink">`, its animation started
  * as long ago as the run arrived (a negative delay), so text keeps settling across the
- * re-renders a streaming reply goes through. `root` holds freshly rendered markdown;
- * whitespace and code block headers are left alone.
+ * re-renders a streaming reply goes through. `root` holds rendered markdown that is
+ * fresh from text offset `from` on: the text before it was kept from the last render,
+ * spans and all, and is left as it is. Whitespace and code block headers are left alone,
+ * and so is text directly in `root` (an escaped HTML block): the caller tracks those
+ * nodes by block, and splitting one would leave a piece it no longer knows.
  */
-export function inkRendered(root: HTMLElement, runs: InkRun[], now: number): void {
+export function inkRendered(root: HTMLElement, runs: InkRun[], now: number, from = 0): void {
   if (!runs.length) return
-  const first = runs[0].start
+  const first = Math.max(runs[0].start, from)
   const nodes: [Text, number][] = []
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
   let pos = 0
@@ -185,11 +188,11 @@ export function inkRendered(root: HTMLElement, runs: InkRun[], now: number): voi
   }
   // Collected first: wrapping while walking would move the walker into the new spans.
   for (const [node, start] of nodes) {
-    if (node.parentElement?.closest('.code-block-header')) continue
+    if (node.parentNode === root || node.parentElement?.closest('.code-block-header')) continue
     let end = start + node.data.length
     for (let k = runs.length - 1; k >= 0 && end > start; k--) {
       const run = runs[k]
-      const a = Math.max(run.start, start)
+      const a = Math.max(run.start, start, from)
       const b = Math.min(run.end, end)
       if (a >= b) continue
       if (b < end) node.splitText(b - start)
@@ -205,4 +208,20 @@ export function inkRendered(root: HTMLElement, runs: InkRun[], now: number): voi
       end = a
     }
   }
+}
+
+/**
+ * Removes the ink spans from a reply whose text has all settled, merging the text back.
+ * Left in place they would play again whenever full motion is turned back on, across the
+ * whole reply (the rule that animates them comes back).
+ */
+export function unwrapInk(root: HTMLElement): void {
+  const parents = new Set<Node>()
+  for (const span of root.querySelectorAll('span.qc-ink')) {
+    const parent = span.parentNode
+    if (!parent || parent === root) continue
+    span.replaceWith(...span.childNodes)
+    parents.add(parent)
+  }
+  for (const parent of parents) parent.normalize()
 }

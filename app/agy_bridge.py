@@ -580,10 +580,14 @@ class AgyBridge:
         threading.Thread(target=_purge_stale_attachments, daemon=True, name="ScratchPurge").start()
 
     def has_active_streams(self) -> bool:
-        with self._lock:
-            if self._api_busy or self._dispatching:
-                return True
-            return any(sess.busy for sess in self._sessions.values())
+        # Without the lock: the UI thread asks (hide on blur), and the lock is held while
+        # a session's process starts (_start_session: a PATH search and a 300 MB
+        # executable, long on a hard disk or under a virus scan), which froze the window.
+        # Each read is atomic under the GIL and list() copies the dict in one step; a
+        # read a moment stale is fine for deciding whether to hide.
+        if self._api_busy or self._dispatching:
+            return True
+        return any(sess.busy for sess in list(self._sessions.values()))
 
     def has_recent_spawn(self, within_seconds: float = 12.0) -> bool:
         """True if an agy.exe process was started within the last `within_seconds`."""

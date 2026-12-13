@@ -1,8 +1,17 @@
 /**
- * Whether WebView2 is drawing without the GPU (DESIGN.md "Motion"): no hardware
- * driver, a GPU on Chromium's blocklist, a remote desktop or a VM. Full motion then
- * runs as reduced, since its blurs, masks and conic borders are painted on the CPU.
+ * Whether WebView2's graphics cap full motion at reduced (DESIGN.md "Motion"):
+ * - 'software': it draws without the GPU (no hardware driver, a GPU on Chromium's
+ *   blocklist, a remote desktop or a VM), probed once when the page is idle;
+ * - 'slow': frames fell behind while a reply streamed at full motion
+ *   (utils/framePacing.ts), for the rest of the session.
+ * Full motion's blurs, masks and conic borders then cost more than they give.
  */
+import { ref } from 'vue'
+
+export type GraphicsCap = '' | 'software' | 'slow'
+
+/** Why full motion runs as reduced; '' when nothing caps it. */
+export const graphicsCap = ref<GraphicsCap>('')
 
 /** Renderer names of the software rasterizers Chromium falls back to. */
 const SOFTWARE_RENDERER = /swiftshader|basic render driver|llvmpipe|softpipe|\bwarp\b/i
@@ -13,7 +22,7 @@ export function isSoftwareRenderer(renderer: string | null): boolean {
   return renderer === null || SOFTWARE_RENDERER.test(renderer)
 }
 
-let cached: boolean | null = null
+let probed: boolean | null = null
 
 /** The renderer's name from a throwaway WebGL context, or null without an accelerated
  *  one. `failIfMajorPerformanceCaveat` makes Chromium refuse a context it would draw in
@@ -33,19 +42,20 @@ function probeRenderer(): string | null {
 }
 
 /** Probes once (a WebGL context costs some milliseconds: call it when idle); later
- *  calls return the first answer. */
+ *  calls return the first answer. Sets `graphicsCap` to 'software' when it is. */
 export function detectSoftwareRendering(): boolean {
-  if (cached === null) {
+  if (probed === null) {
     try {
-      cached = isSoftwareRenderer(probeRenderer())
+      probed = isSoftwareRenderer(probeRenderer())
     } catch {
-      cached = false // unknown: keep the user's choice
+      probed = false // unknown: keep the user's choice
     }
+    if (probed) graphicsCap.value = 'software'
   }
-  return cached
+  return probed
 }
 
-/** The answer of an earlier probe; false before one ran. */
-export function softwareRenderingDetected(): boolean {
-  return cached === true
+/** Frames fell behind at full motion: reduced for the rest of the session. */
+export function markSlowFrames(): void {
+  if (!graphicsCap.value) graphicsCap.value = 'slow'
 }

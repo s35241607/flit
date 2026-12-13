@@ -89,6 +89,8 @@ GMEM_MOVEABLE = 0x0002
 
 VK_CONTROL = 0x11
 VK_LBUTTON = 0x01
+WM_NCLBUTTONDOWN = 0x00A1
+HTCAPTION = 2
 VK_MENU = 0x12
 VK_SHIFT = 0x10
 VK_LCONTROL = 0xA2
@@ -1012,14 +1014,30 @@ def _mostly_visible(rect: tuple[int, int, int, int], work: tuple[int, int, int, 
     return w_top - 16 <= top <= w_bottom - 40
 
 
+def fit_in_work_area(
+    rect: tuple[int, int, int, int], work: tuple[int, int, int, int]
+) -> tuple[int, int, int, int]:
+    """`rect` shrunk to the work area if larger, then shifted the least to lie inside it."""
+    left, top, right, bottom = rect
+    w_left, w_top, w_right, w_bottom = work
+    w = min(right - left, w_right - w_left)
+    h = min(bottom - top, w_bottom - w_top)
+    x = min(max(left, w_left), w_right - w)
+    y = min(max(top, w_top), w_bottom - h)
+    return x, y, x + w, y + h
+
+
 def move_window_to_active_monitor(
-    hwnd: int, point: tuple[int, int] | None = None, settle: bool = True
+    hwnd: int, point: tuple[int, int] | None = None, settle: bool = True, fit: bool = True
 ) -> bool:
     """If `hwnd` sits on a different monitor than `point` (default: mouse cursor),
     re-center it on that monitor's work area. A window already on the target monitor
     keeps its user-chosen position unless it is mostly off that monitor's work area
     (a monitor unplugged or a resolution lowered while it was hidden): it would show
-    where nobody can see or drag it. Returns True when the window was moved.
+    where nobody can see or drag it. One of Flit's own windows that is still mostly
+    there but no longer fits (its bottom, where the composer is, past a work area that
+    got smaller) is pulled inside it instead (`fit`; off for maximized / full screen,
+    which the caller refits). Returns True when the window was moved.
 
     One of Flit's own windows (a DpiFollower) is resized for the target monitor's DPI;
     another program's window keeps its size and handles its DPI change itself, then is
@@ -1035,12 +1053,20 @@ def move_window_to_active_monitor(
             return False
         work = _monitor_work_area(target)
         current = int(user32.MonitorFromWindow(wintypes.HWND(hwnd), MONITOR_DEFAULTTONEAREST) or 0)
-        if current == target and _mostly_visible(
-            (int(rect.left), int(rect.top), int(rect.right), int(rect.bottom)), work
-        ):
-            return False
-        w, h = int(rect.right - rect.left), int(rect.bottom - rect.top)
+        now = (int(rect.left), int(rect.top), int(rect.right), int(rect.bottom))
         follower = _dpi_followers.get(int(hwnd))
+        if current == target and _mostly_visible(now, work):
+            fitted = fit_in_work_area(now, work)
+            if follower is None or not fit or fitted == now:
+                return False
+            x, y, right, bottom = fitted
+            return bool(
+                user32.SetWindowPos(
+                    wintypes.HWND(hwnd), 0, x, y, right - x, bottom - y,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                )
+            )
+        w, h = now[2] - now[0], now[3] - now[1]
         target_dpi = get_monitor_dpi(target)
         if follower is not None:
             w, h = _scaled_size(w, h, follower.size_dpi, target_dpi)
@@ -1336,6 +1362,10 @@ def _taskbar_rects() -> list[tuple[int, int, int, int]]:
     return rects
 
 
+# What a hidden auto-hide taskbar leaves on its monitor (Windows keeps 2 px), with slack.
+_HIDDEN_SLIVER = 4
+
+
 def clear_autohide_taskbars(
     mon: tuple[int, int, int, int],
     work: tuple[int, int, int, int],
@@ -1348,7 +1378,10 @@ def clear_autohide_taskbars(
     all of it past the edge; shown: inside it) whose edge the work area does not already
     stop short of is taken off that edge, by its thickness. At least a pixel of it must
     be on this monitor, so the taskbar of the screen below (along its top edge) does not
-    count for the screen above. Read from window rects only:
+    count for the screen above; and it must be either all inside the monitor (shown) or
+    all but a sliver past the edge (hidden), so the hidden taskbar of the screen above,
+    whose 2 px sit on that screen and the rest reaches into this one, does not count
+    either. Read from window rects only:
     no message to Explorer, which could hang the hotkey path if Explorer did."""
     m_left, m_top, m_right, m_bottom = mon
     left, top, right, bottom = work
@@ -1361,20 +1394,45 @@ def clear_autohide_taskbars(
             if overlap * 2 < m_right - m_left:
                 continue
             thick = min(bh, (m_bottom - m_top) // 4)
-            if bottom >= m_bottom and m_bottom - thick - 2 <= b_top < m_bottom:
+            if (
+                bottom >= m_bottom
+                and m_bottom - thick - 2 <= b_top < m_bottom
+                and (b_bottom <= m_bottom or b_top >= m_bottom - _HIDDEN_SLIVER)
+            ):
                 bottom = m_bottom - thick
-            elif top <= m_top and m_top < b_bottom <= m_top + thick + 2:
+            elif (
+                top <= m_top
+                and m_top < b_bottom <= m_top + thick + 2
+                and (b_top >= m_top or b_bottom <= m_top + _HIDDEN_SLIVER)
+            ):
                 top = m_top + thick
         else:  # along the left or right edge
             overlap = min(b_bottom, m_bottom) - max(b_top, m_top)
             if overlap * 2 < m_bottom - m_top:
                 continue
             thick = min(bw, (m_right - m_left) // 4)
-            if right >= m_right and m_right - thick - 2 <= b_left < m_right:
+            if (
+                right >= m_right
+                and m_right - thick - 2 <= b_left < m_right
+                and (b_right <= m_right or b_left >= m_right - _HIDDEN_SLIVER)
+            ):
                 right = m_right - thick
-            elif left <= m_left and m_left < b_right <= m_left + thick + 2:
+            elif (
+                left <= m_left
+                and m_left < b_right <= m_left + thick + 2
+                and (b_left >= m_left or b_right <= m_left + _HIDDEN_SLIVER)
+            ):
                 left = m_left + thick
     return left, top, right, bottom
+
+
+def caret_scale(hwnd: int) -> float:
+    """Physical pixels per client pixel of another program's window: its monitor's DPI
+    over the DPI it draws at (96 for a DPI-unaware program, the system DPI for a
+    system-aware one; the same as the monitor's for a per-monitor aware one)."""
+    own = get_window_dpi(hwnd)
+    mon = get_monitor_dpi(int(user32.MonitorFromWindow(wintypes.HWND(hwnd), MONITOR_DEFAULTTONEAREST) or 0))
+    return mon / own if own > 0 and mon > 0 else 1.0
 
 
 def get_selection_anchor(
@@ -1409,11 +1467,16 @@ def get_selection_anchor(
                     # 1. Prefer true Win32 caret rect when non-zero (Notepad, Office, WinForms, etc.)
                     rc = gti.rcCaret
                     if gti.hwndCaret and (rc.right > rc.left or rc.bottom > rc.top):
-                        p1 = wintypes.POINT(rc.left, rc.top)
-                        p2 = wintypes.POINT(rc.right, rc.bottom)
-                        if user32.ClientToScreen(gti.hwndCaret, ctypes.byref(p1)) and user32.ClientToScreen(
-                            gti.hwndCaret, ctypes.byref(p2)
-                        ):
+                        # rcCaret is in the caret window's own client pixels: logical for
+                        # a DPI-unaware or system-aware program on a monitor of another
+                        # scale. ClientToScreen maps the client origin to physical pixels
+                        # but adds the offset as is (measured: 122 px short at 150%), so
+                        # the offset is scaled here.
+                        origin = wintypes.POINT(0, 0)
+                        if user32.ClientToScreen(gti.hwndCaret, ctypes.byref(origin)):
+                            k = caret_scale(int(gti.hwndCaret))
+                            p1 = wintypes.POINT(origin.x + round(rc.left * k), origin.y + round(rc.top * k))
+                            p2 = wintypes.POINT(origin.x + round(rc.right * k), origin.y + round(rc.bottom * k))
                             in_win = (
                                 not has_win_rect
                                 or (
@@ -1495,6 +1558,10 @@ def get_selection_anchor(
         "workBottom": work_bottom,
         "dpi": dpi,
         "caret": 1 if used_caret else 0,
+        # The point the monitor was chosen by: the main window opened from this
+        # selection goes to the same monitor as the toolbar.
+        "monX": int(pt.x),
+        "monY": int(pt.y),
     }
 
 
@@ -1972,4 +2039,26 @@ def retire_legacy_startup(pythonw_path: Path, launcher_path: Path) -> bool:
     if not get_startup_enabled():
         set_startup_enabled(True, pythonw_path, launcher_path)
     log.info("old login entry replaced by %s", STARTUP_SCRIPT)
+    return True
+
+
+user32.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+user32.SendMessageW.restype = wintypes.LPARAM
+user32.ReleaseCapture.argtypes = []
+user32.ReleaseCapture.restype = wintypes.BOOL
+
+
+def begin_caption_drag(hwnd: int) -> bool:
+    """On the window's UI thread: run Windows' own move loop, as if the caption were
+    pressed; returns once the button is released. Windows keeps the window under the
+    cursor and gives it each monitor's DPI on the way (WM_DPICHANGED, which the
+    DpiFollower applies). Only while the left button is still down: entered without
+    it, the loop would wait for the arrow keys (a keyboard move). False when not run."""
+    if not hwnd or not (user32.GetAsyncKeyState(VK_LBUTTON) & 0x8000):
+        return False
+    pt = get_cursor_point() or (0, 0)
+    # The press position as a POINTS (two signed 16-bit coordinates).
+    lparam = (pt[0] & 0xFFFF) | ((pt[1] & 0xFFFF) << 16)
+    user32.ReleaseCapture()  # the WebView2 input window holds the capture of the press
+    user32.SendMessageW(wintypes.HWND(hwnd), WM_NCLBUTTONDOWN, HTCAPTION, lparam)
     return True

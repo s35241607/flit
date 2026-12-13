@@ -130,3 +130,43 @@ def test_live_listing_shape_and_hwnd_check(tmp_path: Path) -> None:
     assert switcher.checked(0) == 0
     assert switcher.checked("not a handle") == 0
     assert switcher.checked(123456789) == 0  # never listed
+
+
+class _FakeWindow:
+    """IsIconic / IsZoomed / ShowWindow of one window, minimized from maximized."""
+
+    def __init__(self, minimized: bool, maximized: bool) -> None:
+        self.minimized = minimized
+        self.maximized = maximized
+        self.calls: list[int] = []
+
+    def show(self, h: object, cmd: int) -> int:
+        self.calls.append(cmd)
+        if cmd == ws.SW_RESTORE:
+            if self.minimized:
+                self.minimized = False  # back to what it was minimized from
+            else:
+                self.maximized = False
+        elif cmd == ws.SW_MAXIMIZE:
+            self.minimized, self.maximized = False, True
+        return 1
+
+
+def test_moving_a_window_minimized_from_maximized(monkeypatch) -> None:
+    win = _FakeWindow(minimized=True, maximized=True)
+    moved: list[tuple] = []
+    monkeypatch.setattr(ws.user32, "MonitorFromPoint", lambda pt, flags: 2)
+    monkeypatch.setattr(ws.user32, "MonitorFromWindow", lambda h, flags: 1)
+    monkeypatch.setattr(ws.user32, "IsIconic", lambda h: win.minimized)
+    monkeypatch.setattr(ws.user32, "IsZoomed", lambda h: win.maximized and not win.minimized)
+    monkeypatch.setattr(ws.user32, "ShowWindow", win.show)
+
+    def move(hwnd, point, settle=True):
+        moved.append((win.minimized, win.maximized, settle))
+        return True
+
+    monkeypatch.setattr(ws, "move_window_to_active_monitor", move)
+    assert ws.move_to_monitor_at(42, (4000, 500))
+    # Moved at its restored size (not maximized), then maximized again on the new monitor.
+    assert moved == [(False, False, False)]
+    assert win.calls == [ws.SW_RESTORE, ws.SW_RESTORE, ws.SW_MAXIMIZE] and win.maximized

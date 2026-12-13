@@ -78,6 +78,7 @@ from hotkey import (
     get_window_monitor_rects,
     get_window_rect,
     interactive_resize_window,
+    begin_caption_drag,
     load_icon,
     set_window_rect,
 )
@@ -232,6 +233,18 @@ def _safe_purge_history(days: int, force: bool = True) -> None:
     except Exception:
         log.exception("history maintenance failed")
 
+# How long start-up work waits for the page before it goes ahead anyway.
+STARTUP_WAIT_S = 30.0
+
+
+def _monitor_point(anchor: dict[str, int]) -> tuple[int, int]:
+    """The point a selection anchor chose its monitor by (hotkey.get_selection_anchor):
+    the main window opened from that selection goes to the toolbar's monitor."""
+    if "monX" in anchor and "monY" in anchor:
+        return int(anchor["monX"]), int(anchor["monY"])
+    return int(anchor.get("x", 0)), int(anchor.get("top", 0))
+
+
 class JsApi:
     """Clean facade exposed to window.pywebview.api."""
 
@@ -290,6 +303,15 @@ class JsApi:
             log.exception("history search failed")
             return []
 
+    def recent_history(self, limit: int = 50) -> list[dict[str, Any]]:
+        """The newest conversations for the "resume" card: a search that a keystroke in
+        the history panel neither stops nor is stopped by."""
+        try:
+            return history.search("", int(limit or 50), supersede=False)
+        except Exception:
+            log.exception("recent history failed")
+            return []
+
     def get_conversation(self, conv: str) -> list[dict[str, Any]]:
         try:
             return history.get_conversation(str(conv or ""))
@@ -307,8 +329,8 @@ class JsApi:
     def prewarm_preset(self, preset_id: str, model_override: str = "") -> None:
         self._app.prewarm_preset(preset_id, model_override)
 
-    def report_graphics(self, software_rendering: bool) -> None:
-        self._app.report_graphics(bool(software_rendering))
+    def report_graphics(self, kind: str, median_ms: float = 0.0) -> None:
+        self._app.report_graphics(kind, median_ms)
 
     def save_settings(self, next_settings: dict[str, Any]) -> dict[str, Any]:
         return self._app.save_settings(next_settings)
@@ -394,6 +416,9 @@ class JsApi:
     def start_resize(self, edge: str) -> None:
         self._app.start_resize(edge)
 
+    def start_move(self) -> None:
+        self._app.start_move()
+
 
 class FlitApp:
     def __init__(self, show_on_start: bool = False) -> None:
@@ -424,6 +449,10 @@ class FlitApp:
         self._suppress_blur_until: float = 0.0
         self._glass_on = False  # acrylic backdrop currently shown (see set_glass)
         self._page_loads = 0  # pages that called get_initial_state (one per load)
+        # Set once the page first asks for its state: start-up work that spawns agy
+        # (models, quota, prewarm) waits for it, so a slow PC gives WebView2 its disk
+        # and CPU first (see run / _on_started).
+        self._page_ready = threading.Event()
         self._prev_hwnd: int = 0
         # Screen point of the last selection hotkey (caret / focused box / cursor),
         # so windows opened from the selection flow stay on that monitor.
@@ -496,7 +525,16 @@ class FlitApp:
             return
         try:
             serialized = json.dumps(payload, ensure_ascii=True)
-            self.window.evaluate_js(f"window.{fn} && window.{fn}({serialized});")
+            script = f"window.{fn} && window.{fn}({serialized});"
+            if self._page_ready.is_set():
+                # run_js: evaluate_js leaves an entry in pywebview's Window._callbacks on
+                # every call (only its async path removes it), one per streamed delta,
+                # and wraps the payload in an eval of an escaped copy. The handlers are
+                # registered before the page asks for its state, so from then on nothing
+                # is lost; before that, evaluate_js waits for pywebview to be ready.
+                self.window.run_js(script)
+            else:
+                self.window.evaluate_js(script)
         except Exception as exc:
             # Event type only: payloads carry reply text, which never goes to the log.
             log.warning("%s to page failed: %s (%s)", fn, type(exc).__name__, payload.get("type"))
@@ -554,6 +592,7 @@ class FlitApp:
         # scripts/deploy-local.ps1 waits for this line to confirm a boot.
         self._page_loads += 1
         log.info("page ready (load %d)", self._page_loads)
+        self._page_ready.set()
         return {
             "settings": self._public_settings(),
             "models": self.models,
@@ -700,6 +739,32 @@ class FlitApp:
         min_w, min_h = self._get_min_window_size(z)
         self._suppress_blur(2.0)
         resize_window_centered(hwnd, w, h, min_logical_width=min_w, min_logical_height=min_h)
+
+    def start_move(self) -> None:
+        """Title-bar drag (the page calls this on a press on empty title-bar space):
+        Windows' own move loop, as for a caption. pywebview's drag region placed the
+        window at the page's screen coordinates times this window's DPI scale, but those
+        are DIPs laid out per monitor: between monitors of different scale the window
+        jumped to the other screen or bounced between the two. Maximized and full
+        screen stay put (a double-click restores them)."""
+        if self._is_resizing:
+            return
+        hwnd = self._get_native_hwnd()
+        native = getattr(self.window, "native", None) if self.window else None
+        if not hwnd or native is None or self._current_window_mode(hwnd) != "normal":
+            return
+        self._suppress_blur(3.0)
+        from System import Action  # type: ignore
+
+        def _drag() -> None:
+            try:
+                begin_caption_drag(hwnd)
+            except Exception:
+                log.exception("title bar drag failed")
+            finally:
+                self._suppress_blur(0.8)
+
+        native.BeginInvoke(Action(_drag))
 
     def start_resize(self, edge: str) -> None:
         """Begin interactive 8-direction drag resize on the frameless window."""
@@ -860,14 +925,28 @@ class FlitApp:
         if self._inline_prewarm_enabled():
             self.bridge.prewarm("__inline__", "", self._inline_model())
 
-    def report_graphics(self, software_rendering: bool) -> None:
-        """The page probed WebView2's renderer once (ui_src/src/utils/gpu.ts). Without the
-        GPU it runs full motion as reduced; the log says so for anyone reading it about
-        a slow window."""
-        if software_rendering:
-            log.info("webview graphics: software rendering (full motion runs as reduced)")
+    # What the page found about WebView2's graphics (ui_src/src/utils/gpu.ts, framePacing.ts).
+    _GRAPHICS_LOG = {
+        "gpu": "webview graphics: gpu",
+        "software": "webview graphics: software rendering (full motion runs as reduced)",
+        "frames": "webview graphics: frames ok while streaming (median %.1f ms)",
+        "slow": "webview graphics: slow frames while streaming (median %.1f ms; full motion runs as reduced)",
+    }
+
+    def report_graphics(self, kind: str, median_ms: float = 0.0) -> None:
+        """Log what the page found: one fixed line per kind (the page is not trusted to
+        write free text into the log), with the measured median frame time."""
+        line = self._GRAPHICS_LOG.get(str(kind))
+        if line is None:
+            return
+        try:
+            ms = max(0.0, min(10000.0, float(median_ms)))
+        except (TypeError, ValueError):
+            ms = 0.0
+        if "%" in line:
+            log.info(line, ms)
         else:
-            log.info("webview graphics: gpu")
+            log.info(line)
 
     def prewarm_preset(self, preset_id: str, model_override: str = "") -> None:
         if preset_id:
@@ -1376,15 +1455,22 @@ class FlitApp:
                 return
             try:
                 hwnd = self._get_native_hwnd()
+                # The recorded mode: a work area that changed while hidden no longer
+                # matches the maximized rect, which would read as "normal".
+                mode = self._window_mode
+                resized = False
                 if not was_visible:
                     resized = sync_window_dpi(hwnd)
                     if resized:
                         log.info("window resized for dpi %d", get_window_dpi(hwnd))
-                    moved = move_window_to_active_monitor(hwnd, anchor_point)
-                    if moved:
-                        log.info("moved window to active monitor (anchor=%s)", anchor_point)
-                    if resized or moved:
-                        self._refit_window_mode(hwnd)
+                # Visible too: with "always on top" the window stays up on the monitor
+                # it was left on, and a hotkey pressed on another one would focus it
+                # there (and the switcher's "this monitor" would mean that one).
+                moved = move_window_to_active_monitor(hwnd, anchor_point, fit=mode == "normal")
+                if moved:
+                    log.info("moved window to active monitor (anchor=%s visible=%s)", anchor_point, was_visible)
+                if resized or moved or mode != "normal":
+                    self._refit_window_mode(hwnd)
                 self._last_shown_at = time.monotonic()
                 self._suppress_blur(0.9)
                 log.info("show_window called (hwnd=%s)", hwnd)
@@ -1777,12 +1863,18 @@ class FlitApp:
     def _trigger_selection_translate(self) -> None:
         log.info("selection action triggered")
         t_hotkey = time.perf_counter()
+        if self._inline_cancel is not None:
+            # The toolbar is about to show this selection: a result still streaming in
+            # for the previous one would land on it (beside this "original", and pasted
+            # into the window of this selection), or hide it to paste elsewhere.
+            log.info("selection action: cancelling the previous run")
+            self._on_tooltip_cancel_busy()
         own_hwnd = self._get_native_hwnd()
         fg_hwnd, fg_pid = get_foreground_info()
         if fg_hwnd and fg_hwnd != own_hwnd and fg_pid != os.getpid():
             self._prev_hwnd = fg_hwnd
         anchor = get_selection_anchor(self._prev_hwnd)
-        anchor_pt = (int(anchor.get("x", 0)), int(anchor.get("top", 0)))
+        anchor_pt = _monitor_point(anchor)
         self._selection_anchor_pt = anchor_pt
         # Probe (via UI Automation) whether the selection lives in an editable box while
         # Ctrl+C runs, before the tooltip takes focus.
@@ -1823,7 +1915,7 @@ class FlitApp:
             and not (state == "edit-no-selection" and not auto_selected)
         ):
             anchor = get_selection_anchor(self._prev_hwnd, text_rect=uia_rect)
-            anchor_pt = (int(anchor.get("x", 0)), int(anchor.get("top", 0)))
+            anchor_pt = _monitor_point(anchor)
             self._selection_anchor_pt = anchor_pt
             log.info("selection anchor from UIA rect %s (caret=%s)", uia_rect, anchor.get("caret"))
         self._selection_in_place = bool(
@@ -1979,8 +2071,30 @@ class FlitApp:
             except Exception:
                 pass
 
+    def _warm_up_after_page(self) -> None:
+        """Start-up work that can wait for the page: on a slow PC (a hard disk, a few
+        cores) it competed with WebView2 starting up, which then took seconds longer.
+        One at a time, once the page has asked for its state (or STARTUP_WAIT_S)."""
+        self._page_ready.wait(STARTUP_WAIT_S)
+        _safe_purge_history(int(self.settings.get("historyRetentionDays", 30)))
+        # Load the UI Automation assemblies once (~1s cold) so the selection probe stays
+        # within its short timeout on the first hotkey press. Must run only after
+        # pywebview has initialised pythonnet: importing `clr` concurrently with
+        # webview start-up leaves a half-initialised module and crashes Flit.
+        try:
+            probe_focused_text(5.0)
+        except Exception:
+            log.exception("UI Automation warm-up failed")
+        active_id = self.settings.get("activePresetId") or (
+            self.settings.get("presets", [{}])[0].get("id", "translate")
+        )
+        self.prewarm_preset(active_id)
+        # Selection actions get their own always-warm standby agy process.
+        self.prewarm_inline()
+
     def run(self) -> None:
         def _load_models_and_quota() -> None:
+            self._page_ready.wait(STARTUP_WAIT_S)
             try:
                 agy_models = fetch_available_models()
             except Exception:
@@ -2056,17 +2170,7 @@ class FlitApp:
             )
             self.hotkeys.start()
             log.info("hotkey statuses: %s", self.hotkeys.statuses)
-            days = int(self.settings.get("historyRetentionDays", 30))
-            threading.Thread(
-                target=lambda: _safe_purge_history(days), daemon=True, name="HistoryPurge"
-            ).start()
-            # Load the UI Automation assemblies once (~1s cold) so the selection probe stays
-            # within its short timeout on the first hotkey press. Must run only after
-            # pywebview has initialised pythonnet: importing `clr` concurrently with
-            # webview start-up leaves a half-initialised module and crashes Flit.
-            threading.Thread(
-                target=probe_focused_text, args=(5.0,), daemon=True, name="UiaWarmup"
-            ).start()
+            threading.Thread(target=self._warm_up_after_page, daemon=True, name="FlitWarmup").start()
             self.show_signal.start()
             self._start_tray()
             hwnd = self._get_native_hwnd()
@@ -2087,12 +2191,6 @@ class FlitApp:
                 ),
             )
             self._hook_blur_event()
-            active_id = self.settings.get("activePresetId") or (
-                self.settings.get("presets", [{}])[0].get("id", "translate")
-            )
-            self.prewarm_preset(active_id)
-            # Selection actions get their own always-warm standby agy process.
-            self.prewarm_inline()
             if not self.show_on_start:
                 self._set_webview_memory(low=True)  # started hidden (login): stay lean
             if self.show_on_start:
