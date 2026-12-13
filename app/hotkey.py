@@ -395,6 +395,11 @@ class MultiHotkeyManager:
                 break
             if msg.message == WM_HOTKEY:
                 name = self._id_to_name.get(int(msg.wParam))
+                # Mask a held Alt / Win now, before the user lets go of it: on a lone Alt
+                # release the foreground app moves focus to its menu and Alt+E's Ctrl+C
+                # copies nothing. lParam's low word is the hotkey's modifiers.
+                if int(msg.lParam) & (MOD_ALT | MOD_WIN) and not mask_alt_win():
+                    log.info("hotkey %s: Alt / Win already released, could not mask it", name)
                 cb = self._callbacks.get(name or "")
                 if cb:
                     # Run callback on worker thread so message loop stays instant
@@ -507,7 +512,25 @@ def set_clipboard_text(text: str, private: bool = False) -> bool:
         user32.CloseClipboard()
 
 
+VK_MASK = 0xE8  # unassigned: a key press every app ignores (AutoHotkey's menu mask key)
+
+
+def mask_alt_win() -> bool:
+    """Tap an unassigned key while Alt or Win is physically held. A hotkey swallows its
+    letter (Alt+E's E), so the foreground app would otherwise see a lone Alt press:
+    on its release Win32 menus and Chromium (browsers, Electron apps) move focus to the
+    menu bar / menu button, and the Ctrl+C that follows copies nothing (a lone Win opens
+    Start). Returns True when a held Alt / Win was masked."""
+    held = any(int(user32.GetAsyncKeyState(vk)) & 0x8000 for vk in (VK_MENU, VK_LWIN, VK_RWIN))
+    if held:
+        user32.keybd_event(VK_MASK, 0, 0, 0)
+        user32.keybd_event(VK_MASK, 0, KEYEVENTF_KEYUP, 0)
+    return held
+
+
 def _release_modifiers() -> None:
+    # Releasing a held Alt ourselves is a lone Alt press too, unless it is masked first.
+    mask_alt_win()
     for vk in (
         VK_LMENU,
         VK_RMENU,

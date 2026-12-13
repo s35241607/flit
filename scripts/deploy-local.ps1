@@ -68,6 +68,9 @@ if ($NoRestart) {
 
 # Flit's WebView2 processes run on its kept profile, Flit\webview.
 $profileDir = Join-Path $env:LOCALAPPDATA 'Flit\webview'
+# How long a WebView2 process may take to leave after Stop-Process. A GPU process caught in a
+# driver call outlives it: one took 20-35 s, longer than the 5 s this used to allow.
+$StragglerWaitSeconds = 60
 
 function Get-FlitWebView {
     @(Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" | Where-Object {
@@ -111,10 +114,13 @@ function Stop-Flit {
         Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue
     }
     # Stop-Process returns before the process is gone: start nothing until they all are.
-    $left = @(Wait-FlitWebViewGone 5)
+    Write-Host "  waiting up to $StragglerWaitSeconds s for them to exit"
+    $t0 = Get-Date
+    $left = @(Wait-FlitWebViewGone $StragglerWaitSeconds)
     if ($left.Count -gt 0) {
         throw "WebView2 processes still hold $profileDir (PID $(($left | ForEach-Object { $_.ProcessId }) -join ', ')): Flit not started"
     }
+    Write-Host ('  gone after {0:N1} s' -f ((Get-Date) - $t0).TotalSeconds)
 }
 
 function Read-NewLog([long]$From) {

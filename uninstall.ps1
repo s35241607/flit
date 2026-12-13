@@ -54,8 +54,10 @@ function Wait-FlitWebViewGone([double]$Seconds) {
 $left = @(Wait-FlitWebViewGone 5)
 if ($left.Count -gt 0) {
     foreach ($p in $left) { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue }
-    # Stop-Process returns before the process is gone.
-    [void](Wait-FlitWebViewGone 5)
+    # Stop-Process returns before the process is gone, and a GPU process caught in a driver
+    # call outlives it by far longer (one took 20-35 s).
+    Write-Host '  等待 Flit 的 WebView2 程序結束（最多 60 秒）'
+    [void](Wait-FlitWebViewGone 60)
 }
 
 foreach ($file in $Shortcut, $StartupEntry) {

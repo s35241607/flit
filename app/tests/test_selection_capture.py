@@ -1,4 +1,5 @@
-"""Timing of the synthetic Ctrl+C in capture_selected_text. Keyboard and clipboard
+"""Timing of the synthetic Ctrl+C in capture_selected_text, and the Alt / Win mask that
+keeps a hotkey from leaving the foreground app a lone Alt press. Keyboard and clipboard
 calls are faked: no keys are sent and the real clipboard is never touched."""
 from __future__ import annotations
 
@@ -50,3 +51,46 @@ def test_hint_never_cuts_below_min_wait(
     threading.Timer(0.08, lambda: silent_ctrl_c.update(seq=2)).start()
     out, _ = _timed_read(timeout_s=0.35, give_up=hint)
     assert out == "選取的文字"
+
+
+@pytest.fixture
+def keyboard(monkeypatch: pytest.MonkeyPatch) -> dict[str, object]:
+    """Records the keys sent; `held` is the set of virtual keys reported physically down."""
+    state: dict[str, object] = {"held": set(), "sent": []}
+    held: set[int] = state["held"]  # type: ignore[assignment]
+    sent: list[tuple[int, bool]] = state["sent"]  # type: ignore[assignment]
+    monkeypatch.setattr(hotkey.user32, "GetAsyncKeyState", lambda vk: -0x8000 if vk in held else 0)
+    monkeypatch.setattr(
+        hotkey.user32,
+        "keybd_event",
+        lambda vk, _scan, flags, _extra: sent.append((vk, bool(flags & hotkey.KEYEVENTF_KEYUP))),
+    )
+    return state
+
+
+@pytest.mark.parametrize(
+    ("held", "masked"),
+    [
+        ({hotkey.VK_MENU}, True),  # Alt+E: a lone Alt release focuses the app's menu
+        ({hotkey.VK_LWIN}, True),  # a lone Win release opens Start
+        ({hotkey.VK_RWIN}, True),
+        ({hotkey.VK_CONTROL, hotkey.VK_SHIFT}, False),  # lone Ctrl / Shift do nothing
+        (set(), False),  # already let go: nothing left to mask
+    ],
+)
+def test_mask_alt_win(keyboard: dict[str, object], held: set[int], masked: bool) -> None:
+    keyboard["held"].update(held)  # type: ignore[attr-defined]
+    assert hotkey.mask_alt_win() is masked
+    expected = [(hotkey.VK_MASK, False), (hotkey.VK_MASK, True)] if masked else []
+    assert keyboard["sent"] == expected
+
+
+def test_held_alt_is_masked_before_flit_releases_it(keyboard: dict[str, object]) -> None:
+    keyboard["held"].add(hotkey.VK_MENU)  # type: ignore[attr-defined]
+    hotkey._release_modifiers()
+    sent: list[tuple[int, bool]] = keyboard["sent"]  # type: ignore[assignment]
+    first_alt_up = min(
+        i for i, (vk, up) in enumerate(sent) if up and vk in (hotkey.VK_MENU, hotkey.VK_LMENU, hotkey.VK_RMENU)
+    )
+    assert sent[:2] == [(hotkey.VK_MASK, False), (hotkey.VK_MASK, True)]
+    assert first_alt_up > 1

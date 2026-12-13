@@ -85,8 +85,10 @@ function Wait-FlitWebView {
     $left = @(Wait-FlitWebViewGone 5)
     if ($left.Count -eq 0) { return }
     foreach ($p in $left) { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue }
-    # Stop-Process returns before the process is gone.
-    $left = @(Wait-FlitWebViewGone 5)
+    # Stop-Process returns before the process is gone, and a GPU process caught in a driver
+    # call outlives it by far longer (one took 20-35 s).
+    Write-Host '  等待 Flit 的 WebView2 程序結束（最多 60 秒）'
+    $left = @(Wait-FlitWebViewGone 60)
     if ($left.Count -gt 0) {
         $pids = ($left | ForEach-Object { $_.ProcessId }) -join ', '
         Write-Warning "Flit 的 WebView2 程序（PID $pids）還沒結束：Flit 啟動後頁面可能載入失敗，若是如此請重新執行安裝。"
