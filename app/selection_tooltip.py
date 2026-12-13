@@ -120,6 +120,51 @@ _gdi32.CreateCompatibleDC.argtypes = [wintypes.HDC]
 _gdi32.CreateCompatibleDC.restype = wintypes.HDC
 _gdi32.DeleteDC.argtypes = [wintypes.HDC]
 _gdi32.DeleteDC.restype = wintypes.BOOL
+
+
+class _LOGFONTW(ctypes.Structure):
+    _fields_ = [
+        ("lfHeight", wintypes.LONG), ("lfWidth", wintypes.LONG), ("lfEscapement", wintypes.LONG),
+        ("lfOrientation", wintypes.LONG), ("lfWeight", wintypes.LONG), ("lfItalic", wintypes.BYTE),
+        ("lfUnderline", wintypes.BYTE), ("lfStrikeOut", wintypes.BYTE), ("lfCharSet", wintypes.BYTE),
+        ("lfOutPrecision", wintypes.BYTE), ("lfClipPrecision", wintypes.BYTE), ("lfQuality", wintypes.BYTE),
+        ("lfPitchAndFamily", wintypes.BYTE), ("lfFaceName", wintypes.WCHAR * 32),
+    ]
+
+
+_FONTENUMPROCW = ctypes.WINFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, wintypes.DWORD, wintypes.LPARAM)
+_gdi32.EnumFontFamiliesExW.argtypes = [
+    wintypes.HDC, ctypes.POINTER(_LOGFONTW), _FONTENUMPROCW, wintypes.LPARAM, wintypes.DWORD,
+]
+_gdi32.EnumFontFamiliesExW.restype = ctypes.c_int
+_user32.GetDC.argtypes = [wintypes.HWND]
+_user32.GetDC.restype = wintypes.HDC
+_user32.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
+_user32.ReleaseDC.restype = ctypes.c_int
+_DEFAULT_CHARSET = 1
+
+
+def _font_installed(name: str) -> bool:
+    """True when a font family of that name is installed. Asks GDI for that one family
+    (~0.1 ms) instead of listing every installed family through GDI+'s
+    InstalledFontCollection, which took 50 ms with 212 fonts on the first Alt+E and
+    grows with the font count. GDI and GDI+ name the families alike (checked against
+    the full list for every candidate the toolbar uses)."""
+    if not name or len(name) >= 32:
+        return False
+    hdc = _user32.GetDC(None)
+    if not hdc:
+        return False
+    found: list[int] = []
+    try:
+        lf = _LOGFONTW()
+        lf.lfCharSet = _DEFAULT_CHARSET
+        lf.lfFaceName = name
+        proc = _FONTENUMPROCW(lambda _lf, _tm, _type, _lp: found.append(1) or 0)  # stop at the first
+        _gdi32.EnumFontFamiliesExW(hdc, ctypes.byref(lf), proc, 0, 0)
+    finally:
+        _user32.ReleaseDC(None, hdc)
+    return bool(found)
 _gdi32.CreateDIBSection.argtypes = [
     wintypes.HDC, ctypes.c_void_p, wintypes.UINT, ctypes.POINTER(ctypes.c_void_p), wintypes.HANDLE, wintypes.DWORD,
 ]
@@ -845,6 +890,7 @@ class _Surface:
             _gdi32.DeleteObject(self.hbmp)
             raise OSError(f"CreateCompatibleDC failed ({ctypes.get_last_error()})")
         self._old_bmp = _gdi32.SelectObject(self.hdc, self.hbmp)
+        self.bits = int(bits.value)  # w * h * 4 bytes, rows top-down without padding
         fmt = Imaging.PixelFormat.Format32bppPArgb if alpha else Imaging.PixelFormat.Format32bppRgb
         self.bitmap = Drawing.Bitmap(self.w, self.h, self.w * 4, fmt, _intptr(bits.value))
         if alpha:
@@ -1039,6 +1085,10 @@ class _Afterimage:
         self._src: _Surface | None = None
         self._card: _Surface | None = None
         self._dst: _Surface | None = None
+        # The shadow alone, at the card's size: kept while the toolbar keeps its size and
+        # look (it nearly always does), so a hide only copies it (~0.05 ms, not ~2 ms).
+        self._shadow: _Surface | None = None
+        self._shadow_key: tuple[Any, ...] | None = None
         self._shown = False
         self._t0 = 0.0
         self._rect = (0, 0, 1, 1)
@@ -1121,10 +1171,9 @@ class _Afterimage:
         edge = _make_round_path(bw / 2, bw / 2, float(w - bw), float(h - bw), max(0.0, corner - bw / 2))
         pen = Drawing.Pen(Drawing.Color.FromArgb(255, border[0], border[1], border[2]), bw)
         try:
+            self._copy_shadow(card, (ml, mt, w, h), (cw, ch), corner, scale, light)
             g = card.graphics
             g.ResetTransform()
-            g.Clear(Drawing.Color.Transparent)
-            self._draw_shadow(g, (ml, mt, w, h), (cw, ch), corner, scale, light)
             g.SmoothingMode = Drawing2D.SmoothingMode.AntiAlias
             g.TranslateTransform(float(ml), float(mt))
             g.FillPath(brush, fill)
@@ -1136,6 +1185,34 @@ class _Afterimage:
                 obj.Dispose()
         self.active = True
         self._render(now)
+
+    def _copy_shadow(
+        self,
+        card: _Surface,
+        rect: tuple[int, int, int, int],
+        size: tuple[int, int],
+        corner: float,
+        scale: float,
+        light: bool,
+    ) -> None:
+        """Fill `card` with the shadow (transparent elsewhere), drawn again only when
+        the size or look changed since the last exit."""
+        import System.Drawing as Drawing  # type: ignore
+
+        key = (card.w, card.h, rect, size, round(corner, 3), round(scale, 4), light)
+        shadow = self._shadow
+        if shadow is None or self._shadow_key != key:
+            if shadow is None or (shadow.w, shadow.h) != (card.w, card.h):
+                if shadow is not None:
+                    shadow.dispose()
+                shadow = self._shadow = _Surface(card.w, card.h, alpha=True)
+            sg = shadow.graphics
+            sg.ResetTransform()
+            sg.Clear(Drawing.Color.Transparent)
+            self._draw_shadow(sg, rect, size, corner, scale, light)
+            shadow.flush()
+            self._shadow_key = key
+        ctypes.memmove(card.bits, shadow.bits, card.w * card.h * 4)
 
     def _draw_shadow(
         self,
@@ -1248,10 +1325,11 @@ class _Afterimage:
         if self.hwnd:
             _user32.DestroyWindow(self.hwnd)
             self.hwnd = 0
-        for surf in (self._src, self._card, self._dst):
+        for surf in (self._src, self._card, self._dst, self._shadow):
             if surf is not None:
                 surf.dispose()
-        self._src = self._card = self._dst = None
+        self._src = self._card = self._dst = self._shadow = None
+        self._shadow_key = None
 
 
 class FloatingSelectionTooltip:
@@ -1327,7 +1405,7 @@ class FloatingSelectionTooltip:
         self._font_label_family: str | None = None
         self._font_mono_family: str | None = None
         self._font_icon_family: str | None = None
-        self._installed_fonts: set[str] | None = None
+        self._installed_fonts: dict[str, bool] = {}  # family name -> installed
         # Drawing resources (see _paint_resources); caches are cleared, not grown.
         self._res: _PaintRes | None = None
         self._ovl: dict[str, Any] | None = None
@@ -2199,17 +2277,19 @@ class FloatingSelectionTooltip:
 
     # ---- drawing resources ----------------------------------------------------------
 
-    def _installed(self) -> set[str]:
-        if self._installed_fonts is None:
-            import System.Drawing.Text as DrawingText  # type: ignore
-
-            self._installed_fonts = {f.Name for f in DrawingText.InstalledFontCollection().Families}
-        return self._installed_fonts
+    def _first_installed(self, candidates: tuple[str, ...]) -> str:
+        """The first installed family of `candidates`, or "" (lookups are cached)."""
+        known = self._installed_fonts
+        for name in candidates:
+            if name not in known:
+                known[name] = _font_installed(name)
+            if known[name]:
+                return name
+        return ""
 
     def _resolve_font_families(self) -> tuple[str, str]:
         if self._font_label_family and self._font_mono_family:
             return self._font_label_family, self._font_mono_family
-        installed = self._installed()
         # GDI text (gamma-corrected ClearType) renders Noto Sans TC Medium as crisp and
         # full-bodied as Chromium WebView2 does.
         label_candidates = (
@@ -2224,8 +2304,8 @@ class FloatingSelectionTooltip:
             "Cascadia Code",
             "Consolas",
         )
-        self._font_label_family = next((c for c in label_candidates if c in installed), "Microsoft JhengHei UI")
-        self._font_mono_family = next((c for c in mono_candidates if c in installed), "Consolas")
+        self._font_label_family = self._first_installed(label_candidates) or "Microsoft JhengHei UI"
+        self._font_mono_family = self._first_installed(mono_candidates) or "Consolas"
         return self._font_label_family, self._font_mono_family
 
     def _make_icon_font(self) -> Any | None:
@@ -2234,10 +2314,7 @@ class FloatingSelectionTooltip:
         import System.Drawing as Drawing  # type: ignore
 
         if self._font_icon_family is None:
-            installed = self._installed()
-            self._font_icon_family = next(
-                (c for c in ("Segoe Fluent Icons", "Segoe MDL2 Assets") if c in installed), ""
-            )
+            self._font_icon_family = self._first_installed(("Segoe Fluent Icons", "Segoe MDL2 Assets"))
         if not self._font_icon_family:
             return None
         size = float(max(10.0, 12.0 * self._dpi_scale))

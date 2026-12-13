@@ -984,8 +984,9 @@ html[data-motion='full'] .qc-edge-fade {
   /* Light on the top edge, faded out by 40% of the height. */
   --edge-light: rgba(255, 255, 255, 0.1);
   --lit: linear-gradient(180deg, var(--edge-light), transparent 40%);
-  /* The bright head of the light running around the composer. */
-  --beam-head: color-mix(in srgb, var(--skin-accent) 28%, #fff);
+  /* The bright head of the light running around the composer: the accent lifted
+     towards white, kept clearly coloured (a near-white head glared on dark skins). */
+  --beam-head: color-mix(in srgb, var(--skin-accent) 60%, #fff);
 }
 
 [data-theme='sakura-light'],

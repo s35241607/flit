@@ -25,6 +25,11 @@ describe('resolveMotion', () => {
     expect(resolveMotion('full', 'contrast', false)).toBe('reduced')
   })
 
+  it('lowers full to reduced when the WebView draws without the GPU', () => {
+    expect(resolveMotion('full', 'midnight', false, true)).toBe('reduced')
+    expect(resolveMotion('off', 'midnight', false, true)).toBe('off')
+  })
+
   it('never raises off', () => {
     expect(resolveMotion('off', 'contrast', true)).toBe('off')
   })

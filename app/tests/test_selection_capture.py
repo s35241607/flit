@@ -94,3 +94,75 @@ def test_held_alt_is_masked_before_flit_releases_it(keyboard: dict[str, object])
     )
     assert sent[:2] == [(hotkey.VK_MASK, False), (hotkey.VK_MASK, True)]
     assert first_alt_up > 1
+
+
+# --- select-to-start fallback -------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("state", "caret", "allowed"),
+    [
+        ("edit-no-selection", False, True),  # an input box with the caret and nothing selected
+        ("editable", False, True),
+        ("readonly", False, False),  # a web page / chat: Ctrl+Shift+Home grabs to the top
+        ("readonly", True, False),
+        ("unknown", True, True),  # no UIA answer, but a Win32 caret: editable text
+        ("unknown", False, False),
+    ],
+)
+def test_select_to_start_allowed(state: str, caret: bool, allowed: bool) -> None:
+    assert hotkey.select_to_start_allowed(state, caret) is allowed
+
+
+@pytest.fixture
+def capture(monkeypatch: pytest.MonkeyPatch, keyboard: dict[str, object]) -> dict[str, object]:
+    """capture_selected_text with no physical keys down and a fake clipboard; a copy
+    after Ctrl+Shift+Home finds `after_home` (empty: still nothing)."""
+    state: dict[str, object] = {"seq": 1, "after_home": "", "clip": ""}
+    sent: list[tuple[int, bool]] = keyboard["sent"]  # type: ignore[assignment]
+    monkeypatch.setattr(hotkey.user32, "MapVirtualKeyW", lambda *a: 0)
+
+    def seq() -> int:
+        # A Ctrl+C sent after a Home press "copies" the text before the caret: the
+        # sequence number moves once per such C.
+        keys = [vk for vk, up in sent if not up]
+        if not state["after_home"] or hotkey.VK_HOME not in keys:
+            return 1
+        copies = keys[keys.index(hotkey.VK_HOME):].count(ord("C"))
+        if copies:
+            state["clip"] = state["after_home"]
+        return 1 + copies
+
+    monkeypatch.setattr(hotkey.user32, "GetClipboardSequenceNumber", seq)
+    monkeypatch.setattr(hotkey, "get_clipboard_text", lambda: state["clip"] or None)
+    monkeypatch.setattr(hotkey, "set_clipboard_text", lambda *a, **k: True)
+    return state
+
+
+def _homes(keyboard: dict[str, object]) -> int:
+    return sum(1 for vk, up in keyboard["sent"] if vk == hotkey.VK_HOME and not up)  # type: ignore[union-attr]
+
+
+def test_read_only_content_is_never_selected_to_the_start(
+    capture: dict[str, object], keyboard: dict[str, object]
+) -> None:
+    capture["after_home"] = "a large block up to the top of the page"
+    asked: list[bool] = []
+    text, auto = hotkey.capture_selected_text(may_select_to_start=lambda: asked.append(True) or False)
+    assert (text, auto) == ("", False)
+    assert asked == [True] and _homes(keyboard) == 0
+
+
+def test_a_text_box_still_selects_what_is_before_the_caret(
+    capture: dict[str, object], keyboard: dict[str, object]
+) -> None:
+    capture["after_home"] = "寫到一半的句子"
+    text, auto = hotkey.capture_selected_text(may_select_to_start=lambda: True)
+    assert (text, auto) == ("寫到一半的句子", True)
+    assert _homes(keyboard) == 1
+
+
+def test_a_real_selection_never_asks(capture: dict[str, object], monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(hotkey, "_send_ctrl_c_and_read", lambda **k: "selected")
+    text, auto = hotkey.capture_selected_text(may_select_to_start=lambda: pytest.fail("asked"))
+    assert (text, auto) == ("selected", False)

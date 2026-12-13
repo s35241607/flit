@@ -501,7 +501,8 @@ def move_to_monitor_at(hwnd: int, point: tuple[int, int]) -> bool:
     was_maximized = bool(user32.IsZoomed(h))
     if was_maximized or user32.IsIconic(h):
         user32.ShowWindow(h, SW_RESTORE)
-    moved = move_window_to_active_monitor(hwnd, point)
+    # A window maximized again takes the new monitor's size anyway: no settling.
+    moved = move_window_to_active_monitor(hwnd, point, settle=not was_maximized)
     if was_maximized:
         user32.ShowWindow(h, SW_MAXIMIZE)
     return moved

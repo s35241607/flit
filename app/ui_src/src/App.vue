@@ -62,6 +62,7 @@ import {
   revealStep,
   takeChars,
 } from './utils/motion'
+import { detectSoftwareRendering } from './utils/gpu'
 import { conversationToMarkdown, exportFileName, type ExportTurn } from './utils/conversationMarkdown'
 import { composerTextOrigin, planSendFlight } from './utils/sendFlight'
 import { parseTranslation } from './utils/translationParser'
@@ -278,11 +279,28 @@ const systemReducedMotion = ref(Boolean(reducedMotionQuery?.matches))
 function handleReducedMotionChange(e: MediaQueryListEvent) {
   systemReducedMotion.value = e.matches
 }
+// WebView2 drawing without the GPU (utils/gpu.ts): probed once, when the page is idle,
+// and told to the host for its log as soon as both the answer and the bridge are there
+// (the probe can run before pywebview has injected its API).
+const softwareRendering = ref(false)
+let graphicsProbed = false
+let graphicsReported = false
+function reportGraphics() {
+  if (!graphicsProbed || graphicsReported || !hasBridge()) return
+  graphicsReported = true
+  void callApi('report_graphics', softwareRendering.value)
+}
+function probeGraphics() {
+  softwareRendering.value = detectSoftwareRendering()
+  graphicsProbed = true
+  reportGraphics()
+}
 const effectiveMotion = computed<MotionLevel>(() =>
   resolveMotion(
     motionPreview.value ?? settings.value.motionLevel,
     themePreview.value ?? settings.value.theme,
-    systemReducedMotion.value
+    systemReducedMotion.value,
+    softwareRendering.value
   )
 )
 watch(
@@ -570,17 +588,40 @@ function jumpToLatest() {
   el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
 }
 
+// Room left above a streaming reply where following stops: clears the top edge fade
+// (.qc-edge-fade) so the reply's first line is read in full.
+const REPLY_TOP_GAP = 28
+
+/** The scrollTop at which the streaming reply's start reaches the top of the canvas;
+ *  Infinity when nothing streams. */
+function followLimit(el: HTMLElement): number {
+  const reply = el.querySelector<HTMLElement>('.msg-block[data-streaming]')
+  if (!reply) return Infinity
+  const top = reply.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop
+  return Math.max(0, top - REPLY_TOP_GAP)
+}
+
+/** Keep the newest text in view. `force` (a sent message, a switched preset) goes to the
+ *  bottom. Otherwise only a canvas already near the bottom follows, and only until the
+ *  streaming reply's start reaches the top: past that the reply grows below the fold, so
+ *  a long answer can be read from its first line while it streams (the jump button
+ *  appears). A user who scrolls down past that point keeps following the newest text. */
 function scrollToBottom(force = false) {
   nextTick(() => {
     const el = chatScrollRef.value
     if (!el) return
-    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 140
-    if (force || nearBottom) {
+    if (force) {
       el.scrollTop = el.scrollHeight
       awayFromBottom.value = false
-    } else {
-      handleChatScroll()
+      return
     }
+    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 140
+    if (nearBottom) {
+      const limit = followLimit(el)
+      const target = el.scrollTop > limit + 1 ? el.scrollHeight : Math.min(el.scrollHeight, limit)
+      if (target > el.scrollTop) el.scrollTop = target
+    }
+    handleChatScroll()
   })
 }
 
@@ -1836,6 +1877,7 @@ async function initBridge() {
   if (!window.pywebview?.api) return
   try {
     const state = await window.pywebview.api.get_initial_state()
+    reportGraphics()
     if (state.settings) {
       state.settings.uiZoom = clampZoom(state.settings.uiZoom ?? 100)
       state.settings.scaleWindowWithZoom = state.settings.scaleWindowWithZoom ?? true
@@ -1926,6 +1968,13 @@ onMounted(() => {
     observePresetTabs()
     updateTabIndicator()
   })
+  // Off the start path: a WebGL context costs some milliseconds. The bridge may not
+  // be up yet when it runs at once, so it waits a little either way.
+  if (typeof window.requestIdleCallback === 'function') {
+    window.requestIdleCallback(probeGraphics, { timeout: 4000 })
+  } else {
+    window.setTimeout(probeGraphics, 1500)
+  }
 })
 
 onUnmounted(() => {
@@ -3612,6 +3661,8 @@ html[data-motion='full'] .slash-row.active {
 
 /* Full motion: while the active preset generates, a light with a bright head runs
    around the border (::after) inside a glow that breathes (::before, opacity only).
+   One hue (the accent at rising strength): a tail in the second accent mixed two hues
+   (pink and coral, cyan and magenta) that was tiring to have in view while reading.
    When the reply is done the head races on round the ring until it is full, the ring
    and the glow fade, and a sheen crosses the composer once (.composer-sheen). The
    pseudo-elements exist only in those states, so an idle composer costs nothing. */
@@ -3635,7 +3686,7 @@ html[data-motion='full'] .slash-row.active {
   background: conic-gradient(
     from var(--qc-angle),
     transparent 0turn 0.6turn,
-    color-mix(in srgb, var(--skin-accent-2) 30%, transparent) 0.78turn,
+    color-mix(in srgb, var(--skin-accent) 22%, transparent) 0.8turn,
     var(--skin-accent) 0.95turn,
     var(--beam-head) 0.995turn,
     transparent 1turn
@@ -3656,8 +3707,8 @@ html[data-motion='full'] .composer-box.just-done::before {
   -webkit-mask: none;
   mask: none;
   box-shadow:
-    0 0 0 1px color-mix(in srgb, var(--skin-accent) 16%, transparent),
-    0 0 26px 1px color-mix(in srgb, var(--skin-accent) 32%, transparent);
+    0 0 0 1px color-mix(in srgb, var(--skin-accent) 12%, transparent),
+    0 0 18px 0 color-mix(in srgb, var(--skin-accent) 20%, transparent);
 }
 
 html[data-motion='full'] .composer-box.generating::before {
@@ -3676,7 +3727,7 @@ html[data-motion='full'] .composer-box.just-done:not(.generating)::after {
     from var(--qc-angle),
     var(--skin-accent) var(--qc-fill),
     transparent var(--qc-fill) 0.6turn,
-    color-mix(in srgb, var(--skin-accent-2) 30%, transparent) 0.78turn,
+    color-mix(in srgb, var(--skin-accent) 22%, transparent) 0.8turn,
     var(--skin-accent) 0.95turn,
     var(--beam-head) 0.995turn,
     transparent 1turn
@@ -3744,10 +3795,10 @@ html[data-motion='full'] .composer-sheen::after {
 @keyframes composerBreathe {
   0%,
   100% {
-    opacity: 0.25;
+    opacity: 0.3;
   }
   50% {
-    opacity: 0.85;
+    opacity: 0.65;
   }
 }
 

@@ -289,6 +289,7 @@ function handleMarkdownClick(event: MouseEvent) {
   <div
     class="msg-block"
     :class="[message.role, { 'qc-flying': flying, 'qc-follow': following }]"
+    :data-streaming="message.streaming ? '' : undefined"
     @animationend="endArrival"
   >
     <template v-if="message.role === 'user'">
@@ -1234,20 +1235,21 @@ html[data-motion='full'] .thinking-label {
   50% { opacity: 1; transform: scale(1.15); }
 }
 
-/* Ink (full motion): new text fades in as the accent and settles into its own colour
-   (the 100% keyframe is left out, so it ends on the colour it inherits: prose, link or a
-   highlighted code token). The duration is INK_SETTLE_MS in utils/motion.ts. It shows
-   where the reply is growing, so the caret is left out then. */
+/* Ink (full motion): new text fades in with a faint tint of the accent and settles into
+   its own colour (the 100% keyframe is left out, so it ends on the colour it inherits:
+   prose, link or a highlighted code token). The full accent left a saturated trail behind
+   the newest words that was tiring to read along with. The duration is INK_SETTLE_MS in
+   utils/motion.ts. It shows where the reply is growing, so the caret is left out then. */
 html[data-motion='full'] .markdown-body :deep(.qc-ink) {
-  animation: inkSettle 750ms ease-out;
+  animation: inkSettle 450ms ease-out;
 }
 
 @keyframes inkSettle {
   0% {
     color: transparent;
   }
-  30% {
-    color: var(--skin-accent);
+  35% {
+    color: color-mix(in oklab, var(--skin-accent) 28%, var(--text-primary));
   }
 }
 

@@ -195,6 +195,8 @@ user32.MapVirtualKeyW.argtypes = [wintypes.UINT, wintypes.UINT]
 user32.MapVirtualKeyW.restype = wintypes.UINT
 user32.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
 user32.GetCursorPos.restype = wintypes.BOOL
+user32.FindWindowExW.argtypes = [wintypes.HWND, wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR]
+user32.FindWindowExW.restype = wintypes.HWND
 user32.ClientToScreen.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.POINT)]
 user32.ClientToScreen.restype = wintypes.BOOL
 user32.GetGUIThreadInfo.argtypes = [wintypes.DWORD, ctypes.POINTER(GUITHREADINFO)]
@@ -239,6 +241,28 @@ try:
     _shcore.GetDpiForMonitor.restype = ctypes.c_long  # HRESULT
 except (OSError, AttributeError):
     _shcore = None
+if hasattr(user32, "SetProcessDpiAwarenessContext"):
+    user32.SetProcessDpiAwarenessContext.argtypes = [ctypes.c_ssize_t]
+    user32.SetProcessDpiAwarenessContext.restype = wintypes.BOOL
+if _shcore is not None and hasattr(_shcore, "SetProcessDpiAwareness"):
+    _shcore.SetProcessDpiAwareness.argtypes = [ctypes.c_int]
+    _shcore.SetProcessDpiAwareness.restype = ctypes.c_long  # HRESULT
+# comctl32 window subclassing: how DpiFollower sees WM_DPICHANGED on a WinForms window
+# (pythonnet does not dispatch WndProc overrides reliably).
+SUBCLASSPROC = ctypes.WINFUNCTYPE(
+    wintypes.LPARAM, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM,
+    ctypes.c_size_t, ctypes.c_size_t,
+)
+try:
+    _comctl32: Any = ctypes.WinDLL("comctl32", use_last_error=True)
+    _comctl32.SetWindowSubclass.argtypes = [wintypes.HWND, SUBCLASSPROC, ctypes.c_size_t, ctypes.c_size_t]
+    _comctl32.SetWindowSubclass.restype = wintypes.BOOL
+    _comctl32.RemoveWindowSubclass.argtypes = [wintypes.HWND, SUBCLASSPROC, ctypes.c_size_t]
+    _comctl32.RemoveWindowSubclass.restype = wintypes.BOOL
+    _comctl32.DefSubclassProc.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    _comctl32.DefSubclassProc.restype = wintypes.LPARAM
+except (OSError, AttributeError):
+    _comctl32 = None
 kernel32.GetTickCount.restype = wintypes.DWORD
 
 VK_MAP: dict[str, int] = {
@@ -628,14 +652,32 @@ def collapse_selection_to_end(hwnd: int) -> None:
         pass
 
 
-def capture_selected_text(no_selection: threading.Event | None = None) -> tuple[str, bool]:
+def select_to_start_allowed(state: str, caret: bool) -> bool:
+    """Whether the select-to-start fallback may run, from the UIA probe's `state`
+    (`probe_focused_text`) and whether the window has a real Win32 caret: in a text box
+    ("editable" / "edit-no-selection"), or with no UIA answer ("unknown") where a Win32
+    caret shows the focus is in editable text. Never on "readonly" content."""
+    if state in ("editable", "edit-no-selection"):
+        return True
+    return state == "unknown" and caret
+
+
+def capture_selected_text(
+    no_selection: threading.Event | None = None,
+    may_select_to_start: Callable[[], bool] | None = None,
+) -> tuple[str, bool]:
     """Release modifier keys, send Ctrl+C to the active window and capture the selected
     text. When nothing is highlighted, selects from the caret to the beginning of the
     text box (Ctrl+Shift+Home, then Shift+Home). Returns (captured_text, auto_selected)
     and restores the previous clipboard text afterwards.
 
     `no_selection` is set by a concurrent UIA probe that found the focused edit box
-    empty of selection; the first Ctrl+C then waits only ~0.15 s instead of 0.35 s."""
+    empty of selection; the first Ctrl+C then waits only ~0.15 s instead of 0.35 s.
+
+    `may_select_to_start` is asked once the first Ctrl+C copied nothing; False skips
+    the select-to-start fallback. It is meant for text boxes only: on read-only content
+    (a web page, an Electron app's chat) Ctrl+Shift+Home stretched the selection to the
+    top of the document, copied a large block and marked it for replacing in place."""
     prev_text = get_clipboard_text()
 
     # Wait for the hotkey's physical modifiers (e.g. Alt+E / Alt+Q) to come up, then
@@ -651,6 +693,9 @@ def capture_selected_text(no_selection: threading.Event | None = None) -> tuple[
     # the focused box holds no selection do we stop at ~0.15 s.
     captured = _send_ctrl_c_and_read(timeout_s=0.35, give_up=no_selection)
     auto_selected = False
+
+    if not captured and may_select_to_start is not None and not may_select_to_start():
+        return "", False
 
     if not captured:
         # 1. Select from caret to the very start of the input box (Ctrl+Shift+Home)
@@ -941,9 +986,12 @@ def get_screen_center(
     (default: the mouse cursor), so the window follows the active screen.
 
     `width` / `height` and the result are pywebview's logical pixels: it multiplies
-    both by the window's DPI scale. The work area comes in whatever space the process
-    is in right now (96-DPI logical before pywebview makes it DPI aware, physical
-    after), so it is converted with the DPI read at the same moment."""
+    both by the DPI of the monitor Windows creates the window on (the primary one,
+    whose DPI is the system DPI unless the scale changed since sign-in). The work area
+    comes in whatever space the process is in (96-DPI logical while DPI unaware,
+    physical once aware), so it is converted with the DPI read at the same moment. On
+    a mixed-DPI setup this is only a first guess: FlitApp places the window exactly
+    with `place_window_on_monitor` once it exists."""
     scale = get_system_dpi() / 96.0
     work = _monitor_work_area(_monitor_from_point(point))
     x, y, _w, _h = _centered_in_work_area(work, int(round(width * scale)), int(round(height * scale)))
@@ -964,12 +1012,18 @@ def _mostly_visible(rect: tuple[int, int, int, int], work: tuple[int, int, int, 
     return w_top - 16 <= top <= w_bottom - 40
 
 
-def move_window_to_active_monitor(hwnd: int, point: tuple[int, int] | None = None) -> bool:
+def move_window_to_active_monitor(
+    hwnd: int, point: tuple[int, int] | None = None, settle: bool = True
+) -> bool:
     """If `hwnd` sits on a different monitor than `point` (default: mouse cursor),
     re-center it on that monitor's work area. A window already on the target monitor
     keeps its user-chosen position unless it is mostly off that monitor's work area
     (a monitor unplugged or a resolution lowered while it was hidden): it would show
-    where nobody can see or drag it. Returns True when the window was moved."""
+    where nobody can see or drag it. Returns True when the window was moved.
+
+    One of Flit's own windows (a DpiFollower) is resized for the target monitor's DPI;
+    another program's window keeps its size and handles its DPI change itself, then is
+    centred again at its new size (`settle`; see `_recenter_once_resized`)."""
     if not hwnd:
         return False
     try:
@@ -985,15 +1039,58 @@ def move_window_to_active_monitor(hwnd: int, point: tuple[int, int] | None = Non
             (int(rect.left), int(rect.top), int(rect.right), int(rect.bottom)), work
         ):
             return False
-        x, y, w, h = _centered_in_work_area(work, rect.right - rect.left, rect.bottom - rect.top)
-        return bool(
+        w, h = int(rect.right - rect.left), int(rect.bottom - rect.top)
+        follower = _dpi_followers.get(int(hwnd))
+        target_dpi = get_monitor_dpi(target)
+        if follower is not None:
+            w, h = _scaled_size(w, h, follower.size_dpi, target_dpi)
+            follower.size_dpi = target_dpi  # before the move: its WM_DPICHANGED must not scale again
+        x, y, w, h = _centered_in_work_area(work, w, h)
+        moved = bool(
             user32.SetWindowPos(
                 wintypes.HWND(hwnd), 0, int(x), int(y), int(w), int(h),
                 SWP_NOZORDER | SWP_NOACTIVATE,
             )
         )
+        if moved and settle and follower is None and current and get_monitor_dpi(current) != target_dpi:
+            _recenter_once_resized(hwnd, work, (w, h))
+        return moved
     except Exception:
         return False
+
+
+# How long a moved window gets to resize itself for a new DPI before it is left as is.
+DPI_SETTLE_S = 0.3
+
+
+def _recenter_once_resized(hwnd: int, work: tuple[int, int, int, int], placed: tuple[int, int]) -> bool:
+    """Centre another program's window again once it has resized for the DPI of the
+    monitor it was moved to. A per-monitor aware program takes Windows' suggested rect
+    (same top-left), and Windows rescales a DPI-unaware one, so the window had grown
+    past the work area's bottom-right, or shrunk into its top-left. Waits until the size
+    is the same two reads running, at most DPI_SETTLE_S; True when it was moved again."""
+    deadline = time.perf_counter() + DPI_SETTLE_S
+    last: tuple[int, int] | None = None
+    while time.perf_counter() < deadline:
+        time.sleep(0.025)
+        r = get_window_rect(hwnd)
+        if r is None:
+            return False
+        size = (r[2] - r[0], r[3] - r[1])
+        if size == placed:
+            continue
+        if size == last:
+            break
+        last = size
+    if last is None:
+        return False
+    x, y, w, h = _centered_in_work_area(work, *last)
+    return bool(
+        user32.SetWindowPos(
+            wintypes.HWND(hwnd), 0, int(x), int(y), int(w), int(h),
+            SWP_NOZORDER | SWP_NOACTIVATE,
+        )
+    )
 
 
 Rect = tuple[int, int, int, int]
@@ -1039,6 +1136,150 @@ def set_window_rect(hwnd: int, rect: Rect) -> bool:
     )
 
 
+DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4
+PROCESS_PER_MONITOR_DPI_AWARE = 2
+WM_DPICHANGED = 0x02E0
+WM_NCDESTROY = 0x0082
+
+
+def enable_per_monitor_dpi() -> str:
+    """Make Flit Per-Monitor V2 DPI aware. Call before the process creates any window
+    (pywebview's own SetProcessDPIAware() then fails and changes nothing). Each window
+    is then drawn at the DPI of the monitor it is on; system DPI awareness let Windows
+    stretch it, blurred, on a monitor whose scale differs from the one at sign-in, and
+    on every monitor after the scale was changed without signing out. Coordinates are
+    physical pixels everywhere. Returns the awareness reached."""
+    try:
+        if hasattr(user32, "SetProcessDpiAwarenessContext") and user32.SetProcessDpiAwarenessContext(
+            DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
+        ):
+            return "per-monitor-v2"
+        # Windows 8.1 / 10 before 1703: per-monitor v1 (Flit's windows have no frame to scale).
+        if _shcore is not None and hasattr(_shcore, "SetProcessDpiAwareness"):
+            if _shcore.SetProcessDpiAwareness(PROCESS_PER_MONITOR_DPI_AWARE) == 0:
+                return "per-monitor"
+    except Exception:
+        log.exception("setting DPI awareness failed")
+    return "unchanged"
+
+
+class DpiFollower:
+    """Keeps one of Flit's own windows at the same logical size when its DPI changes:
+    dragged onto a monitor with another scale, or the scale changed. Windows sends a
+    Per-Monitor V2 window WM_DPICHANGED with a suggested rect, and nothing else resizes
+    it: WinForms on .NET Framework ignores the message (measured).
+
+    `size_dpi` is the DPI the window's current size was made for. Code that sizes the
+    window for a DPI itself (`place_window_on_monitor`, `move_window_to_active_monitor`)
+    sets it first, so the WM_DPICHANGED its move causes does not scale it a second time.
+    `install()` must run on the window's thread (comctl32 subclassing is per thread)."""
+
+    _SUBCLASS_ID = 0xF117
+
+    def __init__(self, hwnd: int, on_changed: Callable[[int, int], None] | None = None) -> None:
+        self.hwnd = int(hwnd)
+        self.size_dpi = get_window_dpi(self.hwnd)
+        self.changes = 0
+        self._on_changed = on_changed
+        self._proc = SUBCLASSPROC(self._wndproc)  # kept alive as long as the window
+
+    def install(self) -> bool:
+        if _comctl32 is None or not self.hwnd:
+            return False
+        if not _comctl32.SetWindowSubclass(wintypes.HWND(self.hwnd), self._proc, self._SUBCLASS_ID, 0):
+            return False
+        _dpi_followers[self.hwnd] = self
+        return True
+
+    def _wndproc(self, hwnd: Any, msg: int, wparam: int, lparam: int, _id: int, _ref: int) -> int:
+        if msg == WM_DPICHANGED:
+            try:
+                rc = ctypes.cast(lparam, ctypes.POINTER(wintypes.RECT)).contents
+                self.dpi_changed(int(wparam) & 0xFFFF, (int(rc.left), int(rc.top), int(rc.right), int(rc.bottom)))
+                return 0
+            except Exception:
+                log.exception("WM_DPICHANGED handling failed")
+        elif msg == WM_NCDESTROY:
+            _dpi_followers.pop(self.hwnd, None)
+            try:
+                _comctl32.RemoveWindowSubclass(hwnd, self._proc, self._SUBCLASS_ID)
+            except Exception:
+                pass
+        return int(_comctl32.DefSubclassProc(hwnd, msg, wparam, lparam))
+
+    def dpi_changed(self, new_dpi: int, suggested: Rect) -> None:
+        """The window now has `new_dpi`; `suggested` is Windows' rect for it at that DPI."""
+        self.changes += 1
+        old_dpi = self.size_dpi
+        if new_dpi > 0 and new_dpi != old_dpi:
+            self.size_dpi = new_dpi
+            left, top, right, bottom = suggested
+            user32.SetWindowPos(
+                wintypes.HWND(self.hwnd), 0, left, top, right - left, bottom - top,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            )
+        if self._on_changed is not None:
+            self._on_changed(old_dpi, new_dpi)
+
+
+_dpi_followers: dict[int, DpiFollower] = {}
+
+
+def _scaled_size(w: int, h: int, from_dpi: int, to_dpi: int) -> tuple[int, int]:
+    if from_dpi <= 0 or to_dpi <= 0 or from_dpi == to_dpi:
+        return w, h
+    return max(1, int(round(w * to_dpi / from_dpi))), max(1, int(round(h * to_dpi / from_dpi)))
+
+
+def place_window_on_monitor(
+    hwnd: int, logical_width: int, logical_height: int, point: tuple[int, int] | None = None
+) -> bool:
+    """Size a window for the DPI of the monitor containing `point` (default: the mouse
+    cursor) and put it at that work area's upper centre. pywebview places the new
+    window by multiplying logical pixels by the DPI of wherever Windows created it,
+    which is another monitor's DPI on a mixed setup, so Flit places it once itself."""
+    if not hwnd:
+        return False
+    try:
+        target = _monitor_from_point(point)
+        dpi = get_monitor_dpi(target)
+        w, h = _scaled_size(int(logical_width), int(logical_height), 96, dpi)
+        x, y, w, h = _centered_in_work_area(_monitor_work_area(target), w, h)
+        follower = _dpi_followers.get(int(hwnd))
+        if follower is not None:
+            follower.size_dpi = dpi
+        return bool(
+            user32.SetWindowPos(wintypes.HWND(hwnd), 0, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE)
+        )
+    except Exception:
+        return False
+
+
+def sync_window_dpi(hwnd: int) -> bool:
+    """Rescale a followed window whose size was made for another DPI than it has now
+    (the scale changed while it was hidden and no WM_DPICHANGED reached it), around its
+    centre and inside its monitor's work area. True when it was resized."""
+    follower = _dpi_followers.get(int(hwnd)) if hwnd else None
+    if follower is None:
+        return False
+    dpi = get_window_dpi(hwnd)
+    if dpi == follower.size_dpi:
+        return False
+    rect = get_window_rect(hwnd)
+    if rect is None:
+        return False
+    left, top, right, bottom = rect
+    w, h = _scaled_size(right - left, bottom - top, follower.size_dpi, dpi)
+    follower.size_dpi = dpi
+    w_left, w_top, w_right, w_bottom = _monitor_work_area(
+        int(user32.MonitorFromWindow(wintypes.HWND(hwnd), MONITOR_DEFAULTTONEAREST) or 0)
+    )
+    w, h = min(w, w_right - w_left), min(h, w_bottom - w_top)
+    x = max(w_left, min((left + right - w) // 2, w_right - w))
+    y = max(w_top, min((top + bottom - h) // 2, w_bottom - h))
+    return bool(user32.SetWindowPos(wintypes.HWND(hwnd), 0, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE))
+
+
 def get_window_dpi(hwnd: int) -> int:
     if hwnd and hasattr(user32, "GetDpiForWindow"):
         try:
@@ -1051,8 +1292,8 @@ def get_window_dpi(hwnd: int) -> int:
 
 
 def get_system_dpi() -> int:
-    """The DPI this process draws at while it is system DPI aware (pywebview makes Flit
-    so); 96 while it is still DPI unaware (coordinates are then 96-DPI logical)."""
+    """The system DPI (the primary monitor's at sign-in); 96 while the process is still
+    DPI unaware (coordinates are then 96-DPI logical)."""
     if hasattr(user32, "GetDpiForSystem"):
         try:
             dpi = int(user32.GetDpiForSystem())
@@ -1065,10 +1306,10 @@ def get_system_dpi() -> int:
 
 def get_monitor_dpi(hmon: int) -> int:
     """The DPI Flit's own windows are drawn at on monitor `hmon`. Windows answers for
-    the calling process: the system DPI while Flit is system DPI aware (it scales the
-    window itself on a monitor with another DPI), the monitor's DPI under per-monitor
-    awareness. Never the DPI of another program's window: a DPI-unaware program
-    reports 96 on a 150% screen, which drew the toolbar at two thirds of its size."""
+    the calling process: the monitor's own DPI under per-monitor awareness (Flit's,
+    see enable_per_monitor_dpi), the system DPI under system awareness. Never the DPI
+    of another program's window: a DPI-unaware program reports 96 on a 150% screen,
+    which drew the toolbar at two thirds of its size."""
     if hmon and _shcore is not None:
         try:
             dx, dy = wintypes.UINT(0), wintypes.UINT(0)
@@ -1078,6 +1319,62 @@ def get_monitor_dpi(hmon: int) -> int:
         except Exception:
             pass
     return get_system_dpi()
+
+
+def _taskbar_rects() -> list[tuple[int, int, int, int]]:
+    """Window rects of the taskbars: the primary one and one per other monitor."""
+    rects = []
+    for cls in ("Shell_TrayWnd", "Shell_SecondaryTrayWnd"):
+        h = None
+        for _ in range(16):
+            h = user32.FindWindowExW(None, h, cls, None)
+            if not h:
+                break
+            r = get_window_rect(int(h))
+            if r:
+                rects.append(r)
+    return rects
+
+
+def clear_autohide_taskbars(
+    mon: tuple[int, int, int, int],
+    work: tuple[int, int, int, int],
+    bars: list[tuple[int, int, int, int]] | None = None,
+) -> tuple[int, int, int, int]:
+    """The work area minus an auto-hide taskbar on one of the monitor's edges.
+
+    An auto-hide taskbar reserves no work area, so a toolbar placed against that edge
+    was covered when the taskbar slid in. A taskbar lying along an edge (hidden: almost
+    all of it past the edge; shown: inside it) whose edge the work area does not already
+    stop short of is taken off that edge, by its thickness. At least a pixel of it must
+    be on this monitor, so the taskbar of the screen below (along its top edge) does not
+    count for the screen above. Read from window rects only:
+    no message to Explorer, which could hang the hotkey path if Explorer did."""
+    m_left, m_top, m_right, m_bottom = mon
+    left, top, right, bottom = work
+    for b_left, b_top, b_right, b_bottom in _taskbar_rects() if bars is None else bars:
+        bw, bh = b_right - b_left, b_bottom - b_top
+        if bw <= 0 or bh <= 0:
+            continue
+        if bw >= bh:  # along the top or bottom edge
+            overlap = min(b_right, m_right) - max(b_left, m_left)
+            if overlap * 2 < m_right - m_left:
+                continue
+            thick = min(bh, (m_bottom - m_top) // 4)
+            if bottom >= m_bottom and m_bottom - thick - 2 <= b_top < m_bottom:
+                bottom = m_bottom - thick
+            elif top <= m_top and m_top < b_bottom <= m_top + thick + 2:
+                top = m_top + thick
+        else:  # along the left or right edge
+            overlap = min(b_bottom, m_bottom) - max(b_top, m_top)
+            if overlap * 2 < m_bottom - m_top:
+                continue
+            thick = min(bw, (m_right - m_left) // 4)
+            if right >= m_right and m_right - thick - 2 <= b_left < m_right:
+                right = m_right - thick
+            elif left <= m_left and m_left < b_right <= m_left + thick + 2:
+                left = m_left + thick
+    return left, top, right, bottom
 
 
 def get_selection_anchor(
@@ -1098,6 +1395,7 @@ def get_selection_anchor(
     anchor_top = int(cur_pt.y) - 10
     anchor_bottom = int(cur_pt.y) + 16
     used_caret = False
+    moved_anchor = False  # the anchor is a caret / text box, not the cursor
 
     if fg_hwnd and user32.IsWindow(wintypes.HWND(fg_hwnd)):
         try:
@@ -1148,6 +1446,7 @@ def get_selection_anchor(
                                 anchor_x = int((focus_rect.left + focus_rect.right) // 2)
                                 anchor_top = int(focus_rect.top)
                                 anchor_bottom = int(focus_rect.bottom)
+                                moved_anchor = True
 
             # 3. UI Automation selection / caret rect (virtualized-caret apps).
             if not used_caret and text_rect:
@@ -1169,16 +1468,21 @@ def get_selection_anchor(
     work_top = 0
     work_right = int(user32.GetSystemMetrics(0))
     work_bottom = int(user32.GetSystemMetrics(1))
-    pt = wintypes.POINT(anchor_x, anchor_top)
+    # The monitor of the point the anchor stands for: the middle of a caret / text box,
+    # else the cursor itself. `anchor_top` is 10 px above the cursor, which picked the
+    # monitor above when the cursor was near the top of a lower one (stacked screens).
+    if used_caret or moved_anchor:
+        pt = wintypes.POINT(anchor_x, (anchor_top + anchor_bottom) // 2)
+    else:
+        pt = wintypes.POINT(int(cur_pt.x), int(cur_pt.y))
     hmon = user32.MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST)
     if hmon:
         mi = MONITORINFO()
         mi.cbSize = ctypes.sizeof(MONITORINFO)
         if user32.GetMonitorInfoW(hmon, ctypes.byref(mi)):
-            work_left = int(mi.rcWork.left)
-            work_top = int(mi.rcWork.top)
-            work_right = int(mi.rcWork.right)
-            work_bottom = int(mi.rcWork.bottom)
+            mon = (int(mi.rcMonitor.left), int(mi.rcMonitor.top), int(mi.rcMonitor.right), int(mi.rcMonitor.bottom))
+            work = (int(mi.rcWork.left), int(mi.rcWork.top), int(mi.rcWork.right), int(mi.rcWork.bottom))
+            work_left, work_top, work_right, work_bottom = clear_autohide_taskbars(mon, work)
 
     dpi = get_monitor_dpi(int(hmon or 0))
     return {

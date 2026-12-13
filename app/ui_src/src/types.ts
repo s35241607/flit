@@ -554,6 +554,7 @@ export interface PyWebViewApi {
   get_conversation: (conv: string) => Promise<HistoryTurn[]>
   delete_history: (conv: string) => Promise<{ ok: boolean; removed?: number; error?: string }>
   prewarm_preset: (presetId: string, modelOverride?: string) => Promise<void>
+  report_graphics: (softwareRendering: boolean) => Promise<void>
   save_settings: (settings: AppSettings) => Promise<
     {
       ok: boolean

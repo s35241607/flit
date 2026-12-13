@@ -38,12 +38,14 @@ from engines import (
 import history
 from inline_text import clean_result, preview_result
 from hotkey import (
+    DpiFollower,
     MultiHotkeyManager,
     ShowSignalListener,
     SingleInstanceLock,
     activate_window,
     apply_window_chrome,
     capture_selected_text,
+    select_to_start_allowed,
     collapse_selection_to_end,
     copy_to_clipboard,
     probe_focused_text,
@@ -53,8 +55,13 @@ from hotkey import (
     get_foreground_info,
     get_idle_ms,
     get_root_owner,
+    enable_per_monitor_dpi,
     get_screen_center,
     get_selection_anchor,
+    get_system_dpi,
+    get_window_dpi,
+    place_window_on_monitor,
+    sync_window_dpi,
     get_startup_enabled,
     glass_supported,
     has_win32_caret,
@@ -300,6 +307,9 @@ class JsApi:
     def prewarm_preset(self, preset_id: str, model_override: str = "") -> None:
         self._app.prewarm_preset(preset_id, model_override)
 
+    def report_graphics(self, software_rendering: bool) -> None:
+        self._app.report_graphics(bool(software_rendering))
+
     def save_settings(self, next_settings: dict[str, Any]) -> dict[str, Any]:
         return self._app.save_settings(next_settings)
 
@@ -407,6 +417,8 @@ class FlitApp:
         # The frameless window has no native maximize, so geometry is managed here.
         self._window_mode = "normal"
         self._restore_rect: tuple[int, int, int, int] | None = None
+        self._restore_dpi = 0  # the DPI _restore_rect was measured at
+        self._dpi_follower: DpiFollower | None = None
         self._is_resizing: bool = False
         self._last_shown_at: float = 0.0
         self._suppress_blur_until: float = 0.0
@@ -757,6 +769,7 @@ class FlitApp:
         self._suppress_blur(1.5)
         if current == "normal":
             self._restore_rect = get_window_rect(hwnd)
+            self._restore_dpi = get_window_dpi(hwnd)
         if mode == "normal":
             rect = self._restore_rect
             self._window_mode = "normal"
@@ -779,8 +792,8 @@ class FlitApp:
         return self.set_window_mode("normal" if current == mode else mode)
 
     def _refit_window_mode(self, hwnd: int) -> None:
-        """After the window moved to another monitor: fill that monitor again and
-        re-center the restore rect on it."""
+        """After the window moved to another monitor or its DPI changed: fill the
+        monitor again and re-center the restore rect on it."""
         if self._window_mode == "normal":
             return
         target = self._mode_rect(hwnd, self._window_mode)
@@ -790,7 +803,14 @@ class FlitApp:
         if self._restore_rect:
             _mon, (wl, wt, wr, wb) = rects
             l, t, r, b = self._restore_rect
-            w, h = min(r - l, wr - wl), min(b - t, wb - wt)
+            w, h = r - l, b - t
+            dpi = get_window_dpi(hwnd)
+            if self._restore_dpi and dpi != self._restore_dpi:
+                # Restored on a monitor with another scale: the same logical size.
+                w = int(round(w * dpi / self._restore_dpi))
+                h = int(round(h * dpi / self._restore_dpi))
+            self._restore_dpi = dpi
+            w, h = min(w, wr - wl), min(h, wb - wt)
             x = wl + (wr - wl - w) // 2
             y = wt + int((wb - wt - h) * 0.36)
             self._restore_rect = (x, y, x + w, y + h)
@@ -839,6 +859,15 @@ class FlitApp:
     def prewarm_inline(self) -> None:
         if self._inline_prewarm_enabled():
             self.bridge.prewarm("__inline__", "", self._inline_model())
+
+    def report_graphics(self, software_rendering: bool) -> None:
+        """The page probed WebView2's renderer once (ui_src/src/utils/gpu.ts). Without the
+        GPU it runs full motion as reduced; the log says so for anyone reading it about
+        a slow window."""
+        if software_rendering:
+            log.info("webview graphics: software rendering (full motion runs as reduced)")
+        else:
+            log.info("webview graphics: gpu")
 
     def prewarm_preset(self, preset_id: str, model_override: str = "") -> None:
         if preset_id:
@@ -1141,6 +1170,39 @@ class FlitApp:
         except Exception:
             log.debug("will-hide hook failed", exc_info=True)
 
+    def _follow_window_dpi(self, hwnd: int) -> None:
+        """Keep the main window's logical size when its DPI changes (hotkey.DpiFollower).
+        Installed on the UI thread, which owns the window."""
+        native = getattr(self.window, "native", None) if self.window else None
+        if native is None or not hwnd or self._dpi_follower is not None:
+            return
+        follower = DpiFollower(hwnd, self._on_window_dpi_changed)
+        done = {"ok": False}
+
+        def _install() -> None:
+            done["ok"] = follower.install()
+
+        try:
+            if native.InvokeRequired:
+                from System import Action  # type: ignore
+
+                native.Invoke(Action(_install))
+            else:
+                _install()
+        except Exception:
+            log.exception("DPI follower: UI thread call failed")
+        if done["ok"]:
+            self._dpi_follower = follower
+        else:
+            log.warning("DPI follower not installed: the window keeps its pixel size on a DPI change")
+
+    def _on_window_dpi_changed(self, old_dpi: int, new_dpi: int) -> None:
+        # On the UI thread, inside WM_DPICHANGED: no FlitApp._lock, nothing that waits on it.
+        hwnd = self._get_native_hwnd()
+        log.info("window dpi %d -> %d", old_dpi, new_dpi)
+        if hwnd:
+            self._refit_window_mode(hwnd)
+
     def _get_native_hwnd(self) -> int:
         try:
             if self.window and getattr(self.window, "native", None) is not None:
@@ -1314,9 +1376,15 @@ class FlitApp:
                 return
             try:
                 hwnd = self._get_native_hwnd()
-                if not was_visible and move_window_to_active_monitor(hwnd, anchor_point):
-                    log.info("moved window to active monitor (anchor=%s)", anchor_point)
-                    self._refit_window_mode(hwnd)
+                if not was_visible:
+                    resized = sync_window_dpi(hwnd)
+                    if resized:
+                        log.info("window resized for dpi %d", get_window_dpi(hwnd))
+                    moved = move_window_to_active_monitor(hwnd, anchor_point)
+                    if moved:
+                        log.info("moved window to active monitor (anchor=%s)", anchor_point)
+                    if resized or moved:
+                        self._refit_window_mode(hwnd)
                 self._last_shown_at = time.monotonic()
                 self._suppress_blur(0.9)
                 log.info("show_window called (hwnd=%s)", hwnd)
@@ -1730,7 +1798,17 @@ class FlitApp:
 
         probe_thread = threading.Thread(target=_probe, daemon=True, name="SelectionProbe")
         probe_thread.start()
-        text, auto_selected = capture_selected_text(no_selection)
+
+        def _may_select_to_start() -> bool:
+            # Only where there is a text box to select in. The probe usually has its
+            # answer by now (it is bounded at 0.6 s); wait for it, it decides.
+            probe_thread.join(0.7)
+            allowed = select_to_start_allowed(str(probe["state"]), caret)
+            if not allowed:
+                log.info("selection copy empty; no select-to-start (state=%s caret=%s)", probe["state"], caret)
+            return allowed
+
+        text, auto_selected = capture_selected_text(no_selection, _may_select_to_start)
         self._auto_selected_text = auto_selected
         probe_thread.join(0.7)
         state = probe["state"]
@@ -1954,7 +2032,10 @@ class FlitApp:
             height=init_h,
             x=x,
             y=y,
-            min_size=(min_w, min_h),
+            # pywebview turns min_size into a physical MinimumSize at the start DPI, which
+            # would clamp the window moved onto a lower-DPI monitor. Flit enforces its own
+            # logical minimum (resize_window_centered, interactive_resize_window).
+            min_size=(200, 100),
             resizable=True,
             frameless=True,
             easy_drag=False,
@@ -1995,8 +2076,16 @@ class FlitApp:
                 dark=not is_light_skin(self.settings.get("theme", "midnight")),
             )
             self._apply_native_icon(hwnd)
-            if bool(self.settings.get("scaleWindowWithZoom", True)):
-                self._apply_window_zoom()
+            self._follow_window_dpi(hwnd)
+            # The size for the current zoom at the DPI of the cursor's monitor: pywebview
+            # scaled the start position by the DPI of the monitor Windows created it on.
+            place_window_on_monitor(
+                hwnd,
+                *self._get_target_window_size(
+                    clamp_ui_zoom(self.settings.get("uiZoom", 100)),
+                    bool(self.settings.get("scaleWindowWithZoom", True)),
+                ),
+            )
             self._hook_blur_event()
             active_id = self.settings.get("activePresetId") or (
                 self.settings.get("presets", [{}])[0].get("id", "translate")
@@ -2028,6 +2117,9 @@ class FlitApp:
 
 
 def main() -> None:
+    # Before any window exists: pywebview would make the process system DPI aware.
+    dpi_mode = enable_per_monitor_dpi()
+    log.info("dpi awareness: %s (system dpi %d)", dpi_mode, get_system_dpi())
     set_app_user_model_id()
     # Under launcher.py the launcher holds the single-instance lock and restarts this
     # process if it crashes; run on its own (python app.py), it takes the lock itself.

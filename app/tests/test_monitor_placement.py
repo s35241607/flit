@@ -1,8 +1,10 @@
-"""Window placement across monitors and DPI, and the toolbar's coalesced streaming.
-Win32 calls are faked: nothing is moved or shown."""
+"""Window placement across monitors and DPI (per-monitor DPI included), and the
+toolbar's coalesced streaming. Win32 calls are faked: nothing is moved or shown."""
 from __future__ import annotations
 
+import ctypes
 import threading
+from ctypes import wintypes
 
 import pytest
 
@@ -32,7 +34,7 @@ def test_mostly_visible(rect: tuple[int, int, int, int], visible: bool) -> None:
     ("dpi", "work"),
     [
         (96, (0, 0, 2560, 1392)),  # DPI unaware still: 96-DPI logical coordinates
-        (144, (0, 0, 3840, 2088)),  # system DPI aware at 150%: physical coordinates
+        (144, (0, 0, 3840, 2088)),  # DPI aware at 150%: physical coordinates
     ],
 )
 def test_screen_center_is_logical_whatever_the_dpi_state(
@@ -86,3 +88,249 @@ def test_final_result_supersedes_a_waiting_partial() -> None:
     for fn in queue:
         fn()
     assert rendered == [("final", False)]
+
+
+# --- per-monitor DPI ---------------------------------------------------------------------
+# Monitor 1: 3840x2160 at 150% (144 dpi); monitor 2 to its right: 1920x1080 at 100%.
+WORKS = {1: (0, 0, 3840, 2088), 2: (3840, 0, 5760, 1040)}
+
+
+class FakeDesk:
+    """Two monitors and the windows on them; SetWindowPos calls are recorded."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.dpis = {1: 144, 2: 96}
+        self.cursor_monitor = 1
+        self.rects: dict[int, tuple[int, int, int, int]] = {}
+        self.moves: list[tuple[int, int, int, int, int]] = []
+        monkeypatch.setattr(hotkey, "_monitor_from_point", self._monitor_from_point)
+        monkeypatch.setattr(hotkey, "_monitor_work_area", lambda hmon: WORKS[hmon])
+        monkeypatch.setattr(hotkey, "get_monitor_dpi", lambda hmon: self.dpis[hmon])
+        monkeypatch.setattr(hotkey, "get_window_dpi", lambda hwnd: self.dpis[self.monitor_of(hwnd)])
+        monkeypatch.setattr(hotkey, "get_window_rect", lambda hwnd: self.rects.get(int(hwnd)))
+        monkeypatch.setattr(hotkey.user32, "GetWindowRect", self._get_window_rect)
+        monkeypatch.setattr(hotkey.user32, "MonitorFromWindow", lambda h, flags: self.monitor_of(self._id(h)))
+        monkeypatch.setattr(hotkey.user32, "SetWindowPos", self._set_window_pos)
+        monkeypatch.setattr(hotkey, "_dpi_followers", {})
+        monkeypatch.setattr(hotkey, "DPI_SETTLE_S", 0.1)
+        # hwnd -> callback run after each SetWindowPos (a program reacting to its move)
+        self.on_move: dict[int, object] = {}
+
+    @staticmethod
+    def _id(h: object) -> int:
+        return int(getattr(h, "value", h) or 0)
+
+    def _monitor_from_point(self, point: tuple[int, int] | None) -> int:
+        if point is None:
+            return self.cursor_monitor
+        return 1 if point[0] < 3840 else 2
+
+    def monitor_of(self, hwnd: int) -> int:
+        left, _top, right, _bottom = self.rects[hwnd]
+        return 1 if (left + right) // 2 < 3840 else 2
+
+    def _get_window_rect(self, h: object, ref: object) -> int:
+        rect = ref._obj  # type: ignore[attr-defined]
+        rect.left, rect.top, rect.right, rect.bottom = self.rects[self._id(h)]
+        return 1
+
+    def _set_window_pos(self, h: object, _after: int, x: int, y: int, w: int, h_: int, _flags: int) -> int:
+        hwnd = self._id(h)
+        self.rects[hwnd] = (x, y, x + w, y + h_)
+        self.moves.append((hwnd, x, y, w, h_))
+        react = self.on_move.get(hwnd)
+        if react:
+            react()  # type: ignore[operator]
+        return 1
+
+    def rescales_itself(self, hwnd: int) -> None:
+        """Make `hwnd` a per-monitor aware program: on a new monitor's DPI it takes
+        Windows' suggested rect (same top-left, size scaled), as WM_DPICHANGED asks."""
+        state = {"dpi": self.dpis[self.monitor_of(hwnd)]}
+
+        def react() -> None:
+            dpi = self.dpis[self.monitor_of(hwnd)]
+            if dpi != state["dpi"]:
+                left, top, right, bottom = self.rects[hwnd]
+                w, h = hotkey._scaled_size(right - left, bottom - top, state["dpi"], dpi)
+                self.rects[hwnd] = (left, top, left + w, top + h)
+                state["dpi"] = dpi
+
+        self.on_move[hwnd] = react
+
+    def size(self, hwnd: int) -> tuple[int, int]:
+        left, top, right, bottom = self.rects[hwnd]
+        return right - left, bottom - top
+
+    def follow(self, hwnd: int, changes: list | None = None) -> hotkey.DpiFollower:
+        follower = hotkey.DpiFollower(hwnd, (lambda o, n: changes.append((o, n))) if changes is not None else None)
+        hotkey._dpi_followers[hwnd] = follower
+        return follower
+
+
+@pytest.fixture
+def desk(monkeypatch: pytest.MonkeyPatch) -> FakeDesk:
+    return FakeDesk(monkeypatch)
+
+
+def test_flit_window_keeps_its_logical_size_on_another_monitor(desk: FakeDesk) -> None:
+    desk.rects[7] = (1200, 400, 2640, 1450)  # 960x700 logical at 150%
+    follower = desk.follow(7)
+    assert hotkey.move_window_to_active_monitor(7, (4500, 500))
+    assert desk.monitor_of(7) == 2 and desk.size(7) == (960, 700)
+    assert follower.size_dpi == 96
+    # The WM_DPICHANGED that move causes must not scale it a second time.
+    desk.moves.clear()
+    follower.dpi_changed(96, (4320, 120, 4960, 587))
+    assert desk.moves == [] and desk.size(7) == (960, 700)
+    # And back: 150% again.
+    assert hotkey.move_window_to_active_monitor(7, (100, 100))
+    assert desk.size(7) == (1440, 1050) and follower.size_dpi == 144
+
+
+def test_other_programs_windows_keep_their_pixel_size(desk: FakeDesk) -> None:
+    desk.rects[9] = (100, 100, 1300, 900)  # not one of Flit's: it handles its own DPI change
+    assert hotkey.move_window_to_active_monitor(9, (4500, 500))
+    assert desk.monitor_of(9) == 2 and desk.size(9) == (1200, 800)
+
+
+@pytest.mark.parametrize(("start", "point", "rect"), [
+    # 150% -> 100%: it shrank into the top-left of where it was put; centred again
+    ((100, 100, 1300, 900), (4500, 500), (4400, 182, 5200, 715)),
+    # 100% -> 150%: it grew past the work area's bottom-right; centred again
+    ((4000, 100, 5200, 900), (100, 100), (1020, 319, 2820, 1519)),
+])
+def test_other_programs_window_is_centred_again_after_its_dpi_change(
+    desk: FakeDesk, start: tuple[int, int, int, int], point: tuple[int, int], rect: tuple[int, int, int, int]
+) -> None:
+    desk.rects[9] = start
+    desk.rescales_itself(9)
+    assert hotkey.move_window_to_active_monitor(9, point)
+    assert desk.rects[9] == rect
+    assert len(desk.moves) == 2  # the move, then once more at its new size
+
+
+def test_no_settling_for_a_window_maximized_again(desk: FakeDesk) -> None:
+    desk.rects[9] = (100, 100, 1300, 900)
+    desk.rescales_itself(9)
+    assert hotkey.move_window_to_active_monitor(9, (4500, 500), settle=False)
+    assert len(desk.moves) == 1
+
+
+def test_dragged_across_monitors_takes_the_suggested_rect(desk: FakeDesk) -> None:
+    desk.rects[7] = (1200, 400, 2640, 1450)
+    changes: list = []
+    follower = desk.follow(7, changes)
+    follower.dpi_changed(96, (3700, 400, 4660, 1100))  # Windows' rect for the drag
+    assert desk.rects[7] == (3700, 400, 4660, 1100)
+    assert follower.size_dpi == 96 and changes == [(144, 96)]
+
+
+def test_wm_dpichanged_reads_the_suggested_rect(desk: FakeDesk, monkeypatch: pytest.MonkeyPatch) -> None:
+    class FakeComctl:
+        def DefSubclassProc(self, hwnd: object, msg: int, wp: int, lp: int) -> int:  # noqa: N802
+            return 99
+
+    monkeypatch.setattr(hotkey, "_comctl32", FakeComctl())
+    desk.rects[7] = (1200, 400, 2640, 1450)
+    follower = desk.follow(7)
+    suggested = wintypes.RECT(3700, 400, 4660, 1100)
+    wparam = 96 | (96 << 16)
+    assert follower._wndproc(7, hotkey.WM_DPICHANGED, wparam, ctypes.addressof(suggested), 0, 0) == 0
+    assert desk.rects[7] == (3700, 400, 4660, 1100)
+    assert follower._wndproc(7, 0x0005, 0, 0, 0, 0) == 99  # anything else goes on down the chain
+
+
+@pytest.mark.parametrize(("cursor_monitor", "rect"), [
+    (1, (1200, 373, 2640, 1423)),  # 960x700 logical at 150%, upper centre of the work area
+    (2, (4320, 122, 5280, 822)),  # the same logical size at 100%
+])
+def test_start_position_is_sized_for_the_cursors_monitor(
+    desk: FakeDesk, cursor_monitor: int, rect: tuple[int, int, int, int]
+) -> None:
+    desk.rects[7] = (0, 0, 10, 10)
+    follower = desk.follow(7)
+    desk.cursor_monitor = cursor_monitor
+    assert hotkey.place_window_on_monitor(7, 960, 700)
+    assert desk.rects[7] == rect
+    assert follower.size_dpi == desk.dpis[cursor_monitor]
+
+
+def test_scale_changed_while_hidden_is_caught_up_on_show(desk: FakeDesk) -> None:
+    desk.rects[7] = (1200, 400, 2640, 1450)
+    follower = desk.follow(7)
+    desk.dpis[1] = 120  # 150% -> 125% without a WM_DPICHANGED reaching the window
+    assert hotkey.sync_window_dpi(7)
+    assert desk.size(7) == (1200, 875) and follower.size_dpi == 120
+    assert desk.rects[7] == (1320, 487, 2520, 1362)  # same centre
+    assert not hotkey.sync_window_dpi(7)  # nothing more to do
+
+
+def test_enable_per_monitor_dpi(monkeypatch: pytest.MonkeyPatch) -> None:
+    class FakeShcore:
+        def __init__(self, hr: int) -> None:
+            self.hr = hr
+
+        def SetProcessDpiAwareness(self, value: int) -> int:  # noqa: N802
+            return self.hr
+
+    monkeypatch.setattr(hotkey.user32, "SetProcessDpiAwarenessContext", lambda ctx: 1)
+    assert hotkey.enable_per_monitor_dpi() == "per-monitor-v2"
+    monkeypatch.setattr(hotkey.user32, "SetProcessDpiAwarenessContext", lambda ctx: 0)
+    monkeypatch.setattr(hotkey, "_shcore", FakeShcore(0))
+    assert hotkey.enable_per_monitor_dpi() == "per-monitor"
+    monkeypatch.setattr(hotkey, "_shcore", FakeShcore(-2147024891))  # E_ACCESSDENIED: already set
+    assert hotkey.enable_per_monitor_dpi() == "unchanged"
+
+
+# --- toolbar anchor: monitor and auto-hide taskbar ---------------------------------------
+MON = (0, 0, 3840, 2160)
+
+
+@pytest.mark.parametrize(("bar", "work", "cleared"), [
+    # auto-hide taskbar at the bottom, hidden (2 px showing) and shown
+    ((0, 2158, 3840, 2230), (0, 0, 3840, 2160), (0, 0, 3840, 2088)),
+    ((0, 2088, 3840, 2160), (0, 0, 3840, 2160), (0, 0, 3840, 2088)),
+    # an ordinary taskbar already outside the work area: nothing changes
+    ((0, 2088, 3840, 2160), (0, 0, 3840, 2088), (0, 0, 3840, 2088)),
+    # auto-hide on the top and on the left
+    ((0, -70, 3840, 2), (0, 0, 3840, 2160), (0, 72, 3840, 2160)),
+    ((-70, 0, 2, 2160), (0, 0, 3840, 2160), (72, 0, 3840, 2160)),
+    # the taskbar of the screen below, along its top edge, is not this screen's
+    ((0, 2160, 3840, 2232), (0, 0, 3840, 2160), (0, 0, 3840, 2160)),
+    # the taskbar of the screen to the right
+    ((3840, 1008, 5760, 1080), (0, 0, 3840, 2160), (0, 0, 3840, 2160)),
+])
+def test_autohide_taskbar_is_kept_clear(
+    bar: tuple[int, int, int, int], work: tuple[int, int, int, int], cleared: tuple[int, int, int, int]
+) -> None:
+    assert hotkey.clear_autohide_taskbars(MON, work, [bar]) == cleared
+
+
+def _anchor_at(monkeypatch: pytest.MonkeyPatch, cursor: tuple[int, int]) -> list[tuple[int, int]]:
+    """get_selection_anchor without a foreground window: the cursor fallback."""
+    asked: list[tuple[int, int]] = []
+
+    def get_cursor_pos(ref: object) -> int:
+        pt = ref._obj  # type: ignore[attr-defined]
+        pt.x, pt.y = cursor
+        return 1
+
+    def monitor_from_point(pt: wintypes.POINT, flags: int) -> int:
+        asked.append((pt.x, pt.y))
+        return 1 if pt.y < 1080 else 2
+
+    monkeypatch.setattr(hotkey.user32, "GetCursorPos", get_cursor_pos)
+    monkeypatch.setattr(hotkey.user32, "MonitorFromPoint", monitor_from_point)
+    monkeypatch.setattr(hotkey.user32, "GetMonitorInfoW", lambda hmon, ref: 0)
+    monkeypatch.setattr(hotkey, "get_monitor_dpi", lambda hmon: 96 if hmon == 1 else 144)
+    return asked
+
+
+def test_cursor_fallback_picks_the_cursors_own_monitor(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Screens stacked: the cursor 4 px into the lower one. The anchor's top is 10 px
+    above the cursor, on the upper screen; the monitor must still be the lower one."""
+    asked = _anchor_at(monkeypatch, (500, 1084))
+    anchor = hotkey.get_selection_anchor(0)
+    assert asked == [(500, 1084)]
+    assert anchor["dpi"] == 144 and anchor["top"] == 1074

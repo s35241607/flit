@@ -1,16 +1,18 @@
 import type { MotionLevel, ThemeSkin } from '../types'
 
 /**
- * The level the UI actually runs at: the system "reduce motion" preference and the
- * high-contrast theme lower the user's choice to 'reduced', never raise it.
+ * The level the UI actually runs at: the system "reduce motion" preference, the
+ * high-contrast theme and a WebView drawing without the GPU (utils/gpu.ts) lower the
+ * user's choice to 'reduced', never raise it.
  */
 export function resolveMotion(
   level: MotionLevel | string | undefined,
   theme: string,
-  systemReduced: boolean
+  systemReduced: boolean,
+  softwareRendering = false
 ): MotionLevel {
   if (level === 'off') return 'off'
-  if (level === 'reduced' || systemReduced || theme === 'contrast') return 'reduced'
+  if (level === 'reduced' || systemReduced || theme === 'contrast' || softwareRendering) return 'reduced'
   return 'full'
 }
 
@@ -92,8 +94,8 @@ export function ambienceEnabled(setting: unknown, motion: MotionLevel): boolean 
   return setting === true && motion === 'full'
 }
 
-/** How long streamed text takes to settle from the accent into its own colour (ink). */
-export const INK_SETTLE_MS = 750
+/** How long streamed text takes to settle from a faint accent tint into its own colour (ink). */
+export const INK_SETTLE_MS = 450
 
 /**
  * A stretch of a streaming reply's rendered text that is still settling: `[start, end)` in

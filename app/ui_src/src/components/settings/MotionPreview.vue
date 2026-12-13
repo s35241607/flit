@@ -158,8 +158,8 @@ defineProps<{ level: MotionLevel; playing: boolean }>()
   background: linear-gradient(
     90deg,
     transparent,
+    color-mix(in srgb, var(--skin-accent) 30%, transparent),
     var(--skin-accent),
-    var(--skin-accent-2),
     transparent
   );
   transform: translateX(90%);
