@@ -670,10 +670,28 @@ html[data-ambience] .assistant-card .code-block-header {
    ============================================================ */
 :root {
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
-  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
   --dur-fast: 120ms;
   --dur-base: 180ms;
   --dur-slow: 320ms;
+  /* Damped springs (mass 1) sampled into linear(). The curve holds the bounce, so the
+     duration is the time to settle, not the time the motion is seen: both reach 90% in
+     about a third of it. --spring (stiffness 380, damping 27) is for things that open
+     or appear and passes the target by 5%; --glide (520, 38) moves a highlight between
+     rows and settles without a visible overshoot. */
+  --spring: linear(0, 0.022, 0.071, 0.143, 0.224, 0.317, 0.407, 0.499, 0.583, 0.665, 0.735, 0.8, 0.854, 0.902, 0.94, 0.973, 0.997, 1.016, 1.03, 1.039, 1.045, 1.048, 1.048, 1.047, 1.044, 1.04, 1.036, 1.032, 1.027, 1.023, 1.019, 1.015, 1.012, 1.009, 1.006, 1.004, 1.002, 1.001, 1, 0.999, 1);
+  --dur-spring: 410ms;
+  --glide: linear(0, 0.022, 0.069, 0.137, 0.217, 0.296, 0.381, 0.458, 0.536, 0.608, 0.669, 0.727, 0.778, 0.82, 0.858, 0.888, 0.915, 0.937, 0.954, 0.968, 0.98, 0.988, 0.995, 0.999, 1.003, 1.005, 1.007, 1.008, 1.008, 1.008, 1.008, 1.007, 1.007, 1.006, 1.005, 1.005, 1.004, 1.003, 1.003, 1.002, 1);
+  --dur-glide: 350ms;
+}
+
+/* A WebView2 runtime older than linear() (Edge 113) gets short cubic stand-ins. */
+@supports not (transition-timing-function: linear(0, 1)) {
+  :root {
+    --spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+    --dur-spring: 200ms;
+    --glide: cubic-bezier(0.22, 1, 0.36, 1);
+    --dur-glide: 160ms;
+  }
 }
 
 /* Angle of the light running around the composer while a reply is generated. */
@@ -681,6 +699,33 @@ html[data-ambience] .assistant-card .code-block-header {
   syntax: '<angle>';
   inherits: false;
   initial-value: 0deg;
+}
+
+/* How much of the composer ring is lit when a reply is done (it fills, then fades). */
+@property --qc-fill {
+  syntax: '<angle>';
+  inherits: false;
+  initial-value: 0deg;
+}
+
+/* Position of the sheen that crosses the composer once when a reply is done. */
+@property --qc-sweep {
+  syntax: '<percentage>';
+  inherits: false;
+  initial-value: -30%;
+}
+
+/* Depth of the faded band at the top and bottom of a scrolled list (.qc-edge-fade). */
+@property --qc-fade-top {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+
+@property --qc-fade-bottom {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
 }
 
 html[data-motion='off'] *,
@@ -738,7 +783,7 @@ html[data-motion='full'] .qc-pop-enter-active,
 html[data-motion='full'] .qc-pop-up-enter-active {
   transition:
     opacity var(--dur-fast) ease-out,
-    transform var(--dur-base) var(--ease-spring);
+    transform var(--dur-spring) var(--spring);
 }
 
 html[data-motion='full'] .qc-pop-leave-active,
@@ -778,14 +823,14 @@ html[data-motion='full'] .qc-pop-in {
   transform-origin: var(--pop-origin, top center);
   animation:
     qcFadeIn var(--dur-fast) ease-out,
-    qcDropIn var(--dur-base) var(--ease-spring);
+    qcDropIn var(--dur-spring) var(--spring);
 }
 
 html[data-motion='full'] .qc-pop-in-up {
   transform-origin: var(--pop-origin, bottom center);
   animation:
     qcFadeIn var(--dur-fast) ease-out,
-    qcRiseIn var(--dur-base) var(--ease-spring);
+    qcRiseIn var(--dur-spring) var(--spring);
 }
 
 html[data-motion='reduced'] .qc-pop-in,
@@ -802,7 +847,22 @@ html[data-motion='reduced'] .qc-modal-in {
 html[data-motion='full'] .qc-modal-in {
   animation:
     qcFadeIn var(--dur-base) ease-out,
-    qcZoomIn var(--dur-slow) var(--ease-spring);
+    qcZoomIn var(--dur-spring) var(--spring);
+}
+
+/* Rows of a menu that just opened rise into place one after another, 18ms apart
+   (set --i on each row; the first eight stagger, later rows arrive with the eighth). */
+html[data-motion='full'] .qc-row-in {
+  animation:
+    qcFadeIn var(--dur-base) ease-out backwards,
+    qcRowIn var(--dur-spring) var(--spring) backwards;
+  animation-delay: calc(30ms + min(var(--i, 0), 8) * 18ms);
+}
+
+@keyframes qcRowIn {
+  from {
+    transform: translateY(-4px);
+  }
 }
 
 @keyframes qcFadeIn {
@@ -827,6 +887,119 @@ html[data-motion='full'] .qc-modal-in {
   from {
     transform: scale(0.96);
   }
+}
+
+/* One background gliding between the rows of a list (composables/useGlide.ts). At full
+   motion it stands in for each row's own hover / active background; below that it is
+   not drawn and the rows keep theirs. It appears where it is first needed instead of
+   sliding in from its last spot, and fades out when it is switched off. */
+.qc-glide {
+  display: none;
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: -1;
+  border-radius: 7px;
+  background: var(--bg-active);
+  pointer-events: none;
+}
+
+html[data-motion='full'] .qc-glide {
+  display: block;
+  transition:
+    transform var(--dur-glide) var(--glide),
+    width var(--dur-glide) var(--glide),
+    height var(--dur-glide) var(--glide),
+    opacity var(--dur-fast) ease-out,
+    display var(--dur-fast) allow-discrete;
+}
+
+html[data-motion='full'] .qc-glide.off {
+  display: none;
+  opacity: 0;
+}
+
+@starting-style {
+  html[data-motion='full'] .qc-glide {
+    opacity: 0;
+  }
+}
+
+/* Scroll edges: a scrolled list fades out at an edge that has more beyond it and is
+   sharp at its ends. The fade follows the scroll position (scroll-driven animation),
+   so nothing runs while the list stands still. --qc-edge-bottom: 0px keeps the bottom
+   sharp (the chat, whose "jump to latest" button sits on that edge). */
+html[data-motion='full'] .qc-edge-fade {
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent,
+    #000 var(--qc-fade-top),
+    #000 calc(100% - var(--qc-fade-bottom)),
+    transparent
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    transparent,
+    #000 var(--qc-fade-top),
+    #000 calc(100% - var(--qc-fade-bottom)),
+    transparent
+  );
+  animation:
+    qcEdgeTop linear both,
+    qcEdgeBottom linear both;
+  animation-timeline: scroll(self), scroll(self);
+  animation-range:
+    0 24px,
+    calc(100% - 24px) 100%;
+}
+
+@keyframes qcEdgeTop {
+  to {
+    --qc-fade-top: 24px;
+  }
+}
+
+@keyframes qcEdgeBottom {
+  from {
+    --qc-fade-bottom: var(--qc-edge-bottom, 24px);
+  }
+  to {
+    --qc-fade-bottom: 0px;
+  }
+}
+
+/* ============================================================
+   MATERIAL (DESIGN.md "Material")
+   Static, so it costs nothing at any motion level. Cards and floating surfaces get
+   --shadow-lift (a contact shadow under a soft one) beside --specular, and floating
+   surfaces a faint grain. Where corner-shape is supported, cards and popovers use
+   squircle corners at 1.6x their radius, which reads as the same size.
+   ============================================================ */
+:root {
+  --shadow-lift: 0 1px 2px rgba(0, 0, 0, 0.22), 0 6px 16px -8px rgba(0, 0, 0, 0.4);
+  --grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.8' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 .055 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  /* The bright head of the light running around the composer. */
+  --beam-head: color-mix(in srgb, var(--skin-accent) 28%, #fff);
+}
+
+[data-theme='sakura-light'],
+[data-theme='nordic'],
+[data-theme='cream'],
+[data-theme='mint-breeze'],
+[data-theme='lavender-mist'],
+[data-theme='sunset-peach'],
+[data-theme='paper'],
+[data-theme='morandi'] {
+  --shadow-lift: 0 1px 2px rgba(15, 23, 42, 0.06), 0 6px 16px -8px rgba(15, 23, 42, 0.14);
+  --grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.8' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 .04 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  --beam-head: var(--skin-accent);
+}
+
+/* High contrast stays flat: hard edges, no texture. */
+[data-theme='contrast'] {
+  --shadow-lift: 0 0 0 transparent;
+  --grain: none;
+  --beam-head: var(--skin-accent);
 }
 
 /* Keyboard-first app: every button shows a focus ring for Tab / arrow navigation

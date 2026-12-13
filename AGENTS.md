@@ -57,11 +57,12 @@ flit/
         │   ├── ThemeAmbience.vue    # Optional per-theme background effect (full motion only)
         │   ├── CustomSelect.vue     # Themed select dropdown
         │   ├── HotkeyRecorder.vue   # Interactive hotkey capture input
-        │   └── PresetIcon.vue       # Lucide icon resolver
-        ├── src/composables/         # useSlashCommands, useImageAttachments, useModelFamilies, useQuota, useZoom, useWindowSwitcher
+        │   ├── PresetIcon.vue       # Lucide icon resolver
+        │   └── RollingNumber.vue    # Digits that roll to a new value (zoom readout, wait seconds)
+        ├── src/composables/         # useSlashCommands, useImageAttachments, useModelFamilies, useQuota, useZoom, useWindowSwitcher, useGlide (gliding list highlight)
         └── src/utils/
             ├── localTools.ts        # Safe math parser & 15 offline format/encoding/crypto tools
-            ├── motion.ts            # resolveMotion(), streaming reveal pacing, ambience per theme
+            ├── motion.ts            # resolveMotion(), streaming reveal pacing, ambience per theme, rolling digits
             ├── windowMatch.ts       # Switcher matching: substring, initials, exe, CJK; ranking
             ├── webShortcuts.ts      # Keyword URL templates, {q}/{raw} resolver, auto-pattern matcher
             ├── markdown.ts          # Marked + highlight.js (common build) renderer, XSS-hardened

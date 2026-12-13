@@ -20,11 +20,19 @@
   height: 540px;
   max-height: 100%;
   background: var(--bg-surface);
+  background-image: var(--grain);
   border: 1px solid var(--border-strong);
   border-radius: 14px;
-  box-shadow: var(--shadow-modal);
+  box-shadow: var(--shadow-modal), var(--specular);
   overflow: hidden;
   display: flex;
+}
+
+@supports (corner-shape: squircle) {
+  .qc-settings .modal-card {
+    border-radius: 22px;
+    corner-shape: squircle;
+  }
 }
 
 .qc-settings .modal-shell {
@@ -267,12 +275,20 @@
   padding: 5px;
   border-radius: 10px;
   background: var(--bg-popover);
+  background-image: var(--grain);
   border: 1px solid var(--border-strong);
-  box-shadow: var(--shadow-popover);
+  box-shadow: var(--shadow-popover), var(--specular);
   z-index: 30;
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+
+@supports (corner-shape: squircle) {
+  .qc-settings .tpl-dropdown {
+    border-radius: 16px;
+    corner-shape: squircle;
+  }
 }
 
 .qc-settings .tpl-head {

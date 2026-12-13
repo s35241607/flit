@@ -231,7 +231,8 @@ defineProps<{ level: MotionLevel; playing: boolean }>()
   animation: mpPopJump 2.8s step-end infinite;
 }
 
-/* Springs past the next tab and settles (the app's --ease-spring). */
+/* Springs past the next tab and settles, like the app's --spring (this cubic-bezier is
+   the curve main.css falls back to where linear() easing is missing). */
 @keyframes mpSlide {
   0%,
   12% {

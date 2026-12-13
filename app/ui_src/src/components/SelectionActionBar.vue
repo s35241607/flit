@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { ChevronDown, ChevronUp, Sparkles, X } from 'lucide-vue-next'
 import PresetIcon from './PresetIcon.vue'
 import type { SelectionAction } from '../types'
+import { glideStyle, useGlide } from '../composables/useGlide'
 
 const props = defineProps<{
   text: string
@@ -16,7 +17,39 @@ const emit = defineEmits<{
 
 const expanded = ref(false)
 const charCount = computed(() => Array.from(props.text).length)
-const isLong = computed(() => props.text.length > 140 || props.text.includes('\n'))
+
+// The preview shows two lines. Whether the text goes past them is measured, so a short
+// text that wraps in a narrow window also fades out and offers 展開原文. The value is
+// kept while expanded, where nothing is clipped.
+const previewEl = ref<HTMLElement | null>(null)
+const overflowing = ref(false)
+let resizeObserver: ResizeObserver | null = null
+
+function measure() {
+  const el = previewEl.value
+  if (!el || expanded.value) return
+  overflowing.value = el.scrollHeight > el.clientHeight + 1
+}
+
+watch(() => props.text, measure, { flush: 'post' })
+// 收合 shows the first two lines again, wherever the expanded text was scrolled to.
+watch(expanded, (on) => {
+  if (on || !previewEl.value) return
+  const smooth = document.documentElement.dataset.motion === 'full'
+  previewEl.value.scrollTo({ top: 0, behavior: smooth ? 'smooth' : 'auto' })
+})
+onMounted(() => {
+  measure()
+  if (typeof ResizeObserver === 'undefined' || !previewEl.value) return
+  resizeObserver = new ResizeObserver(measure)
+  resizeObserver.observe(previewEl.value)
+})
+onUnmounted(() => resizeObserver?.disconnect())
+
+// Full motion: one accent outline glides from chip to chip under the pointer.
+const actionsEl = ref<HTMLElement | null>(null)
+const { glide, place: placeGlide } = useGlide(actionsEl)
+const hoverChip = (e: MouseEvent) => placeGlide(e.currentTarget as HTMLElement)
 </script>
 
 <template>
@@ -29,7 +62,7 @@ const isLong = computed(() => props.text.length > 140 || props.text.includes('\n
       </div>
       <div class="sel-head-right">
         <button
-          v-if="isLong"
+          v-if="overflowing"
           type="button"
           class="sel-toggle-btn"
           @click="expanded = !expanded"
@@ -44,9 +77,16 @@ const isLong = computed(() => props.text.length > 140 || props.text.includes('\n
       </div>
     </div>
 
-    <div class="sel-preview" :class="{ expanded }">{{ text }}</div>
+    <!-- The text stays on the tag's line: pre-wrap would show spaces around it. -->
+    <div ref="previewEl" class="sel-preview" :class="{ faded: overflowing && !expanded, expanded }">{{ text }}</div>
 
-    <div class="sel-actions">
+    <div ref="actionsEl" class="sel-actions" @mouseleave="placeGlide(null)">
+      <span
+        class="qc-glide sel-glide"
+        :class="{ off: !glide.on }"
+        :style="glideStyle(glide)"
+        aria-hidden="true"
+      />
       <button
         v-for="(act, idx) in actions"
         :key="act.id"
@@ -54,6 +94,7 @@ const isLong = computed(() => props.text.length > 140 || props.text.includes('\n
         class="sel-action-btn"
         :style="{ '--i': Math.min(idx, 9) }"
         :title="act.description || act.name"
+        @mouseenter="hoverChip"
         @click="emit('run', act)"
       >
         <span v-if="idx < 9" class="sel-num">{{ idx + 1 }}</span>
@@ -82,6 +123,13 @@ const isLong = computed(() => props.text.length > 140 || props.text.includes('\n
   flex-direction: column;
   gap: 8px;
   flex-shrink: 0;
+}
+
+@supports (corner-shape: squircle) {
+  .selection-bar {
+    border-radius: 18px;
+    corner-shape: squircle;
+  }
 }
 
 .sel-head {
@@ -171,6 +219,7 @@ const isLong = computed(() => props.text.length > 140 || props.text.includes('\n
 }
 
 .sel-preview {
+  position: relative;
   padding: 7px 10px;
   border-radius: 8px;
   background: var(--bg-elevated);
@@ -180,23 +229,68 @@ const isLong = computed(() => props.text.length > 140 || props.text.includes('\n
   color: var(--text-secondary);
   white-space: pre-wrap;
   word-break: break-word;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
   overflow: hidden;
   user-select: text;
+  /* Two lines (plus padding and border), then the rest fades into the box instead of
+     ending in an ellipsis; 展開原文 shows up to 140px, scrolling past that. */
+  max-height: calc(2lh + 16px);
 }
 
 .sel-preview.expanded {
-  display: block;
   max-height: 140px;
   overflow-y: auto;
 }
 
+/* Heights that stay `auto` below the cap, so the box can grow and shrink smoothly. */
+@supports (height: calc-size(auto, size)) {
+  .sel-preview {
+    max-height: none;
+    height: calc-size(auto, min(size, 2lh + 16px));
+  }
+
+  .sel-preview.expanded {
+    max-height: none;
+    height: calc-size(auto, min(size, 140px));
+  }
+}
+
+/* Full motion: 展開原文 / 收合 grow and shrink the box instead of jumping. */
+html[data-motion='full'] .sel-preview {
+  transition: height var(--dur-glide) var(--glide);
+}
+
+.sel-preview::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: calc(1lh + 7px);
+  background: linear-gradient(to bottom, transparent, var(--bg-elevated) 85%);
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity var(--dur-fast) ease-out;
+}
+
+.sel-preview.faded::after {
+  opacity: 1;
+}
+
 .sel-actions {
+  position: relative;
+  isolation: isolate;
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
+}
+
+/* The gliding hover outline (main.css .qc-glide) is drawn over the chips: they keep
+   their own fill, and the tint is translucent. */
+.sel-glide {
+  z-index: 1;
+  border-radius: 8px;
+  background: var(--skin-accent-soft);
+  box-shadow: inset 0 0 0 1px var(--skin-accent);
 }
 
 .sel-action-btn {
@@ -235,14 +329,16 @@ const isLong = computed(() => props.text.length > 140 || props.text.includes('\n
 }
 
 /* Full motion: the chips rise in one after another (the bar itself opens with
-   main.css qc-pop-in), lift on hover and sink when pressed. */
+   main.css qc-pop-in) and sink when pressed. The hover fill and border come from the
+   gliding outline instead of the chip, which only turns its text and number accent. */
 html[data-motion='full'] .sel-action-btn {
-  animation: selChipIn var(--dur-base) var(--ease-out) backwards;
+  animation: selChipIn var(--dur-spring) var(--spring) backwards;
   animation-delay: calc(60ms + var(--i, 0) * 24ms);
 }
 
 html[data-motion='full'] .sel-action-btn:hover {
-  transform: translateY(-1px);
+  background: var(--bg-elevated);
+  border-color: var(--border-subtle);
 }
 
 html[data-motion='full'] .sel-action-btn:active {

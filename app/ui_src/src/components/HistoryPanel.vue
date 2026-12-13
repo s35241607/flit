@@ -2,6 +2,7 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { ArrowLeft, Copy, CornerDownLeft, Download, MessageSquareReply, Search, Trash2 } from 'lucide-vue-next'
 import type { HistoryRow, HistoryTurn } from '../types'
+import { glideStyle, useGlide } from '../composables/useGlide'
 import { callApi } from '../utils/bridge'
 import { renderMarkdown } from '../utils/markdown'
 import { stripStreamingTags } from '../utils/translationParser'
@@ -20,8 +21,15 @@ const loading = ref(false)
 const openConv = ref<string | null>(null)
 const turns = ref<HistoryTurn[]>([])
 const searchEl = ref<HTMLInputElement | null>(null)
+const listEl = ref<HTMLElement | null>(null)
 let debounce: number | undefined
 let seq = 0
+
+// Full motion: the hover background glides from row to row (main.css .qc-glide) and
+// fades out when the pointer leaves the list or the results change under it.
+const { glide, place: placeGlide } = useGlide(listEl)
+const hoverRow = (e: MouseEvent) => placeGlide(e.currentTarget as HTMLElement)
+watch(rows, () => placeGlide(null))
 
 async function runSearch() {
   const mine = ++seq
@@ -105,7 +113,13 @@ function handleBodyClick(e: MouseEvent) {
           spellcheck="false"
         />
       </div>
-      <div class="hp-list">
+      <div ref="listEl" class="hp-list qc-edge-fade" @mouseleave="placeGlide(null)">
+        <span
+          class="qc-glide hp-glide"
+          :class="{ off: !glide.on }"
+          :style="glideStyle(glide)"
+          aria-hidden="true"
+        />
         <div v-if="!rows.length" class="hp-empty">
           {{ loading ? '搜尋中…' : query ? '找不到符合的對話' : '還沒有對話紀錄' }}
         </div>
@@ -115,6 +129,7 @@ function handleBodyClick(e: MouseEvent) {
           class="hp-row"
           role="button"
           tabindex="0"
+          @mouseenter="hoverRow"
           @click="open(row.conv)"
           @keydown.enter.prevent="open(row.conv)"
         >
@@ -165,7 +180,7 @@ function handleBodyClick(e: MouseEvent) {
           繼續對話
         </button>
       </div>
-      <div class="hp-conv">
+      <div class="hp-conv qc-edge-fade">
         <div v-for="(t, i) in turns" :key="i" class="hp-turn">
           <div class="hp-q">
             <span class="hp-q-text">{{ t.user || '（附件）' }}</span>
@@ -240,6 +255,16 @@ function handleBodyClick(e: MouseEvent) {
   flex: 1;
 }
 
+.hp-list {
+  position: relative;
+  isolation: isolate;
+}
+
+.hp-glide {
+  border-radius: 8px;
+  background: var(--bg-hover);
+}
+
 .hp-empty {
   padding: 22px 8px;
   text-align: center;
@@ -258,6 +283,10 @@ function handleBodyClick(e: MouseEvent) {
 .hp-row:focus-visible {
   background: var(--bg-hover);
   outline: none;
+}
+
+html[data-motion='full'] .hp-row:hover:not(:focus-visible) {
+  background: transparent;
 }
 
 .hp-row-head,

@@ -33,6 +33,7 @@ import ThemeSkinCard from './components/ThemeSkinCard.vue'
 import HistoryPanel from './components/HistoryPanel.vue'
 import ShortcutsHelp from './components/ShortcutsHelp.vue'
 import PresetIcon from './components/PresetIcon.vue'
+import RollingNumber from './components/RollingNumber.vue'
 import SelectionActionBar from './components/SelectionActionBar.vue'
 import SettingsModal from './components/SettingsModal.vue'
 import ThemeAmbience from './components/ThemeAmbience.vue'
@@ -49,6 +50,7 @@ import { callApi, hasBridge, onBridgeError } from './utils/bridge'
 import { effortLabel, useModelFamilies } from './composables/useModelFamilies'
 import ModelSelect from './components/ModelSelect.vue'
 import { useSlashCommands } from './composables/useSlashCommands'
+import { glideStyle, useGlide } from './composables/useGlide'
 import { useWindowSwitcher } from './composables/useWindowSwitcher'
 import { MAX_ZOOM, MIN_ZOOM, clampZoom, useZoom } from './composables/useZoom'
 import { buildCalcResult } from './utils/localTools'
@@ -392,7 +394,8 @@ function handleKeyDownCapture() {
   revealShell()
 }
 
-// Composer border: flowing while the active preset generates, one soft flash when it ends.
+// Composer border: a light runs round it while the active preset generates; when the
+// reply is done the ring fills and fades while a sheen crosses it (.just-done, 900ms).
 const justDone = ref(false)
 let justDoneTimer = 0
 watch(
@@ -407,7 +410,7 @@ watch(
     if (!last || last.error) return
     justDone.value = true
     window.clearTimeout(justDoneTimer)
-    justDoneTimer = window.setTimeout(() => (justDone.value = false), 700)
+    justDoneTimer = window.setTimeout(() => (justDone.value = false), 900)
   }
 )
 
@@ -649,27 +652,13 @@ watch(
   { flush: 'post' }
 )
 
-const slashHighlight = reactive({ x: 0, y: 0, w: 0, h: 0, ready: false })
-
-function updateSlashHighlight() {
-  const row = slashPaletteRef.value?.querySelector<HTMLElement>('.slash-row.active')
-  if (!row) {
-    slashHighlight.ready = false
-    return
-  }
-  slashHighlight.x = row.offsetLeft
-  slashHighlight.y = row.offsetTop
-  slashHighlight.w = row.offsetWidth
-  slashHighlight.h = row.offsetHeight
-  slashHighlight.ready = true
-}
+// Full motion: the active row's background glides (it follows the mouse through
+// handleSlashMouseMove, so hover needs no background of its own).
+const { glide: slashGlide, place: placeSlashGlide } = useGlide(slashPaletteRef)
 
 watch(
   () => [slashActiveIdx.value, slashPaletteItems.value.map((i) => i.id).join('\u0001')],
-  () => {
-    if (!slashPaletteItems.value.length) slashHighlight.ready = false
-    else updateSlashHighlight()
-  },
+  () => placeSlashGlide(slashPaletteRef.value?.querySelector<HTMLElement>('.slash-row.active')),
   { flush: 'post' }
 )
 
@@ -1968,7 +1957,7 @@ onUnmounted(() => {
             title="重設縮放為 100% (Ctrl + 0)"
             @click="resetZoom"
           >
-            {{ settings.uiZoom }}%
+            <RollingNumber :value="`${settings.uiZoom}%`" />
           </button>
           <button
             type="button"
@@ -2125,7 +2114,7 @@ onUnmounted(() => {
     />
 
     <!-- Chat Area -->
-    <main ref="chatScrollRef" class="chat-canvas" @scroll.passive="handleChatScroll">
+    <main ref="chatScrollRef" class="chat-canvas qc-edge-fade" @scroll.passive="handleChatScroll">
       <div v-if="currentMessages.length === 0" class="empty-state">
         <div class="hero-row">
           <div class="hero-squircle">
@@ -2248,13 +2237,10 @@ onUnmounted(() => {
         class="slash-palette qc-pop-in-up"
       >
         <span
-          v-show="slashHighlight.ready"
-          class="slash-highlight"
-          :style="{
-            width: `${slashHighlight.w}px`,
-            height: `${slashHighlight.h}px`,
-            transform: `translate(${slashHighlight.x}px, ${slashHighlight.y}px)`,
-          }"
+          class="qc-glide"
+          :class="{ off: !slashGlide.on }"
+          :style="glideStyle(slashGlide)"
+          aria-hidden="true"
         />
         <button
           v-for="(item, idx) in slashPaletteItems"
@@ -2639,8 +2625,8 @@ html[data-motion='reduced'][data-enter='run'] .shell {
   box-shadow: var(--specular);
   pointer-events: none;
   transition:
-    transform var(--dur-base) var(--ease-out),
-    width var(--dur-base) var(--ease-out);
+    transform var(--dur-glide) var(--glide),
+    width var(--dur-glide) var(--glide);
 }
 
 html[data-motion='full'] .tab-indicator {
@@ -2732,8 +2718,16 @@ html[data-motion='full'] .preset-tab.active {
   padding: 5px;
   border-radius: 11px;
   background: var(--bg-popover);
-  box-shadow: var(--shadow-popover);
+  background-image: var(--grain);
+  box-shadow: var(--shadow-popover), var(--specular);
   z-index: 50;
+}
+
+@supports (corner-shape: squircle) {
+  .glass-menu {
+    border-radius: 18px;
+    corner-shape: squircle;
+  }
 }
 
 .menu-group-label {
@@ -2914,6 +2908,9 @@ html[data-motion='full'] .submit-btn:active:not(:disabled) {
   overflow-y: auto;
   padding: 16px 14px 8px;
   min-height: 0;
+  /* Edge fade (main.css .qc-edge-fade) at the top only: the sticky 回到最新 button
+     sits at the bottom edge and must stay crisp. */
+  --qc-edge-bottom: 0px;
 }
 
 .empty-state {
@@ -2930,8 +2927,15 @@ html[data-motion='full'] .submit-btn:active:not(:disabled) {
   border-radius: 12px;
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
-  box-shadow: var(--specular);
+  box-shadow: var(--specular), var(--shadow-lift);
   margin-bottom: 18px;
+}
+
+@supports (corner-shape: squircle) {
+  .hero-row {
+    border-radius: 19px;
+    corner-shape: squircle;
+  }
 }
 
 /* Glass (DESIGN.md "Glass"): the preset header is a label, not reading text. A faint
@@ -3143,9 +3147,17 @@ html[data-glass] .hero-row {
   padding: 5px;
   border-radius: 10px;
   background: var(--bg-popover);
+  background-image: var(--grain);
   border: 1px solid var(--border-subtle);
-  box-shadow: var(--shadow-popover);
+  box-shadow: var(--shadow-popover), var(--specular);
   z-index: 25;
+}
+
+@supports (corner-shape: squircle) {
+  .slash-palette {
+    border-radius: 16px;
+    corner-shape: squircle;
+  }
 }
 
 .slash-row {
@@ -3169,26 +3181,7 @@ html[data-glass] .hero-row {
   background: var(--bg-active);
 }
 
-/* Full motion: the active-row background glides (it follows the mouse through
-   handleSlashMouseMove, so hover needs no background of its own). */
-.slash-highlight {
-  display: none;
-  position: absolute;
-  top: 0;
-  left: 0;
-  z-index: -1;
-  border-radius: 7px;
-  background: var(--bg-active);
-  pointer-events: none;
-  transition:
-    transform var(--dur-fast) var(--ease-out),
-    height var(--dur-fast) var(--ease-out);
-}
-
-html[data-motion='full'] .slash-highlight {
-  display: block;
-}
-
+/* Full motion: the active-row background is one .qc-glide (main.css). */
 html[data-motion='full'] .slash-row:hover,
 html[data-motion='full'] .slash-row.active {
   background: transparent;
@@ -3463,16 +3456,19 @@ html[data-motion='full'] .slash-row.active {
   gap: 8px;
   min-height: 44px;
   background: var(--bg-surface);
+  background-image: var(--grain);
   border: 1px solid var(--border-strong);
-  box-shadow: var(--specular);
+  box-shadow: var(--specular), var(--shadow-lift);
   border-radius: 12px;
   padding: 7px 8px 7px 9px;
   transition: border-color 0.16s ease, box-shadow 0.16s ease;
 }
 
-/* Full motion: a light runs around the border while the active preset generates
-   (::after), and the border flashes once when the reply is done (::before). Both
-   rings exist only in those states, so an idle composer costs nothing. */
+/* Full motion: while the active preset generates, a light with a bright head runs
+   around the border (::after) inside a glow that breathes (::before, opacity only).
+   When the reply is done the head races on round the ring until it is full, the ring
+   and the glow fade, and a sheen crosses the composer once (its own background). The
+   pseudo-elements exist only in those states, so an idle composer costs nothing. */
 .composer-box::before,
 .composer-box::after {
   content: '';
@@ -3489,16 +3485,25 @@ html[data-motion='full'] .slash-row.active {
   pointer-events: none;
 }
 
-.composer-box::before {
-  background: var(--skin-accent);
+@supports (corner-shape: squircle) {
+  .composer-box {
+    border-radius: 19px;
+    corner-shape: squircle;
+  }
+
+  .composer-box::before,
+  .composer-box::after {
+    corner-shape: inherit;
+  }
 }
 
 .composer-box::after {
   background: conic-gradient(
     from var(--qc-angle),
-    transparent 0turn 0.55turn,
-    var(--skin-accent) 0.8turn,
-    var(--skin-accent-2) 0.93turn,
+    transparent 0turn 0.6turn,
+    color-mix(in srgb, var(--skin-accent-2) 30%, transparent) 0.78turn,
+    var(--skin-accent) 0.95turn,
+    var(--beam-head) 0.995turn,
     transparent 1turn
   );
 }
@@ -3506,20 +3511,58 @@ html[data-motion='full'] .slash-row.active {
 html[data-motion='full'] .composer-box.generating::after {
   display: block;
   animation:
-    composerFlow 2.6s linear infinite,
+    composerFlow 2.2s linear infinite,
     composerFadeIn var(--dur-slow) ease-out;
 }
 
-html[data-motion='full'] .composer-box.just-done:not(.generating)::after {
+html[data-motion='full'] .composer-box.generating::before,
+html[data-motion='full'] .composer-box.just-done::before {
   display: block;
-  animation:
-    composerFlow 2.6s linear infinite,
-    composerFadeOut 0.7s ease-out forwards;
+  padding: 0;
+  -webkit-mask: none;
+  mask: none;
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--skin-accent) 18%, transparent),
+    0 0 16px 0 color-mix(in srgb, var(--skin-accent) 32%, transparent);
+}
+
+html[data-motion='full'] .composer-box.generating::before {
+  animation: composerBreathe 2.2s ease-in-out infinite;
 }
 
 html[data-motion='full'] .composer-box.just-done:not(.generating)::before {
+  animation: composerAuraOut 0.45s ease-out forwards;
+}
+
+/* The same beam plus a solid arc that grows from the head (--qc-fill). Stops behind
+   the arc's edge are pulled up to it, so the arc eats the tail as it comes round. */
+html[data-motion='full'] .composer-box.just-done:not(.generating)::after {
   display: block;
-  animation: composerFlash 0.7s ease-out forwards;
+  background: conic-gradient(
+    from var(--qc-angle),
+    var(--skin-accent) var(--qc-fill),
+    transparent var(--qc-fill) 0.6turn,
+    color-mix(in srgb, var(--skin-accent-2) 30%, transparent) 0.78turn,
+    var(--skin-accent) 0.95turn,
+    var(--beam-head) 0.995turn,
+    transparent 1turn
+  );
+  animation:
+    composerFlow 2.2s linear infinite,
+    composerFill 0.42s ease-out forwards,
+    composerFadeOut 0.45s ease-out 0.42s forwards;
+}
+
+html[data-motion='full'] .composer-box.just-done:not(.generating) {
+  background-image:
+    linear-gradient(
+      100deg,
+      transparent calc(var(--qc-sweep) - 18%),
+      color-mix(in srgb, var(--beam-head) 14%, transparent) var(--qc-sweep),
+      transparent calc(var(--qc-sweep) + 18%)
+    ),
+    var(--grain);
+  animation: composerSweep 0.7s ease-in-out 0.12s both;
 }
 
 @keyframes composerFlow {
@@ -3540,15 +3583,42 @@ html[data-motion='full'] .composer-box.just-done:not(.generating)::before {
   }
 }
 
-@keyframes composerFlash {
-  0% {
-    opacity: 0;
+@keyframes composerBreathe {
+  0%,
+  100% {
+    opacity: 0.25;
   }
-  20% {
+  50% {
     opacity: 0.85;
   }
-  100% {
+}
+
+/* Starts near the breathe's midpoint: a new animation can't start from the old one's
+   current frame. */
+@keyframes composerAuraOut {
+  from {
+    opacity: 0.55;
+  }
+  to {
     opacity: 0;
+  }
+}
+
+@keyframes composerFill {
+  from {
+    --qc-fill: 0turn;
+  }
+  to {
+    --qc-fill: 1turn;
+  }
+}
+
+@keyframes composerSweep {
+  from {
+    --qc-sweep: -30%;
+  }
+  to {
+    --qc-sweep: 130%;
   }
 }
 
@@ -3560,7 +3630,7 @@ html[data-motion='full'] .composer-box.just-done:not(.generating)::before {
 
 .composer-box:focus-within {
   border-color: var(--skin-composer-focus);
-  box-shadow: 0 0 0 3px var(--skin-composer-ring), var(--specular);
+  box-shadow: 0 0 0 3px var(--skin-composer-ring), var(--specular), var(--shadow-lift);
 }
 
 .attach-btn {

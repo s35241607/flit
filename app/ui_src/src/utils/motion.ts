@@ -34,6 +34,34 @@ export function revealStep(backlog: number): number {
   return Math.min(backlog, Math.max(3, Math.ceil(backlog * 0.3)))
 }
 
+/** Cells in a rolling digit's strip: the digits 0–9 three times over (RollingNumber.vue). */
+export const ROLL_CELLS = 30
+
+/**
+ * One digit column of a rolling number. Its strip holds 0–9 three times, and cell n
+ * shows n % 10. A change rolls the strip up when the number rose (dir >= 0) and down
+ * when it fell, by at most nine cells, so 9 → 0 on a rising number rolls on to the
+ * next 0 instead of back through 8 to 1. `from` is the cell the column shows now (a
+ * fraction mid-roll) and `target` the cell it was last sent to. Both come back moved by
+ * the same whole number of copies, so the roll stays inside the strip.
+ */
+export function rollDigit(
+  from: number,
+  target: number,
+  digit: number,
+  dir: number
+): { from: number; to: number } {
+  const current = ((Math.round(target) % 10) + 10) % 10
+  const steps =
+    digit === current ? 0 : dir < 0 ? -((current - digit + 10) % 10) : (digit - current + 10) % 10
+  const to = Math.round(target) + steps
+  // Far behind (rolls piling up faster than they finish): start nine cells away.
+  let start = Number.isFinite(from) ? from : to
+  if (Math.abs(to - start) > 18) start = to - Math.sign(to - start) * 9
+  const shift = Math.floor(Math.min(start, to) / 10) * 10
+  return { from: start - shift, to: to - shift }
+}
+
 /** The background effect a theme gets when ambient effects are on (ThemeAmbience.vue). */
 export type AmbienceKind = 'aurora' | 'petals' | 'scanlines' | 'neon' | 'stars' | 'breathe'
 

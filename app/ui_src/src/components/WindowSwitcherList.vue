@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { AppWindow } from 'lucide-vue-next'
 import type { WindowInfo } from '../types'
+import { glideStyle, useGlide } from '../composables/useGlide'
 import type { SwitchMode } from '../composables/useWindowSwitcher'
 import { splitByRanges, type RankedWindow } from '../utils/windowMatch'
 
@@ -25,7 +26,7 @@ const emit = defineEmits<{
 
 const listRef = ref<HTMLElement | null>(null)
 // The sliding background behind the active row (full motion only).
-const highlight = reactive({ y: 0, h: 0, ready: false })
+const { glide, place: placeGlide } = useGlide(listRef)
 let lastPointer = { x: -1, y: -1 }
 
 const exeLabel = (exe: string) => exe.replace(/\.exe$/i, '')
@@ -45,14 +46,9 @@ function onPick(idx: number, e: MouseEvent) {
 function syncActiveRow() {
   const list = listRef.value
   const row = list?.querySelector<HTMLElement>('.ws-row.active')
-  if (!list || !row) {
-    highlight.ready = false
-    return
-  }
+  placeGlide(row)
+  if (!list || !row) return
   // offsetTop / offsetHeight share the list's own (zoomed) layout space.
-  highlight.y = row.offsetTop
-  highlight.h = row.offsetHeight
-  highlight.ready = true
   const top = list.scrollTop
   if (row.offsetTop < top + 4) {
     list.scrollTop = Math.max(0, row.offsetTop - 5)
@@ -97,11 +93,12 @@ onBeforeUnmount(() => boundObserver?.disconnect())
     aria-label="切換視窗"
     :style="maxHeight ? { maxHeight: `${maxHeight}px` } : undefined"
   >
-    <div ref="listRef" class="ws-list" role="listbox">
+    <div ref="listRef" class="ws-list qc-edge-fade" role="listbox">
       <span
-        v-show="highlight.ready"
-        class="ws-highlight"
-        :style="{ height: `${highlight.h}px`, transform: `translateY(${highlight.y}px)` }"
+        class="qc-glide"
+        :class="{ off: !glide.on }"
+        :style="glideStyle(glide)"
+        aria-hidden="true"
       />
       <button
         v-for="(entry, idx) in entries"
@@ -167,10 +164,18 @@ onBeforeUnmount(() => boundObserver?.disconnect())
   max-height: 360px; /* fitHeight() lowers it to the chat area's height */
   border-radius: 10px;
   background: var(--bg-popover);
+  background-image: var(--grain);
   border: 1px solid var(--border-subtle);
-  box-shadow: var(--shadow-popover);
+  box-shadow: var(--shadow-popover), var(--specular);
   z-index: 25;
   overflow: hidden;
+}
+
+@supports (corner-shape: squircle) {
+  .ws-panel {
+    border-radius: 16px;
+    corner-shape: squircle;
+  }
 }
 
 .ws-list {
@@ -183,25 +188,6 @@ onBeforeUnmount(() => boundObserver?.disconnect())
   flex-direction: column;
   gap: 2px;
   padding: 5px;
-}
-
-.ws-highlight {
-  display: none;
-  position: absolute;
-  top: 0;
-  left: 5px;
-  right: 5px;
-  z-index: -1;
-  border-radius: 7px;
-  background: var(--bg-active);
-  pointer-events: none;
-  transition:
-    transform var(--dur-fast) var(--ease-out),
-    height var(--dur-fast) var(--ease-out);
-}
-
-html[data-motion='full'] .ws-highlight {
-  display: block;
 }
 
 .ws-row {

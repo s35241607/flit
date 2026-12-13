@@ -19,6 +19,7 @@ import {
 } from 'lucide-vue-next'
 import { formatBytes } from '../composables/useImageAttachments'
 import PresetIcon from './PresetIcon.vue'
+import RollingNumber from './RollingNumber.vue'
 import ToolResultCard from './ToolResultCard.vue'
 import type { ChatMessage } from '../types'
 import { renderMarkdown, COPY_ICON, CHECK_ICON } from '../utils/markdown'
@@ -537,7 +538,7 @@ function handleMarkdownClick(event: MouseEvent) {
             <div v-if="message.streaming && !message.content" class="thinking-bar">
               <span class="pulse-dot" :style="{ background: presetAccent }" />
               <span class="thinking-label">思考中</span>
-              <span class="wait-secs">{{ waitSeconds }}s</span>
+              <span class="wait-secs"><RollingNumber :value="waitSeconds" :duration="160" />s</span>
             </div>
             <span v-else-if="message.streaming" class="stream-cursor" />
             <div v-if="stalledSeconds" class="stall-bar" role="status">
@@ -605,7 +606,7 @@ html[data-motion='off'] .msg-block {
   max-width: min(82%, calc(100% - 58px));
   background: var(--bg-user-bubble);
   border: 1px solid var(--border-subtle);
-  box-shadow: var(--specular);
+  box-shadow: var(--specular), var(--shadow-lift);
   border-radius: 12px 12px 4px 12px;
   padding: 8px 13px;
 }
@@ -732,8 +733,16 @@ html[data-motion='off'] .msg-block {
   padding: 10px 12px 12px;
   border-radius: 11px;
   background: var(--bg-surface);
+  background-image: var(--grain);
   border: 1px solid var(--border-subtle);
-  box-shadow: var(--specular);
+  box-shadow: var(--specular), var(--shadow-lift);
+}
+
+@supports (corner-shape: squircle) {
+  .assistant-card {
+    border-radius: 18px;
+    corner-shape: squircle;
+  }
 }
 
 .assistant-head {
@@ -968,11 +977,14 @@ html[data-motion='off'] .msg-block {
 }
 
 .wait-secs {
+  display: inline-flex;
+  align-items: center;
   font-family: var(--font-mono);
   font-size: 11px;
   font-variant-numeric: tabular-nums;
   color: var(--text-muted);
   opacity: 0.85;
+  white-space: nowrap;
 }
 
 .stall-bar {

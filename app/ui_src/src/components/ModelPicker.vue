@@ -2,6 +2,7 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { Check, ChevronDown, KeyRound, RefreshCw, RotateCcw } from 'lucide-vue-next'
 import { effortLabel, useModelFamilies, type ModelFamily } from '../composables/useModelFamilies'
+import { glideStyle, useGlide } from '../composables/useGlide'
 import { ENGINE_LABELS, engineOfModel, type ModelEngine, type ModelOption, type QuotaGroup } from '../types'
 import {
   agyGroups,
@@ -78,6 +79,9 @@ function setRowEl(key: string, el: unknown) {
   if (el instanceof HTMLElement) rowEls.set(key, el)
   else rowEls.delete(key)
 }
+
+// Full motion: the highlighted row's background glides from row to row (main.css .qc-glide).
+const { glide, place: placeGlide } = useGlide(listRef)
 
 // ---- quota -----------------------------------------------------------------
 interface QuotaSection {
@@ -248,6 +252,13 @@ function scrollHighlightedIntoView() {
     container.scrollTop = bottom - container.clientHeight + 6
   }
 }
+
+function syncGlide() {
+  placeGlide(highlightedKey.value ? rowEls.get(highlightedKey.value) : null)
+}
+
+watch([highlightedKey, visibleFamilies], syncGlide, { flush: 'post' })
+onMounted(syncGlide)
 
 function handleRowMouseMove(key: string, e: MouseEvent) {
   if (Math.abs(e.clientX - lastPointer.x) < 2 && Math.abs(e.clientY - lastPointer.y) < 2) return
@@ -519,7 +530,13 @@ onUnmounted(() => {
     </div>
 
     <!-- Compact Icon-Free Single-Line Model List with Inline Effort Dots -->
-    <div ref="listRef" class="mp-list" role="listbox">
+    <div ref="listRef" class="mp-list qc-edge-fade" role="listbox">
+      <span
+        class="qc-glide mp-glide"
+        :class="{ off: !glide.on }"
+        :style="glideStyle(glide)"
+        aria-hidden="true"
+      />
       <template v-if="visibleFamilies.length">
         <template v-for="g in listGroups" :key="g.key">
           <div v-if="showSubheads" class="mp-subhead">{{ g.name }}</div>
@@ -527,11 +544,12 @@ onUnmounted(() => {
             v-for="f in g.families"
             :key="f.key"
             :ref="(el) => setRowEl(f.key, el)"
-            class="mp-row"
+            class="mp-row qc-row-in"
             :class="{
               selected: isCurrent(f),
               highlighted: isHighlighted(f) && !isCurrent(f),
             }"
+            :style="{ '--i': (familyIndexMap.get(f.key) ?? 1) - 1 }"
             role="option"
             :aria-selected="isCurrent(f)"
             :title="f.description || f.label"
@@ -605,6 +623,7 @@ onUnmounted(() => {
   flex-direction: column;
   border-radius: 11px;
   background: var(--bg-popover);
+  background-image: var(--grain);
   box-shadow: var(--shadow-popover), var(--specular);
   color: var(--text-secondary);
   font-family: var(--font-sans);
@@ -614,6 +633,13 @@ onUnmounted(() => {
   overflow: hidden;
   user-select: none;
   container-type: inline-size;
+}
+
+@supports (corner-shape: squircle) {
+  .mp {
+    border-radius: 18px;
+    corner-shape: squircle;
+  }
 }
 
 /* ---- Compact Header with Brand Logos ---- */
@@ -935,6 +961,7 @@ onUnmounted(() => {
 /* ---- Compact Single-Line Model List ---- */
 .mp-list {
   position: relative;
+  isolation: isolate;
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
@@ -1001,6 +1028,16 @@ onUnmounted(() => {
 .mp-row.highlighted {
   background: var(--bg-hover);
   color: var(--text-primary);
+}
+
+/* Full motion: the highlighted background is one gliding .qc-glide; it stays under
+   the current model too, whose accent tint sits on top of it. */
+.mp-glide {
+  background: var(--bg-hover);
+}
+
+html[data-motion='full'] .mp-row.highlighted {
+  background: transparent;
 }
 
 .mp-row.selected {

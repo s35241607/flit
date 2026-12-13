@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import { ambienceEnabled, ambienceKind, resolveMotion, revealStep, takeChars } from '../motion'
+import {
+  ROLL_CELLS,
+  ambienceEnabled,
+  ambienceKind,
+  resolveMotion,
+  revealStep,
+  rollDigit,
+  takeChars,
+} from '../motion'
 import { THEME_SKINS } from '../../types'
 
 describe('resolveMotion', () => {
@@ -63,6 +71,60 @@ describe('revealStep', () => {
     }
     // At ~30 steps a second this is well under a second.
     expect(steps).toBeLessThan(30)
+  })
+})
+
+describe('rollDigit', () => {
+  const digitAt = (cell: number) => ((cell % 10) + 10) % 10
+
+  it('rolls up on a rising number, wrapping 9 on to the next 0', () => {
+    expect(rollDigit(13, 13, 7, 1)).toEqual({ from: 3, to: 7 })
+    expect(rollDigit(19, 19, 0, 1)).toEqual({ from: 9, to: 10 })
+    expect(rollDigit(17, 17, 3, 1)).toEqual({ from: 7, to: 13 })
+  })
+
+  it('rolls down on a falling number, wrapping 0 back to 9', () => {
+    expect(rollDigit(17, 17, 3, -1)).toEqual({ from: 7, to: 3 })
+    expect(rollDigit(10, 10, 9, -1)).toEqual({ from: 10, to: 9 })
+    expect(rollDigit(13, 13, 7, -1)).toEqual({ from: 13, to: 7 })
+  })
+
+  it('stays put when the digit is unchanged', () => {
+    expect(rollDigit(15, 15, 5, 1)).toEqual({ from: 5, to: 5 })
+  })
+
+  it('carries on from the cell shown mid-roll', () => {
+    // Rolling 2 -> 6 (cells 12 -> 16), at 14.5 when the number rises to 8.
+    expect(rollDigit(14.5, 16, 8, 1)).toEqual({ from: 4.5, to: 8 })
+  })
+
+  it('starts nine cells away when rolls pile up far behind', () => {
+    expect(rollDigit(0.5, 18, 7, 1)).toEqual({ from: 8, to: 17 })
+  })
+
+  it('treats an unknown position as already there', () => {
+    expect(rollDigit(Number.NaN, 12, 4, 1)).toEqual({ from: 4, to: 4 })
+  })
+
+  it('keeps every roll inside the strip and ends on the new digit', () => {
+    let seed = 42
+    const rand = () => (seed = (seed * 48271) % 2147483647) / 2147483647
+    let target = 10
+    let at = 10
+    const bad: string[] = []
+    for (let i = 0; i < 5000; i++) {
+      const digit = Math.floor(rand() * 10)
+      const dir = rand() < 0.5 ? -1 : 1
+      const { from, to } = rollDigit(at, target, digit, dir)
+      const inStrip = Math.min(from, to) >= 0 && Math.max(from, to) <= ROLL_CELLS - 1
+      if (!inStrip || digitAt(to) !== digit || Math.abs(to - from) > 18) {
+        bad.push(`${at} ${target} ${digit} ${dir} -> ${from} ${to}`)
+      }
+      // The next change arrives somewhere along this roll.
+      at = from + (to - from) * rand()
+      target = to
+    }
+    expect(bad).toEqual([])
   })
 })
 

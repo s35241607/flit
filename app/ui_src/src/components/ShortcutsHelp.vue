@@ -145,9 +145,17 @@ const groups = computed<{ title: string; note?: string; rows: Row[] }[]>(() => [
   flex-direction: column;
   border-radius: 14px;
   background: var(--bg-popover);
+  background-image: var(--grain);
   border: 1px solid var(--border-subtle);
-  box-shadow: var(--shadow-modal);
+  box-shadow: var(--shadow-modal), var(--specular);
   overflow: hidden;
+}
+
+@supports (corner-shape: squircle) {
+  .shortcuts-card {
+    border-radius: 22px;
+    corner-shape: squircle;
+  }
 }
 
 .sc-head {

@@ -142,8 +142,16 @@ onUnmounted(() => {
   padding: 4px;
   border-radius: 10px;
   background: var(--bg-popover);
-  box-shadow: var(--shadow-popover);
+  background-image: var(--grain);
+  box-shadow: var(--shadow-popover), var(--specular);
   z-index: 80;
+}
+
+@supports (corner-shape: squircle) {
+  .cselect-menu {
+    border-radius: 16px;
+    corner-shape: squircle;
+  }
 }
 
 .cselect-item {
