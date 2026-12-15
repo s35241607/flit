@@ -29,6 +29,7 @@ from agy_bridge import (
 from engines import (
     ENGINE_AGY,
     ENGINE_GEMINI_API,
+    SessionCaps,
     engine_icons,
     engine_of,
     engine_quotas,
@@ -83,10 +84,12 @@ from hotkey import (
     set_window_rect,
 )
 from plugin_loader import PluginManager
+from tool_policy import validate_work_folder
 from selection_tooltip import FloatingSelectionTooltip, resolve_motion, system_reduced_motion
 from storage import (
     export_payload,
     importable_settings,
+    keep_local_preset_fields,
     clamp_ui_zoom,
     get_data_dir,
     get_plugins_dir,
@@ -288,6 +291,10 @@ class JsApi:
     def append_history(self, record: dict[str, Any]) -> bool:
         if not self._app.settings.get("saveHistory", True) or not isinstance(record, dict):
             return False
+        # A turn's tool calls come from the bridge, never from the page.
+        record = {k: v for k, v in record.items() if k not in ("tools", "messageId")} | {
+            "tools": self._app.bridge.turn_tools(str(record.get("messageId") or ""))
+        }
         try:
             ok = history.append(record)
         except Exception:
@@ -328,6 +335,18 @@ class JsApi:
 
     def prewarm_preset(self, preset_id: str, model_override: str = "") -> None:
         self._app.prewarm_preset(preset_id, model_override)
+
+    def set_web_search(self, preset_id: str, on: bool) -> dict[str, Any]:
+        return self._app.set_web_search(str(preset_id or ""), on)
+
+    def set_computer_access(self, preset_id: str, on: bool) -> dict[str, Any]:
+        return self._app.set_computer_access(str(preset_id or ""), on)
+
+    def pick_work_folder(self, preset_id: str) -> dict[str, Any]:
+        return self._app.pick_work_folder(str(preset_id or ""))
+
+    def resolve_interrupt(self, preset_id: str, interrupt_id: str, approved: bool, remember: bool = False) -> dict[str, Any]:
+        return self._app.resolve_interrupt(preset_id, interrupt_id, approved, remember)
 
     def report_graphics(self, kind: str, median_ms: float = 0.0) -> None:
         self._app.report_graphics(kind, median_ms)
@@ -963,7 +982,86 @@ class FlitApp:
         )
         if engine_of(model) == ENGINE_GEMINI_API:
             return
-        self.bridge.prewarm(preset_id, preset.get("systemPrompt", ""), model)
+        self.bridge.prewarm(preset_id, preset.get("systemPrompt", ""), model, self._preset_caps(preset))
+
+    @staticmethod
+    def _preset_caps(preset: dict[str, Any]) -> SessionCaps:
+        """What the preset turned on, read from the saved settings (never sent by the
+        page with each message). The bridge drops what the model's engine or the
+        installed CLI cannot do."""
+        folder = str(preset.get("workFolder") or "")
+        computer = preset.get("computerAccess") is True and bool(folder)
+        return SessionCaps(
+            web_search=preset.get("webSearch") is True, computer=computer, work_folder=folder if computer else ""
+        )
+
+    def set_computer_access(self, preset_id: str, on: Any) -> dict[str, Any]:
+        """The composer's 操作電腦 button: turn a preset's computer access on (only with
+        a work folder that passes the checks) or off, save it, and warm a process with
+        the new caps."""
+        want = on is True
+        preset = next((p for p in self.settings.get("presets") or [] if p.get("id") == preset_id), None)
+        if preset is None:
+            return {"ok": False, "error": "找不到這個主題"}
+        if want:
+            folder, reason = validate_work_folder(str(preset.get("workFolder") or ""))
+            if not folder:
+                return {"ok": False, "needsFolder": True, "error": reason}
+        changed = preset.get("computerAccess") is not want or (want and self.settings.get("computerIntroSeen") is not True)
+        if changed:
+            preset["computerAccess"] = want
+            if want:
+                self.settings["computerIntroSeen"] = True
+            self.settings = save_settings(self.settings)
+            log.info("computer access %s for preset %s", "on" if want else "off", preset_id)
+        self.prewarm_preset(preset_id, self._model_overrides.get(preset_id, ""))
+        return {"ok": True, "computerAccess": want}
+
+    def pick_work_folder(self, preset_id: str) -> dict[str, Any]:
+        """Choose a preset's work folder in the native folder dialog (the page never
+        names a path). Saved at once, like plugin trust; the folder must pass
+        tool_policy.validate_work_folder."""
+        preset = next((p for p in self.settings.get("presets") or [] if p.get("id") == preset_id), None)
+        if preset is None:
+            return {"ok": False, "error": "請先儲存這個主題，再選擇工作資料夾"}
+        try:
+            picked = self._pick_file(webview.FileDialog.FOLDER)
+        except Exception as exc:
+            log.exception("folder dialog failed")
+            return {"ok": False, "error": str(exc)}
+        if picked is None:
+            return {"ok": False, "cancelled": True}
+        folder, reason = validate_work_folder(str(picked))
+        if not folder:
+            log.info("work folder refused for preset %s", preset_id)  # no path: it holds the user name
+            return {"ok": False, "error": reason}
+        if preset.get("workFolder") != folder:
+            preset["workFolder"] = folder
+            self.settings = save_settings(self.settings)
+            log.info("work folder set for preset %s", preset_id)
+        self.prewarm_preset(preset_id, self._model_overrides.get(preset_id, ""))
+        return {"ok": True, "workFolder": folder}
+
+    def resolve_interrupt(self, preset_id: Any, interrupt_id: Any, approved: Any, remember: Any = False) -> dict[str, Any]:
+        """The user's answer on an approval card: only a real true allows."""
+        if not isinstance(preset_id, str) or not isinstance(interrupt_id, str) or len(interrupt_id) > 64:
+            return {"ok": False, "error": "格式不正確"}
+        return self.bridge.resolve_interrupt(preset_id, interrupt_id, approved is True, remember is True)
+
+    def set_web_search(self, preset_id: str, on: Any) -> dict[str, Any]:
+        """The composer's globe button: turn a preset's web search on or off, save it,
+        and warm a process with the new caps (an idle one is replaced; the
+        conversation so far replays into it)."""
+        want = on is True
+        preset = next((p for p in self.settings.get("presets") or [] if p.get("id") == preset_id), None)
+        if preset is None:
+            return {"ok": False, "error": "找不到這個主題"}
+        if preset.get("webSearch") is not want:
+            preset["webSearch"] = want
+            self.settings = save_settings(self.settings)
+            log.info("web search %s for preset %s", "on" if want else "off", preset_id)
+        self.prewarm_preset(preset_id, self._model_overrides.get(preset_id, ""))
+        return {"ok": True, "webSearch": want}
 
     def send_message(
         self,
@@ -997,6 +1095,7 @@ class FlitApp:
                 auto_clean=auto_clean,
                 gemini_api_key=api_key,
                 images=images or [],
+                caps=self._preset_caps(preset),
             )
             return {"ok": True}
         except Exception as exc:
@@ -1120,6 +1219,7 @@ class FlitApp:
         old_keys = (self.settings.get("geminiApiKey") or "", self.settings.get("anthropicApiKey") or "")
         old_bindings = self._hotkey_bindings()
         old_presets = {p["id"]: p.get("systemPrompt", "") for p in self.settings.get("presets", [])}
+        old_caps = {p["id"]: self._preset_caps(p) for p in self.settings.get("presets", [])}
         old_zoom = clamp_ui_zoom(self.settings.get("uiZoom", 100))
         old_scale_win = bool(self.settings.get("scaleWindowWithZoom", True))
 
@@ -1137,6 +1237,18 @@ class FlitApp:
         # Trust is granted only through trust_plugin(); a Settings draft opened earlier
         # must not overwrite (or forge) it.
         next_settings["trustedPlugins"] = dict(self.settings.get("trustedPlugins") or {})
+        # A work folder is set only through pick_work_folder() (the native dialog), and
+        # computer access needs one.
+        drafted = next_settings.get("presets")
+        if isinstance(drafted, list):
+            wanted = {p.get("id"): p.get("computerAccess") is True for p in drafted if isinstance(p, dict)}
+            presets = keep_local_preset_fields(self.settings, [p for p in drafted if isinstance(p, dict)])
+            for p in presets:
+                p["computerAccess"] = wanted.get(p.get("id"), False) and bool(p["workFolder"])
+            next_settings["presets"] = presets
+        next_settings["computerIntroSeen"] = (
+            self.settings.get("computerIntroSeen") is True or next_settings.get("computerIntroSeen") is True
+        )
         # Preserve the latest dragged window dimensions (Settings draft doesn't edit them).
         next_settings["windowWidth"] = self.settings.get("windowWidth", 0)
         next_settings["windowHeight"] = self.settings.get("windowHeight", 0)
@@ -1158,6 +1270,11 @@ class FlitApp:
             pid = p.get("id")
             if pid in old_presets and old_presets[pid] != p.get("systemPrompt", ""):
                 self.bridge.clear_session(pid, auto_clean=auto_clean)
+        # Web search switched in Settings: warm the open preset with its new caps now
+        # rather than on the next message (other presets get theirs when sent to).
+        active = next((p for p in self.settings.get("presets", []) if p.get("id") == self._active_preset_id), None)
+        if active is not None and old_caps.get(active["id"]) != self._preset_caps(active):
+            self.prewarm_preset(active["id"], self._model_overrides.get(active["id"], ""))
 
         if self.window:
             try:

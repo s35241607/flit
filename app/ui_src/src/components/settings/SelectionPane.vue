@@ -283,7 +283,7 @@ onDeactivated(() => {
           :ref="(el) => setChipEl(act.id, el)"
           class="chip-wrap"
           :class="{ placeholder: chipSort?.active && chipSort.id === act.id }"
-          title="拖曳或 Alt+←/→ 調整順序（對應快捷數字鍵）"
+          title="拖曳排序 (Alt + ← / →)"
           @pointerdown="onChipPointerDown($event, act.id)"
         >
           <button

@@ -48,6 +48,7 @@ const emit = defineEmits<{
   (e: 'preview-zoom', zoom: number, scaleWindow: boolean): void
   (e: 'reload-plugins'): void
   (e: 'refresh-quota'): void
+  (e: 'work-folder-picked', presetId: string, folder: string): void
 }>()
 
 type NavSection = 'presets' | 'shortcuts' | 'tools' | 'selection' | 'appearance' | 'general'
@@ -140,6 +141,8 @@ provideSettingsContext({
   previewZoom: (zoom: number, scaleWindow: boolean) => emit('preview-zoom', zoom, scaleWindow),
   reloadPlugins: () => emit('reload-plugins'),
   refreshQuota: () => emit('refresh-quota'),
+  savedPresetIds: computed(() => new Set(props.settings.presets.map((p) => p.id))),
+  workFolderPicked: (presetId: string, folder: string) => emit('work-folder-picked', presetId, folder),
 })
 
 function handleSave() {

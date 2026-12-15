@@ -10,6 +10,7 @@ import {
   ExternalLink,
   Globe,
   History,
+  LaptopMinimal,
   FileAudio,
   FileCode2,
   FileText,
@@ -29,6 +30,7 @@ import {
   X,
 } from 'lucide-vue-next'
 import MessageBubble from './components/MessageBubble.vue'
+import ComputerAccessIntro from './components/ComputerAccessIntro.vue'
 import ThemeSkinCard from './components/ThemeSkinCard.vue'
 import HistoryPanel from './components/HistoryPanel.vue'
 import ShortcutsHelp from './components/ShortcutsHelp.vue'
@@ -68,7 +70,21 @@ import { conversationToMarkdown, exportFileName, type ExportTurn } from './utils
 import { composerTextOrigin, planSendFlight } from './utils/sendFlight'
 import { parseTranslation } from './utils/translationParser'
 import { stopSpeaking, toggleSpeak } from './utils/tts'
+import { installTooltips, releaseTooltip } from './utils/tooltip'
 import { DEFAULT_SELECTION_ACTIONS, DEFAULT_WEB_SHORTCUTS } from './utils/webShortcuts'
+import { searchActivityFrom, webSearchAvailability, webSearchInertReason } from './utils/webSearch'
+import {
+  APPROVAL_ARM_MS,
+  anyApprovalSending,
+  approvalFrom,
+  computerAvailability,
+  computerInertReason,
+  folderName,
+  oldestApproval,
+  settleToolCalls,
+  toolCallFrom,
+  upsertToolCall,
+} from './utils/toolCalls'
 import {
   THEME_SKINS,
   type AppSettings,
@@ -164,6 +180,214 @@ const activeModelSlug = computed(() => {
 })
 
 const { activeFamily, activeEffort } = useModelFamilies(models, activeModelSlug)
+
+// The composer's globe: the active preset's web search (Claude Code models only).
+const webSearchState = computed(() => webSearchAvailability(activeModelSlug.value, models.value))
+const webSearchOn = computed(() => activePreset.value?.webSearch === true)
+const webSearchTitle = computed(() => {
+  if (webSearchState.value === 'outdated') return webSearchInertReason('outdated')
+  return webSearchOn.value
+    ? '網路搜尋：開 (Ctrl + Shift + S)'
+    : '網路搜尋：關 (Ctrl + Shift + S)'
+})
+let togglingWebSearch = false
+
+async function toggleWebSearch() {
+  const preset = activePreset.value
+  if (!preset || isStreaming.value || togglingWebSearch) return
+  if (webSearchState.value === 'outdated') {
+    showToast(webSearchInertReason('outdated'))
+    return
+  }
+  const next = !webSearchOn.value
+  if (hasBridge()) {
+    togglingWebSearch = true
+    const res = await callApi('set_web_search', preset.id, next)
+    togglingWebSearch = false
+    if (!res) return
+    if (!res.ok) {
+      showToast(res.error || '無法切換網路搜尋')
+      return
+    }
+  }
+  preset.webSearch = next
+  showToast(next ? '已開啟網路搜尋' : '已關閉網路搜尋')
+  focusInput()
+}
+
+// The composer's 操作電腦 switch: the active preset's computer access (Claude Code only),
+// with its work folder beside it. The folder is chosen in the native dialog only.
+const computerState = computed(() => computerAvailability(activeModelSlug.value, models.value))
+const computerOn = computed(
+  () => activePreset.value?.computerAccess === true && Boolean(activePreset.value?.workFolder)
+)
+const computerFolder = computed(() => folderName(activePreset.value?.workFolder))
+const computerTitle = computed(() => {
+  if (computerState.value === 'outdated') return computerInertReason('outdated')
+  return computerOn.value
+    ? '操作電腦：開 (Ctrl + Shift + D)'
+    : '操作電腦：關 (Ctrl + Shift + D)'
+})
+const showComputerIntro = ref(false)
+let togglingComputer = false
+
+async function toggleComputerAccess() {
+  if (!activePreset.value || isStreaming.value || togglingComputer) return
+  if (computerState.value === 'outdated') {
+    showToast(computerInertReason('outdated'))
+    return
+  }
+  if (computerOn.value) {
+    await setComputerAccess(false)
+  } else if (!settings.value.computerIntroSeen) {
+    showComputerIntro.value = true
+  } else {
+    await turnComputerOn()
+  }
+}
+
+async function confirmComputerIntro() {
+  showComputerIntro.value = false
+  await turnComputerOn()
+}
+
+/** Ask for a folder first when the preset has none, then turn it on. */
+async function turnComputerOn() {
+  const preset = activePreset.value
+  if (!preset) return
+  if (!preset.workFolder && !(await pickWorkFolder(preset.id))) {
+    focusInput()
+    return
+  }
+  await setComputerAccess(true)
+}
+
+/** The native folder dialog; the host checks and saves the folder. '' when none was set. */
+async function pickWorkFolder(presetId: string): Promise<string> {
+  if (!hasBridge()) {
+    const demo = 'C:\\Users\\you\\Projects\\demo' // dev preview
+    applyWorkFolder(presetId, demo)
+    return demo
+  }
+  togglingComputer = true
+  const res = await callApi('pick_work_folder', presetId)
+  togglingComputer = false
+  if (!res) return ''
+  if (!res.ok) {
+    if (!res.cancelled) showToast(res.error || '無法使用這個資料夾')
+    return ''
+  }
+  applyWorkFolder(presetId, res.workFolder || '')
+  return res.workFolder || ''
+}
+
+function applyWorkFolder(presetId: string, folder: string) {
+  const preset = settings.value.presets.find((p) => p.id === presetId)
+  if (preset) preset.workFolder = folder
+}
+
+async function setComputerAccess(on: boolean, retried = false): Promise<void> {
+  const preset = activePreset.value
+  if (!preset) return
+  if (hasBridge()) {
+    togglingComputer = true
+    const res = await callApi('set_computer_access', preset.id, on)
+    togglingComputer = false
+    if (!res) return
+    if (!res.ok) {
+      showToast(res.error || '無法切換操作電腦')
+      // The saved folder can no longer be used (moved, deleted): choose another.
+      if (on && res.needsFolder && !retried && (await pickWorkFolder(preset.id))) {
+        await setComputerAccess(true, true)
+      }
+      return
+    }
+  }
+  preset.computerAccess = on
+  if (on) settings.value.computerIntroSeen = true
+  showToast(on ? `已開啟操作電腦：${computerFolder.value}` : '已關閉操作電腦')
+  focusInput()
+}
+
+async function changeWorkFolder() {
+  const preset = activePreset.value
+  if (!preset || isStreaming.value || togglingComputer) return
+  const folder = await pickWorkFolder(preset.id)
+  if (folder) showToast(`工作資料夾改成：${folderName(folder)}`)
+  focusInput()
+}
+
+/** The conversation's oldest card still waiting: Ctrl+Shift+Y / N answer it. */
+const firstApprovalId = computed(() => oldestApproval(currentMessages.value)?.approval.interruptId || '')
+/** When the card those keys answer last changed (they wait APPROVAL_ARM_MS after it). */
+let firstApprovalSince = 0
+watch(firstApprovalId, () => {
+  firstApprovalSince = performance.now()
+})
+
+/** Whether a card can be read where it is: all of it inside the chat (or, for a card
+ *  taller than the chat, its buttons). One that is not is scrolled into view. */
+function approvalInView(interruptId: string): boolean {
+  const canvas = chatScrollRef.value
+  const el = canvas?.querySelector<HTMLElement>(`[data-interrupt-id="${CSS.escape(interruptId)}"]`)
+  if (!canvas || !el) return false
+  const r = el.getBoundingClientRect()
+  const c = canvas.getBoundingClientRect()
+  const fits = r.height <= c.height
+  const inView = fits ? r.top >= c.top - 1 && r.bottom <= c.bottom + 1 : r.bottom <= c.bottom + 1 && r.bottom > c.top
+  if (!inView) el.scrollIntoView({ block: fits ? 'nearest' : 'end' })
+  return inView
+}
+const waitingForApproval = computed(() =>
+  currentMessages.value.some((m) => m.streaming && m.approvals?.length)
+)
+
+/** A preset whose reply waits for an approval (its tab shows it from any other tab). */
+function presetWaiting(pid: string): boolean {
+  return (messagesByPreset[pid] || []).some((m) => m.streaming && m.approvals?.length)
+}
+
+function findApproval(interruptId: string) {
+  for (const [pid, list] of Object.entries(messagesByPreset)) {
+    for (const msg of list) {
+      const approval = msg.approvals?.find((a) => a.interruptId === interruptId)
+      if (approval) return { pid, msg, approval }
+    }
+  }
+  return null
+}
+
+function setApprovalRemember(interruptId: string, checked: boolean) {
+  const found = findApproval(interruptId)
+  if (found) found.approval.rememberChecked = checked
+}
+
+/** The user's answer on a card. The page sends only the card's id and the answer. */
+async function resolveApproval(interruptId: string, approved: boolean) {
+  const found = findApproval(interruptId)
+  if (!found || found.approval.sending) return
+  const { pid, msg, approval } = found
+  const remember = approved && approval.remember !== '' && approval.rememberChecked === true
+  approval.sending = true
+  if (!hasBridge()) {
+    // Dev preview: answer the way the host does.
+    msg.approvals = msg.approvals?.filter((a) => a.interruptId !== interruptId)
+    const call = msg.tools?.find((t) => t.id === approval.toolCallId)
+    if (call) msg.tools = upsertToolCall(msg.tools, { ...call, status: approved ? 'running' : 'denied' })
+    return
+  }
+  const res = await callApi('resolve_interrupt', pid, interruptId, approved, remember)
+  if (!res) {
+    approval.sending = false // not delivered: the card stays and can be answered again
+    return
+  }
+  if (!res.ok) {
+    // It ended already (expired, or the turn stopped).
+    msg.approvals = msg.approvals?.filter((a) => a.interruptId !== interruptId)
+    if (res.error) showToast(res.error)
+  }
+  // Otherwise the host's interrupt_resolved event removes the card.
+}
 
 
 const activeSkin = computed(() => {
@@ -401,6 +625,7 @@ function handlePreviewGlass(on: boolean) {
 function handleWillHide(): number {
   windowHidden = true
   themeTransition?.skipTransition() // a hidden page renders no frames to finish it
+  releaseTooltip() // no pointer event will close it or give its title back
   flushDeltas()
   // Shown again, Flit opens on the chat with the draft back, not on the switcher.
   const leftSwitcher = windowSwitcher.active.value
@@ -414,6 +639,7 @@ function handleWillHide(): number {
 }
 
 let enterTimer = 0
+let disposeTooltips: (() => void) | null = null
 /** Undo handleWillHide: resume animations, and play the summon fade if the shell was parked. */
 function revealShell() {
   const wasHidden = windowHidden
@@ -944,6 +1170,7 @@ function saveTurnToHistory(pid: string, reply: ChatMessage) {
     user: user.content,
     assistant: reply.content,
     attachments: user.images?.map((a) => a.name),
+    messageId: reply.id,
   })
 }
 
@@ -1168,6 +1395,8 @@ async function handleSend(
   scrollToBottom(true)
 
   if (!window.pywebview?.api) {
+    // Dev preview with ?stream: the reply stays open for window.__flitEvent to fill.
+    if (new URLSearchParams(window.location.search).has('stream')) return
     assistantMsg.content = '（預覽模式）沒有連上 Flit 主程式，這是示範回覆。'
     assistantMsg.streaming = false
     streamingByPreset[pid] = false
@@ -1206,6 +1435,9 @@ async function handleStop() {
   if (last && last.streaming) {
     last.streaming = false
     last.stopped = true
+    last.activity = undefined
+    last.tools = settleToolCalls(last.tools)
+    last.approvals = undefined
     if (!last.content) last.content = '（已中止生成）'
   }
   streamingByPreset[pid] = false
@@ -1258,6 +1490,8 @@ function speakLatestReply() {
 const HIDDEN_FLUSH_MS = 1000
 const pendingDeltas = new Map<ChatMessage, string>()
 const pendingFinish = new Map<ChatMessage, () => void>()
+// Searches a reply has finished, by activity id (parallel searches finish in any order).
+const searchesDone = new WeakMap<ChatMessage, Set<string>>()
 let deltaTimer = 0
 let revealFrame = 0
 let lastRevealAt = 0
@@ -1333,6 +1567,9 @@ function finishTurn(pid: string, target: ChatMessage, payload: StreamEventPayloa
     target.content = payload.text
   }
   target.streaming = false
+  target.activity = undefined
+  target.tools = settleToolCalls(target.tools)
+  target.approvals = undefined
   target.durationSeconds = payload.durationSeconds
   target.totalTokens = payload.totalTokens
   streamingByPreset[pid] = false
@@ -1380,7 +1617,54 @@ function handleStreamEvent(payload: StreamEventPayload) {
     ? list.find((m) => m.id === payload.messageId)
     : list[list.length - 1]
 
+  if (payload.type === 'activity') {
+    // A web search step: shown in the reply until its text goes on.
+    const activity = searchActivityFrom(payload)
+    if (activity && target?.streaming) {
+      if (activity.status === 'done') {
+        const done = searchesDone.get(target) ?? new Set<string>()
+        done.add(activity.id)
+        searchesDone.set(target, done)
+        target.searches = done.size
+      }
+      target.activity = activity
+    }
+    return
+  }
+  if (payload.type === 'tool_call') {
+    // Computer access: a snapshot of one tool call (replaces its earlier state).
+    const call = toolCallFrom(payload)
+    if (call && target) {
+      target.tools = upsertToolCall(target.tools, call)
+      if (call.status !== 'asking' && target.approvals?.some((a) => a.toolCallId === call.id)) {
+        target.approvals = target.approvals.filter((a) => a.toolCallId !== call.id)
+      }
+    }
+    return
+  }
+  if (payload.type === 'interrupt') {
+    const approval = approvalFrom(payload)
+    if (!approval) return
+    if (target?.streaming) {
+      target.approvals = [
+        ...(target.approvals || []).filter((a) => a.interruptId !== approval.interruptId),
+        approval,
+      ]
+      if (pid === activePreset.value.id) scrollToBottom()
+    } else {
+      // No reply on screen to ask in: decline now rather than leave the turn waiting.
+      void callApi('resolve_interrupt', pid, approval.interruptId, false, false)
+    }
+    return
+  }
+  if (payload.type === 'interrupt_resolved') {
+    if (target?.approvals?.length) {
+      target.approvals = target.approvals.filter((a) => a.interruptId !== payload.interruptId)
+    }
+    return
+  }
   if (payload.type === 'delta' && target) {
+    if (target.activity) target.activity = undefined
     pendingDeltas.set(target, (pendingDeltas.get(target) ?? '') + (payload.text || ''))
     if (smoothReveal()) scheduleReveal()
     else if (!deltaTimer) deltaTimer = window.setTimeout(flushDeltas, windowHidden ? HIDDEN_FLUSH_MS : 32)
@@ -1402,6 +1686,9 @@ function handleStreamEvent(payload: StreamEventPayload) {
   flushDeltas()
   if (payload.type === 'error' && target) {
     target.streaming = false
+    target.activity = undefined
+    target.tools = settleToolCalls(target.tools)
+    target.approvals = undefined
     target.error = true
     const errText = payload.error || '發生未知錯誤'
     target.content = errText
@@ -1560,6 +1847,11 @@ async function handleSaveSettings(nextSettings: AppSettings) {
   nextSettings.anthropicApiKey = ''
   delete nextSettings.geminiApiKeyClear
   delete nextSettings.anthropicApiKeyClear
+  // As the host keeps it: the folder it saved, and computer access only with a folder.
+  for (const p of nextSettings.presets) {
+    p.workFolder = settings.value.presets.find((s) => s.id === p.id)?.workFolder || ''
+    p.computerAccess = p.computerAccess === true && Boolean(p.workFolder)
+  }
   settings.value = nextSettings
   showSettings.value = false
   themePreview.value = null
@@ -1644,6 +1936,24 @@ function endTitlePress() {
   window.removeEventListener('mousemove', watchTitleDrag)
   window.removeEventListener('mouseup', endTitlePress)
 }
+
+/**
+ * User messages answered by a finished translation card (the same test MessageBubble
+ * uses to draw one): their own text gets 朗讀 too. Streaming replies are skipped
+ * before their content is read, so a delta does not recompute this.
+ */
+const translationSourceIds = computed(() => {
+  const ids = new Set<string>()
+  const list = currentMessages.value
+  for (let i = 0; i < list.length - 1; i++) {
+    const msg = list[i]
+    const reply = list[i + 1]
+    if (msg.role !== 'user' || !msg.content || reply.role !== 'assistant') continue
+    if (reply.streaming || reply.error || reply.toolResult) continue
+    if (parseTranslation(reply.content).structured) ids.add(msg.id)
+  }
+  return ids
+})
 
 /** Latest reply of the active preset, which can be regenerated once finished. */
 const regenerableId = computed(() => {
@@ -1786,6 +2096,9 @@ function handleGlobalKeydown(e: KeyboardEvent) {
   if (e.key === 'Escape') {
     if (previewImageSrc.value) {
       closeImagePreview()
+    } else if (showComputerIntro.value) {
+      showComputerIntro.value = false
+      focusInput()
     } else if (showShortcuts.value) {
       showShortcuts.value = false
       focusInput()
@@ -1834,6 +2147,34 @@ function handleGlobalKeydown(e: KeyboardEvent) {
     }
   }
 
+  // Ctrl + Shift + Y / N -> allow / decline the oldest card waiting in this conversation.
+  // Only these two keys answer a card from the keyboard: Enter never allows.
+  if (
+    e.ctrlKey &&
+    e.shiftKey &&
+    !e.altKey &&
+    !e.metaKey &&
+    !showSettings.value &&
+    (e.key.toLowerCase() === 'y' || e.key.toLowerCase() === 'n')
+  ) {
+    const oldest = oldestApproval(currentMessages.value)
+    const sending = anyApprovalSending(currentMessages.value)
+    if (oldest || sending) {
+      e.preventDefault()
+      // A held key, an answer still on its way, a card that only just became the one
+      // these keys answer, or one out of view: nothing is answered (an unseen card is
+      // scrolled into view instead, and the next press answers it).
+      if (e.repeat || sending || !oldest) return
+      if (performance.now() - firstApprovalSince < APPROVAL_ARM_MS) return
+      if (!approvalInView(oldest.approval.interruptId)) {
+        firstApprovalSince = performance.now()
+        return
+      }
+      void resolveApproval(oldest.approval.interruptId, e.key.toLowerCase() === 'y')
+    }
+    return
+  }
+
   // Ctrl + Shift + C -> Copy latest reply/translation
   if (e.ctrlKey && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'c') {
     e.preventDefault()
@@ -1854,6 +2195,30 @@ function handleGlobalKeydown(e: KeyboardEvent) {
     e.preventDefault()
     flashHint('speak')
     speakLatestReply()
+    return
+  }
+
+  // Ctrl + Shift + S / D -> The preset's web search / computer access switch (the
+  // composer's globe and laptop buttons)
+  if (
+    e.ctrlKey &&
+    e.shiftKey &&
+    !e.altKey &&
+    !e.metaKey &&
+    (e.code === 'KeyS' || e.code === 'KeyD') &&
+    !showSettings.value &&
+    !previewImageSrc.value
+  ) {
+    e.preventDefault()
+    if (e.repeat) return
+    if (e.code === 'KeyS') {
+      if (webSearchState.value === 'none') showToast(webSearchInertReason('none'))
+      else void toggleWebSearch()
+    } else if (computerState.value === 'none') {
+      showToast(computerInertReason('none'))
+    } else {
+      void toggleComputerAccess()
+    }
     return
   }
 
@@ -2012,6 +2377,7 @@ onMounted(() => {
     focusInput()
   }
   window.__flitWillHide = handleWillHide
+  disposeTooltips = installTooltips()
   window.addEventListener('keydown', handleGlobalKeydown)
   window.addEventListener('wheel', handleGlobalWheel, { passive: false })
   window.addEventListener('click', handleWindowClick)
@@ -2043,6 +2409,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  disposeTooltips?.()
   clearTimeout(deltaTimer)
   cancelAnimationFrame(revealFrame)
   clearTimeout(enterTimer)
@@ -2104,7 +2471,11 @@ onUnmounted(() => {
           type="button"
           class="preset-tab"
           :class="{ active: preset.id === activePreset.id }"
-          :title="`${preset.name} (Ctrl+${index + 1})`"
+          :title="
+            presetWaiting(preset.id)
+              ? `${preset.name}：等待允許 (Ctrl+${index + 1})`
+              : `${preset.name} (Ctrl+${index + 1})`
+          "
           @click="selectPreset(preset.id)"
         >
           <span
@@ -2117,10 +2488,14 @@ onUnmounted(() => {
             <PresetIcon :name="preset.icon" :size="12" :stroke-width="2" />
           </span>
           <span class="tab-label">{{ preset.name }}</span>
-          <span v-if="streamingByPreset[preset.id]" class="tab-busy" />
+          <span
+            v-if="streamingByPreset[preset.id]"
+            class="tab-busy"
+            :class="{ waiting: presetWaiting(preset.id) }"
+          />
         </button>
 
-        <button type="button" class="icon-btn add-btn" title="新增或管理主題" @click="showSettings = true">
+        <button type="button" class="icon-btn add-btn" title="管理主題" @click="showSettings = true">
           <Plus :size="13" />
         </button>
       </div>
@@ -2149,7 +2524,7 @@ onUnmounted(() => {
             type="button"
             class="zoom-btn"
             :disabled="settings.uiZoom <= MIN_ZOOM"
-            title="縮小介面 (Ctrl + -)"
+            title="縮小 (Ctrl + -)"
             @click="adjustZoom(-10)"
           >
             <Minus :size="11" />
@@ -2158,7 +2533,7 @@ onUnmounted(() => {
             type="button"
             class="zoom-readout"
             :class="{ modified: settings.uiZoom !== 100 }"
-            title="重設縮放為 100% (Ctrl + 0)"
+            title="重設縮放 (Ctrl + 0)"
             @click="resetZoom"
           >
             <RollingNumber :value="`${settings.uiZoom}%`" />
@@ -2167,7 +2542,7 @@ onUnmounted(() => {
             type="button"
             class="zoom-btn"
             :disabled="settings.uiZoom >= MAX_ZOOM"
-            title="放大介面 (Ctrl + +)"
+            title="放大 (Ctrl + +)"
             @click="adjustZoom(10)"
           >
             <Plus :size="11" />
@@ -2182,7 +2557,7 @@ onUnmounted(() => {
             type="button"
             class="icon-btn"
             :class="{ pinned: showSkinMenu }"
-            :title="`切換風格主題（目前：${activeSkin.name}）`"
+            title="風格主題"
             @click="showSkinMenu = !showSkinMenu; showHistory = false; modelSelectRef?.close()"
           >
             <Palette :size="14" />
@@ -2226,7 +2601,7 @@ onUnmounted(() => {
             type="button"
             class="icon-btn"
             :class="{ pinned: showHistory }"
-            title="對話紀錄（搜尋過去的問答）"
+            title="對話紀錄"
             @click="toggleHistory"
           >
             <History :size="14" />
@@ -2244,7 +2619,7 @@ onUnmounted(() => {
           </transition>
         </div>
 
-        <button type="button" class="icon-btn" title="清空對話 (/clear)" @click="handleClear">
+        <button type="button" class="icon-btn" title="清空對話 (Ctrl + L)" @click="handleClear">
           <Eraser :size="14" />
         </button>
 
@@ -2252,7 +2627,7 @@ onUnmounted(() => {
           type="button"
           class="icon-btn"
           :class="{ pinned: settings.alwaysOnTop }"
-          :title="settings.alwaysOnTop ? '已釘選置頂（點此取消並啟用失焦收起）' : '點此釘選視窗在最上層'"
+          :title="settings.alwaysOnTop ? '取消置頂' : '置頂'"
           @click="handleTogglePin"
         >
           <Pin v-if="settings.alwaysOnTop" :size="14" />
@@ -2271,7 +2646,7 @@ onUnmounted(() => {
         <button
           type="button"
           class="icon-btn"
-          :title="windowMode === 'normal' ? '放大（雙擊標題列；F11 全螢幕）' : '還原'"
+          :title="windowMode === 'normal' ? '最大化\n全螢幕 (F11)' : '還原'"
           @click="windowMode === 'normal' ? toggleWindowMode('maximized') : exitWindowMode()"
         >
           <svg
@@ -2396,6 +2771,7 @@ onUnmounted(() => {
           :can-paste-back="hasPrevWindow"
           :can-regenerate="msg.id === regenerableId"
           :can-edit="msg.role === 'user' && !streamingByPreset[activePreset.id]"
+          :speak-source="translationSourceIds.has(msg.id)"
           @copy="handleCopy"
           @paste-back="handlePasteBack"
           @preview-image="openImagePreview"
@@ -2403,13 +2779,18 @@ onUnmounted(() => {
           @edit="handleEditMessage"
           @open-url="openMarkdownLink"
           @stop="handleStop"
+          :first-approval-id="firstApprovalId"
+          @resolve-approval="resolveApproval"
+          @approval-remember="setApprovalRemember"
         />
       </div>
 
       <div v-if="awayFromBottom && currentMessages.length" class="jump-latest-wrap">
         <button type="button" class="jump-latest" @click="jumpToLatest">
           <ArrowDown :size="12" />
-          <span>{{ streamingByPreset[activePreset.id] ? '回到最新 · 回覆中' : '回到最新' }}</span>
+          <span>{{
+            waitingForApproval ? '回到最新 · 等待你允許' : streamingByPreset[activePreset.id] ? '回到最新 · 回覆中' : '回到最新'
+          }}</span>
         </button>
       </div>
     </main>
@@ -2421,7 +2802,7 @@ onUnmounted(() => {
 
     <!-- Image Lightbox -->
     <transition name="fade">
-      <div v-if="previewImageSrc" class="image-lightbox" title="點擊或按 Esc 關閉" @click="closeImagePreview">
+      <div v-if="previewImageSrc" class="image-lightbox" title="關閉 (Esc)" @click="closeImagePreview">
         <img :src="previewImageSrc" alt="圖片預覽" @click.stop />
         <button type="button" class="lightbox-close" title="關閉 (Esc)" @click.stop="closeImagePreview">
           <X :size="16" />
@@ -2537,7 +2918,7 @@ onUnmounted(() => {
             v-if="(img.kind ?? 'image') === 'image'"
             :src="img.dataUrl"
             :alt="img.name"
-            title="點擊放大"
+            title="放大檢視"
             @click="openImagePreview(img.dataUrl)"
           />
           <template v-else>
@@ -2581,10 +2962,44 @@ onUnmounted(() => {
         <button
           type="button"
           class="attach-btn"
-          title="附加檔案：圖片、PDF、音訊、影片、文字 / 程式碼（也可拖放或 Ctrl+V 貼上）"
+          title="附加檔案&#10;貼上 (Ctrl + V)"
           @click="openFilePicker"
         >
           <Paperclip :size="15" />
+        </button>
+        <button
+          v-if="webSearchState !== 'none'"
+          type="button"
+          class="attach-btn search-btn"
+          :class="{ on: webSearchOn && webSearchState === 'ready', muted: webSearchState === 'outdated' }"
+          :title="webSearchTitle"
+          :aria-pressed="webSearchOn && webSearchState === 'ready'"
+          :disabled="isStreaming"
+          @click="toggleWebSearch"
+        >
+          <Globe :size="15" />
+        </button>
+        <button
+          v-if="computerState !== 'none'"
+          type="button"
+          class="attach-btn search-btn computer-btn"
+          :class="{ on: computerOn && computerState === 'ready', muted: computerState === 'outdated' }"
+          :title="computerTitle"
+          :aria-pressed="computerOn && computerState === 'ready'"
+          :disabled="isStreaming"
+          @click="toggleComputerAccess"
+        >
+          <LaptopMinimal :size="15" />
+        </button>
+        <button
+          v-if="computerOn && computerState === 'ready'"
+          type="button"
+          class="folder-chip"
+          :title="`更換工作資料夾\n${activePreset.workFolder}`"
+          :disabled="isStreaming"
+          @click="changeWorkFolder"
+        >
+          {{ computerFolder }}
         </button>
 
         <textarea
@@ -2605,7 +3020,7 @@ onUnmounted(() => {
           v-if="isStreaming"
           type="button"
           class="submit-btn stop"
-          title="停止生成"
+          title="停止"
           @click="handleStop"
         >
           <span class="stop-ring" />
@@ -2638,47 +3053,53 @@ onUnmounted(() => {
       </div>
 
       <div class="bar-right">
-        <span
-          class="action-hint hint-copy"
+        <button
+          type="button"
+          class="action-hint bar-action hint-copy"
           :class="{ flash: flashingHint === 'copy' }"
-          title="複製最新回覆 (Ctrl + Shift + C)"
+          title="複製回覆 (Ctrl + Shift + C)"
+          @click="flashHint('copy'); copyLatestReply()"
         >
           <span>複製</span>
           <span class="kbd">Ctrl</span>
           <span class="kbd">Shift</span>
           <span class="kbd">C</span>
-        </span>
+        </button>
         <span class="bar-sep sep-copy" />
-        <span
-          class="action-hint hint-speak"
+        <button
+          type="button"
+          class="action-hint bar-action hint-speak"
           :class="{ flash: flashingHint === 'speak' }"
-          title="朗讀最新回覆 (Ctrl + Shift + R)"
+          title="朗讀回覆 (Ctrl + Shift + R)"
+          @click="flashHint('speak'); speakLatestReply()"
         >
           <span>朗讀</span>
           <span class="kbd">Ctrl</span>
           <span class="kbd">Shift</span>
           <span class="kbd">R</span>
-        </span>
+        </button>
         <span class="bar-sep sep-speak" />
-        <span
-          class="action-hint hint-clear"
+        <button
+          type="button"
+          class="action-hint bar-action hint-clear"
           :class="{ flash: flashingHint === 'clear' }"
-          title="清空目前對話 (Ctrl + L)"
+          title="清空對話 (Ctrl + L)"
+          @click="flashHint('clear'); handleClear()"
         >
           <span>清空</span>
           <span class="kbd">Ctrl</span>
           <span class="kbd">L</span>
-        </span>
+        </button>
         <span class="bar-sep sep-clear" />
-        <span class="action-hint hint-hide">
+        <button type="button" class="action-hint bar-action hint-hide" title="隱藏 (Esc)" @click="handleHide">
           <span>隱藏</span>
           <span class="kbd">Esc</span>
-        </span>
+        </button>
         <span class="bar-sep" />
         <button
           type="button"
-          class="action-hint shortcuts-btn"
-          title="所有快捷鍵 (F1 或 Ctrl + /)"
+          class="action-hint bar-action shortcuts-btn"
+          title="快捷鍵 (F1 或 Ctrl + /)"
           @click="showShortcuts = true"
         >
           <span class="shortcuts-btn-label">快捷鍵</span>
@@ -2686,6 +3107,15 @@ onUnmounted(() => {
         </button>
       </div>
     </footer>
+
+    <transition name="fade">
+      <ComputerAccessIntro
+        v-if="showComputerIntro"
+        :has-folder="Boolean(activePreset.workFolder)"
+        @confirm="confirmComputerIntro"
+        @close="showComputerIntro = false; focusInput()"
+      />
+    </transition>
 
     <transition name="fade">
       <ShortcutsHelp
@@ -2721,6 +3151,7 @@ onUnmounted(() => {
       @preview-zoom="handlePreviewZoom"
       @reload-plugins="handleReloadPlugins"
       @refresh-quota="handleRefreshQuota"
+      @work-folder-picked="applyWorkFolder"
     />
   </div>
 </template>
@@ -2936,6 +3367,12 @@ html[data-motion='full'] .preset-tab.active {
   50% { opacity: 1; }
 }
 
+/* The preset's reply waits for the user's answer on an approval card. */
+.tab-busy.waiting {
+  background: var(--warning);
+  animation: none;
+}
+
 .topbar-actions {
   display: flex;
   align-items: center;
@@ -3063,6 +3500,20 @@ html[data-motion='full'] .preset-tab.active {
 .zoom-readout.modified {
   color: var(--skin-accent);
   background: var(--skin-accent-soft);
+}
+
+/* The control clips its segments to its rounded box (overflow: hidden), so the shared
+   focus ring, drawn 1px outside a button, came out as a lone accent bar beside the
+   readout (only the side facing the next segment survived). Inside the control the
+   ring is drawn within the focused segment instead, rounded to sit inside the
+   control's own corners; the readout's dividers step aside while it shows. */
+.zoom-control button:focus-visible {
+  outline-offset: -2px;
+  border-radius: 6px;
+}
+
+.zoom-readout:focus-visible {
+  border-color: transparent;
 }
 
 .icon-btn {
@@ -3927,6 +4378,71 @@ html[data-motion='full'] .composer-sheen::after {
   color: var(--text-primary);
 }
 
+/* The paperclip, the globe and 操作電腦 sit together. */
+.attach-btn + .search-btn {
+  margin-left: -6px;
+}
+
+/* 操作電腦's work folder, beside its switch (the title has the whole path). */
+.folder-chip {
+  height: 22px;
+  max-width: 120px;
+  margin-left: -4px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: var(--skin-accent-soft);
+  color: var(--skin-accent);
+  font-family: inherit;
+  font-size: 11.5px;
+  line-height: 20px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.folder-chip:hover {
+  border-color: var(--skin-accent);
+}
+
+.folder-chip:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+@media (max-width: 450px) {
+  .folder-chip {
+    display: none;
+  }
+}
+
+.search-btn.on {
+  color: var(--skin-accent);
+  background: var(--skin-accent-soft);
+}
+
+.search-btn.on:hover {
+  color: var(--skin-accent);
+}
+
+/* The installed Claude Code cannot search (its title says why). */
+.search-btn.muted {
+  opacity: 0.5;
+}
+
+/* While a reply runs: the switch keeps its look but cannot change. */
+.search-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.search-btn:disabled:not(.on) {
+  background: transparent;
+  color: var(--text-muted);
+}
+
 .composer-box textarea {
   flex: 1;
   background: transparent;
@@ -4059,6 +4575,9 @@ html[data-glass] .action-bar {
 .bar-left {
   min-width: 0;
   flex-shrink: 1;
+  /* A longer custom hotkey than the breakpoints were measured with is cut at this
+     edge rather than drawn under the hints. */
+  overflow: hidden;
 }
 
 .bar-right {
@@ -4127,7 +4646,8 @@ html[data-motion='reduced'] .action-hint.flash .kbd {
   }
 }
 
-.shortcuts-btn {
+/* The status bar's shortcuts are buttons too: a click does what the keys do. */
+.bar-action {
   height: 22px;
   padding: 0 4px;
   border: none;
@@ -4138,7 +4658,7 @@ html[data-motion='reduced'] .action-hint.flash .kbd {
   cursor: pointer;
 }
 
-.shortcuts-btn:hover {
+.bar-action:hover {
   background: var(--bg-hover);
   color: var(--text-primary);
 }
@@ -4150,21 +4670,29 @@ html[data-motion='reduced'] .action-hint.flash .kbd {
   flex-shrink: 0;
 }
 
-@container actionbar (max-width: 650px) {
+/* Each hint goes before the bar runs out of room. Measured with the default hotkey
+   (Alt + Space) and the longest status (預熱快取中…), the left side needs 165px and
+   the right 527px with every hint, so the bar's content box (what a container query
+   measures: its width less the 13px padding on each side) needs 700px, then 556px
+   without 朗讀 and 457px without 清空; the default 740px window still shows them all.
+   The old breakpoints (650 / 540 / 450) let the right side, which overflows toward its
+   start, draw over the hotkey keycaps just above each of them. The @media copies are
+   the same widths plus the padding. */
+@container actionbar (max-width: 710px) {
   .hint-speak,
   .sep-speak {
     display: none;
   }
 }
 
-@container actionbar (max-width: 540px) {
+@container actionbar (max-width: 566px) {
   .hint-clear,
   .sep-clear {
     display: none;
   }
 }
 
-@container actionbar (max-width: 450px) {
+@container actionbar (max-width: 467px) {
   .hint-copy,
   .sep-copy {
     display: none;
@@ -4178,21 +4706,21 @@ html[data-motion='reduced'] .action-hint.flash .kbd {
   }
 }
 
-@media (max-width: 650px) {
+@media (max-width: 736px) {
   .hint-speak,
   .sep-speak {
     display: none;
   }
 }
 
-@media (max-width: 540px) {
+@media (max-width: 592px) {
   .hint-clear,
   .sep-clear {
     display: none;
   }
 }
 
-@media (max-width: 450px) {
+@media (max-width: 493px) {
   .hint-copy,
   .sep-copy {
     display: none;

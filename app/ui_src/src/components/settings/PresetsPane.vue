@@ -7,9 +7,21 @@ import {
 import PresetIcon from '../PresetIcon.vue'
 import ModelSelect from '../ModelSelect.vue'
 import { type Preset } from '../../types'
+import { callApi, hasBridge } from '../../utils/bridge'
+import { computerAvailability, computerInertReason } from '../../utils/toolCalls'
+import { webSearchAvailability, webSearchInertReason } from '../../utils/webSearch'
 import { useSettingsContext } from './context'
 
-const { draft, models, quotaGroups, engineIcons, refreshingQuota, refreshQuota } = useSettingsContext()
+const {
+  draft,
+  models,
+  quotaGroups,
+  engineIcons,
+  refreshingQuota,
+  refreshQuota,
+  savedPresetIds,
+  workFolderPicked,
+} = useSettingsContext()
 
 const accentPalette = ['#60A5FA', '#F472B6', '#00F0FF', '#4ADE80', '#A78BFA', '#F59E0B', '#FB7185']
 const iconOptions = [
@@ -37,6 +49,61 @@ const selectedPreset = computed<Preset | undefined>(() =>
   draft.value.presets.find((p) => p.id === selectedPresetId.value)
 )
 
+// Web search applies to the preset's own model, or the default one it follows.
+const webSearchReason = computed(() => {
+  const slug = selectedPreset.value?.model || draft.value.defaultModel
+  return webSearchInertReason(webSearchAvailability(slug, models.value))
+})
+
+// 操作電腦: the switch is in the draft; the folder is picked in the native dialog and
+// saved by the host at once (the page never sends a path).
+const computerReason = computed(() => {
+  const slug = selectedPreset.value?.model || draft.value.defaultModel
+  return computerInertReason(computerAvailability(slug, models.value))
+})
+const presetSaved = computed(() => Boolean(selectedPreset.value && savedPresetIds.value.has(selectedPreset.value.id)))
+const computerDesc = computed(() => {
+  if (computerReason.value) return computerReason.value
+  if (!presetSaved.value) return '先儲存這個主題，再選擇工作資料夾'
+  if (!selectedPreset.value?.workFolder) return '讓 Claude 在你選的資料夾裡執行指令、建立和修改檔案，每個動作先問你。開啟時會先選資料夾'
+  return '讓 Claude 在工作資料夾裡執行指令、建立和修改檔案；會變更東西的指令、寫入檔案、連網前都先問你'
+})
+const pickingFolder = ref(false)
+const folderError = ref('')
+
+async function chooseWorkFolder(): Promise<boolean> {
+  const preset = selectedPreset.value
+  if (!preset || pickingFolder.value || !presetSaved.value) return false
+  let folder = 'C:\\Users\\you\\Projects\\demo' // dev preview
+  if (hasBridge()) {
+    pickingFolder.value = true
+    const res = await callApi('pick_work_folder', preset.id)
+    pickingFolder.value = false
+    if (!res) return false
+    if (!res.ok) {
+      folderError.value = res.cancelled ? '' : res.error || '無法使用這個資料夾'
+      return false
+    }
+    folder = res.workFolder || ''
+  }
+  folderError.value = ''
+  preset.workFolder = folder
+  workFolderPicked(preset.id, folder)
+  return Boolean(folder)
+}
+
+async function toggleComputer() {
+  const preset = selectedPreset.value
+  if (!preset) return
+  if (preset.computerAccess) {
+    preset.computerAccess = false
+    return
+  }
+  if (!presetSaved.value) return
+  if (!preset.workFolder && !(await chooseWorkFolder())) return
+  preset.computerAccess = true
+}
+
 const startersText = computed({
   get: () => (selectedPreset.value?.starters || []).join('\n'),
   set: (val: string) => {
@@ -60,6 +127,9 @@ function addPreset() {
     systemPrompt: '你是一位簡潔、專業且樂於助人的繁體中文助手。請直接針對重點回答。',
     model: '',
     starters: ['幫我整理這段重點', '用簡單的方式解釋這個概念'],
+    webSearch: false,
+    computerAccess: false,
+    workFolder: '',
   })
   selectedPresetId.value = id
 }
@@ -167,6 +237,59 @@ function deletePreset(id: string) {
             @refresh="refreshQuota"
           />
         </div>
+      </div>
+
+      <div class="toggle-list">
+        <div
+          class="toggle-row"
+          :class="{ muted: webSearchReason }"
+          @click="selectedPreset.webSearch = !selectedPreset.webSearch"
+        >
+          <div>
+            <div class="toggle-title">網路搜尋</div>
+            <div class="toggle-desc">
+              {{ webSearchReason || '需要最新資訊時，Claude 會先上網查再回答，回覆最後附來源' }}
+            </div>
+          </div>
+          <button
+            type="button"
+            class="switch"
+            :class="{ on: selectedPreset.webSearch }"
+            role="switch"
+            :aria-checked="!!selectedPreset.webSearch"
+          >
+            <span class="switch-thumb" />
+          </button>
+        </div>
+        <div
+          class="toggle-row"
+          :class="{ muted: computerReason || !presetSaved }"
+          @click="toggleComputer"
+        >
+          <div>
+            <div class="toggle-title">操作電腦</div>
+            <div class="toggle-desc">{{ computerDesc }}</div>
+          </div>
+          <button
+            type="button"
+            class="switch"
+            :class="{ on: selectedPreset.computerAccess }"
+            role="switch"
+            :aria-checked="!!selectedPreset.computerAccess"
+          >
+            <span class="switch-thumb" />
+          </button>
+        </div>
+        <div v-if="presetSaved" class="folder-row">
+          <span class="folder-label">工作資料夾</span>
+          <span class="ext-path folder-path" :title="selectedPreset.workFolder || undefined">
+            {{ selectedPreset.workFolder || '尚未選擇' }}
+          </span>
+          <button type="button" class="ext-btn" :disabled="pickingFolder" @click="chooseWorkFolder">
+            {{ selectedPreset.workFolder ? '更換' : '選擇資料夾' }}
+          </button>
+        </div>
+        <div v-if="folderError" class="hint-error">{{ folderError }}</div>
       </div>
 
       <label class="field">

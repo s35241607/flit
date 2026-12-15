@@ -37,6 +37,10 @@ export interface SettingsContext {
   previewZoom: (zoom: number, scaleWindow: boolean) => void
   reloadPlugins: () => void
   refreshQuota: () => void
+  /** Presets the host has saved: only those can get a work folder (the host keeps it). */
+  savedPresetIds: ComputedRef<Set<string>>
+  /** The host saved a preset's work folder at once (outside the draft's save / cancel). */
+  workFolderPicked: (presetId: string, folder: string) => void
 }
 
 const SETTINGS_CONTEXT: InjectionKey<SettingsContext> = Symbol('settings-context')

@@ -71,7 +71,7 @@ const hoverChip = (e: MouseEvent) => placeGlide(e.currentTarget as HTMLElement)
           <ChevronUp v-if="expanded" :size="12" />
           <ChevronDown v-else :size="12" />
         </button>
-        <button type="button" class="sel-close" title="取消反白動作 (Esc)" @click="emit('dismiss')">
+        <button type="button" class="sel-close" title="取消 (Esc)" @click="emit('dismiss')">
           <X :size="13" />
         </button>
       </div>

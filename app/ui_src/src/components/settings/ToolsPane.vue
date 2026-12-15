@@ -340,7 +340,7 @@ watch(menuCloseTick, () => (showPluginTemplateMenu.value = false))
             <button
               type="button"
               class="ext-btn"
-              title="建立範例 Python Plugin (/sys 本機環境資訊)"
+              title="建立範例外掛"
               @click="handleCreateExamplePlugin"
             >
               <Plus :size="11" />
@@ -381,7 +381,7 @@ watch(menuCloseTick, () => (showPluginTemplateMenu.value = false))
               v-if="ext.untrusted"
               type="button"
               class="ext-btn"
-              :title="`執行 ${ext.filePath} 前請確認來源可信：外掛擁有與你相同的系統權限`"
+              title="外掛有你的完整權限，請確認來源"
               @click="handleTrustPlugin(ext.filePath)"
             >
               <span>信任並啟用</span>

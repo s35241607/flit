@@ -1056,6 +1056,495 @@ button:focus-visible {
   line-height: 1;
 }
 
+/* ============================================================
+   Hover hints (utils/tooltip.ts): every title on the page is drawn in this one
+   bubble instead of the WebView's native tooltip. A floating surface like the
+   popovers, with an arrow at the element's centre; above it, or below when there is
+   no room (the title bar). A trailing shortcut in the title becomes keycaps.
+   Opens with a fade at every level and, at full motion, the popup spring out of the
+   arrow; closes in --dur-fast. visibility waits for the fade, so a closed bubble is
+   neither painted nor read.
+   ============================================================ */
+.qc-tip {
+  position: fixed;
+  left: 0;
+  top: 0;
+  /* Over modals, popovers and the toast; under the window's resize edges (9500). */
+  z-index: 9000;
+  /* Its own width, never what is left between its last place and the window's edge:
+     measured at a hint near the right edge, the next one wrapped every few characters. */
+  width: max-content;
+  max-width: 260px;
+  padding: 5px 9px;
+  border-radius: 8px;
+  background: var(--bg-popover);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-popover), var(--specular);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+  user-select: none;
+  contain: layout style;
+  opacity: 0;
+  visibility: hidden;
+  transition:
+    opacity var(--dur-fast) ease-in,
+    visibility 0s linear var(--dur-fast);
+}
+
+.qc-tip.on {
+  opacity: 1;
+  visibility: visible;
+  transition: opacity var(--dur-fast) ease-out;
+}
+
+html[data-motion='full'] .qc-tip {
+  transform: translateY(4px) scale(0.94);
+  transform-origin: var(--tip-arrow-x, 50%) calc(100% + 5px);
+  transition:
+    opacity var(--dur-fast) ease-in,
+    transform var(--dur-fast) ease-in,
+    visibility 0s linear var(--dur-fast);
+}
+
+html[data-motion='full'] .qc-tip[data-side='bottom'] {
+  transform: translateY(-4px) scale(0.94);
+  transform-origin: var(--tip-arrow-x, 50%) -5px;
+}
+
+html[data-motion='full'] .qc-tip.on {
+  transform: none;
+  transition:
+    opacity var(--dur-fast) ease-out,
+    transform var(--dur-spring) var(--spring);
+}
+
+.qc-tip-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.qc-tip-row + .qc-tip-row {
+  margin-top: 4px;
+}
+
+.qc-tip-label {
+  min-width: 0;
+}
+
+.qc-tip-keys {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-left: auto;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.qc-tip-keys .kbd {
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  font-size: 9.5px;
+}
+
+.qc-tip-or {
+  padding: 0 1px;
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 400;
+}
+
+/* A square turned 45° straddling the bubble's edge: its inner half covers the border
+   under it, its two outer edges carry the outline on. */
+.qc-tip-arrow {
+  position: absolute;
+  left: calc(var(--tip-arrow-x, 50%) - 4px);
+  width: 8px;
+  height: 8px;
+  background: var(--bg-popover);
+  border: 1px solid var(--border-strong);
+  transform: rotate(45deg);
+}
+
+.qc-tip[data-side='top'] .qc-tip-arrow {
+  bottom: -5px;
+  border-top-color: transparent;
+  border-left-color: transparent;
+}
+
+.qc-tip[data-side='bottom'] .qc-tip-arrow {
+  top: -5px;
+  border-bottom-color: transparent;
+  border-right-color: transparent;
+}
+
+/* ============================================================
+   Icon hover motion (full motion only): when the pointer arrives on a button, its
+   icon acts out what the button does, once and small, the way Discord's icons do.
+   Keyed by the lucide class of an icon that is the button's own child, so a row that
+   merely contains a button never moves it. transform and opacity only; a state that
+   holds while hovered (the gear's turn) springs back when the pointer leaves, a
+   one-shot gesture (a wiggle) ends where it started.
+   ============================================================ */
+html[data-motion='full']
+  :is(button, [role='button'])
+  > svg:is(.lucide-settings-icon, .lucide-plus-icon, .lucide-history-icon, .lucide-pin-icon, .lucide-arrow-up-icon) {
+  transition: transform var(--dur-spring) var(--spring);
+}
+
+/* The gear turns a notch (90° of an eight-tooth wheel looks the same at rest). */
+html[data-motion='full'] :is(button, [role='button']):hover:not(:disabled) > svg.lucide-settings-icon {
+  transform: rotate(90deg);
+}
+
+html[data-motion='full'] :is(button, [role='button']):hover:not(:disabled) > svg.lucide-plus-icon {
+  transform: rotate(90deg);
+}
+
+/* The zoom buttons grow and shrink their sign instead. */
+html[data-motion='full'] .zoom-btn > svg.lucide-minus-icon {
+  transition: transform var(--dur-spring) var(--spring);
+}
+
+html[data-motion='full'] .zoom-btn:hover:not(:disabled) > svg.lucide-plus-icon {
+  transform: scale(1.25);
+}
+
+html[data-motion='full'] .zoom-btn:hover:not(:disabled) > svg.lucide-minus-icon {
+  transform: scale(0.75);
+}
+
+/* History winds back. */
+html[data-motion='full'] :is(button, [role='button']):hover:not(:disabled) > svg.lucide-history-icon {
+  transform: rotate(-40deg);
+}
+
+html[data-motion='full'] :is(button, [role='button']):hover:not(:disabled) > svg.lucide-pin-icon {
+  transform: translateY(-1px) rotate(18deg);
+}
+
+/* Send leans up, ready to go. */
+html[data-motion='full'] :is(button, [role='button']):hover:not(:disabled) > svg.lucide-arrow-up-icon {
+  transform: translateY(-2px);
+}
+
+html[data-motion='full'] :is(button, [role='button']):hover:not(:disabled) > svg:is(.lucide-palette-icon, .lucide-paperclip-icon) {
+  animation: qcIconWiggle 520ms var(--ease-out);
+}
+
+html[data-motion='full'] :is(button, [role='button']):hover:not(:disabled) > svg.lucide-eraser-icon {
+  animation: qcIconRub 480ms var(--ease-out);
+}
+
+html[data-motion='full'] :is(button, [role='button']):hover:not(:disabled) > svg.lucide-pencil-icon {
+  animation: qcIconScribble 480ms var(--ease-out);
+}
+
+/* The globe turns once; 重新生成 winds back once. */
+html[data-motion='full'] :is(button, [role='button']):hover:not(:disabled) > svg.lucide-globe-icon {
+  animation: qcIconSpin var(--dur-soft) var(--soft);
+}
+
+html[data-motion='full'] :is(button, [role='button']):hover:not(:disabled) > svg.lucide-rotate-ccw-icon {
+  animation: qcIconSpin var(--dur-soft) var(--soft) reverse;
+}
+
+html[data-motion='full'] :is(button, [role='button']):hover:not(:disabled) > svg:is(.lucide-laptop-minimal-icon, .lucide-clipboard-paste-icon) {
+  animation: qcIconHop 420ms var(--ease-out);
+}
+
+/* The rest of the icons buttons carry, each with a small gesture of its own. A pose
+   holds while hovered and springs back; a gesture plays once. */
+html[data-motion='full'] :is(button, [role='button'])
+  > svg:is(
+    .lucide-xicon, .lucide-chevron-down-icon, .lucide-chevron-up-icon, .lucide-arrow-left-icon,
+    .lucide-arrow-down-icon, .lucide-corner-down-left-icon, .lucide-external-link-icon,
+    .lucide-sun-icon, .lucide-moon-icon, .lucide-search-icon, .lucide-text-search-icon,
+    .lucide-zoom-in-icon, .lucide-key-round-icon, .lucide-pin-off-icon, .lucide-square-icon,
+    .lucide-circle-slash-icon
+  ) {
+  transition: transform var(--dur-spring) var(--spring);
+}
+
+/* Minimize: the bar drops toward the taskbar. */
+html[data-motion='full'] :is(button, [role='button']):not(.zoom-btn) > svg.lucide-minus-icon {
+  transition: transform var(--dur-spring) var(--spring);
+}
+
+html[data-motion='full'] :is(button, [role='button']):not(.zoom-btn):hover:not(:disabled) > svg.lucide-minus-icon {
+  transform: translateY(2px);
+}
+
+/* Close: the cross turns away. */
+html[data-motion='full'] :is(button, [role='button']):hover:not(:disabled) > svg.lucide-xicon {
+  transform: rotate(90deg);
+}
+
+/* Arrows and chevrons point a little further where they go. */
+html[data-motion='full'] :is(button, [role='button']):hover:not(:disabled) > svg:is(.lucide-chevron-down-icon, .lucide-arrow-down-icon) {
+  transform: translateY(1.5px);
+}
+
+html[data-motion='full'] :is(button, [role='button']):hover:not(:disabled) > svg.lucide-chevron-up-icon {
+  transform: translateY(-1.5px);
+}
+
+html[data-motion='full'] :is(button, [role='button']):hover:not(:disabled) > svg:is(.lucide-arrow-left-icon, .lucide-corner-down-left-icon) {
+  transform: translateX(-2px);
+}
+
+html[data-motion='full'] :is(button, [role='button']):hover:not(:disabled) > svg.lucide-external-link-icon {
+  transform: translate(1.5px, -1.5px);
+}
+
+/* Light and dark: the sun turns its rays, the moon tilts. */
+html[data-motion='full'] :is(button, [role='button']):hover:not(:disabled) > svg.lucide-sun-icon {
+  transform: rotate(45deg);
+}
+
+html[data-motion='full'] :is(button, [role='button']):hover:not(:disabled) > svg.lucide-moon-icon {
+  transform: rotate(-20deg);
+}
+
+/* Search and zoom lean in for a closer look. */
+html[data-motion='full'] :is(button, [role='button']):hover:not(:disabled) > svg:is(.lucide-search-icon, .lucide-text-search-icon, .lucide-zoom-in-icon) {
+  transform: scale(1.12) rotate(-8deg);
+}
+
+/* A key turns in its lock. */
+html[data-motion='full'] :is(button, [role='button']):hover:not(:disabled) > svg.lucide-key-round-icon {
+  transform: rotate(-35deg);
+}
+
+html[data-motion='full'] :is(button, [role='button']):hover:not(:disabled) > svg.lucide-pin-off-icon {
+  transform: translateY(-1px) rotate(-18deg);
+}
+
+/* Stop presses in; 不使用 turns its bar. */
+html[data-motion='full'] :is(button, [role='button']):hover:not(:disabled) > svg.lucide-square-icon {
+  transform: scale(0.8);
+}
+
+html[data-motion='full'] :is(button, [role='button']):hover:not(:disabled) > svg.lucide-circle-slash-icon {
+  transform: rotate(90deg);
+}
+
+/* Refresh turns once. */
+html[data-motion='full'] :is(button, [role='button']):hover:not(:disabled) > svg.lucide-refresh-cw-icon {
+  animation: qcIconSpin var(--dur-soft) var(--soft);
+}
+
+/* Done and magic: a quick pop. */
+html[data-motion='full'] :is(button, [role='button']):hover:not(:disabled) > svg:is(.lucide-check-icon, .lucide-sparkles-icon, .lucide-wand-sparkles-icon, .lucide-zap-icon) {
+  animation: qcIconPop 420ms var(--ease-out);
+}
+
+/* Tools and pieces get a wiggle. */
+html[data-motion='full'] :is(button, [role='button']):hover:not(:disabled)
+  > svg:is(.lucide-puzzle-icon, .lucide-wrench-icon, .lucide-feather-icon, .lucide-sliders-vertical-icon, .lucide-pen-line-icon) {
+  animation: qcIconWiggle 520ms var(--ease-out);
+}
+
+/* Things to open or pick hop. */
+html[data-motion='full'] :is(button, [role='button']):hover:not(:disabled)
+  > svg:is(
+    .lucide-keyboard-icon, .lucide-folder-open-icon, .lucide-message-square-icon,
+    .lucide-message-square-reply-icon, .lucide-message-circle-icon, .lucide-app-window-icon,
+    .lucide-layers-icon, .lucide-archive-restore-icon, .lucide-mouse-pointer-click-icon,
+    .lucide-panel-top-icon, .lucide-languages-icon, .lucide-terminal-icon,
+    .lucide-code-xml-icon, .lucide-book-open-icon, .lucide-brain-icon, .lucide-target-icon,
+    .lucide-file-text-icon, .lucide-file-code2-icon, .lucide-file-audio-icon, .lucide-file-video-icon
+  ) {
+  animation: qcIconHop 420ms var(--ease-out);
+}
+
+html[data-motion='full'] :is(button, [role='button']):hover:not(:disabled) > svg.lucide-compass-icon {
+  animation: qcIconSpin var(--dur-soft) var(--soft);
+}
+
+/* An icon inside a wrapper (a preset's icon on its tab, a picker row) hops too, so no
+   icon a button carries stays still. Zero specificity: never over a rule above. */
+html[data-motion='full'] :where(button, [role='button']):where(:hover:not(:disabled)) :where(:not(svg)) > :where(svg.lucide:not(.lucide-loader-circle-icon)) {
+  animation: qcIconHop 420ms var(--ease-out);
+}
+
+/* The approval card's buttons and its icon stay still (DESIGN.md: the card is the decision). */
+html[data-motion='full'] .approval svg.lucide {
+  animation: none;
+  transform: none;
+}
+
+/* Parts of an icon move on their own box. */
+html[data-motion='full'] :is(button, [role='button']) > svg:is(.lucide-copy-icon, .lucide-trash2-icon, .lucide-download-icon) > * {
+  transform-box: fill-box;
+  transition: transform var(--dur-spring) var(--spring);
+}
+
+/* Copy: the front sheet slides off the back one. */
+html[data-motion='full'] :is(button, [role='button']):hover:not(:disabled) > svg.lucide-copy-icon > rect {
+  transform: translate(1.5px, 1.5px);
+}
+
+/* Delete: the lid (its line and its handle) lifts at one end. */
+html[data-motion='full'] :is(button, [role='button']) > svg.lucide-trash2-icon > :is(:nth-child(1), :nth-child(3)) {
+  transform-origin: 0% 100%;
+}
+
+html[data-motion='full'] :is(button, [role='button']):hover:not(:disabled) > svg.lucide-trash2-icon > :is(:nth-child(1), :nth-child(3)) {
+  transform: translateY(-1.5px) rotate(-12deg);
+}
+
+/* Download: the arrow drops into the tray. */
+html[data-motion='full'] :is(button, [role='button']):hover:not(:disabled) > svg.lucide-download-icon > :is(polyline, line) {
+  transform: translateY(2px);
+}
+
+/* 朗讀: the two sound waves go out one after the other, twice. */
+html[data-motion='full'] :is(button, [role='button']):hover:not(:disabled) > svg.lucide-volume2-icon > :is(:nth-child(2), :nth-child(3)) {
+  animation: qcIconWave 700ms var(--ease-out) 2 backwards;
+}
+
+html[data-motion='full'] :is(button, [role='button']):hover:not(:disabled) > svg.lucide-volume2-icon > :nth-child(3) {
+  animation-delay: 120ms;
+}
+
+/* The send button gives off a few sparkles when the pointer arrives, like Discord's
+   gift: glyph stars drawn as text shadows of a transparent ✦ centred on the button,
+   so growing the layer carries them outward from the middle. */
+html[data-motion='full'] .submit-btn:not(.stop) {
+  position: relative;
+}
+
+html[data-motion='full'] .submit-btn:not(.stop)::before,
+html[data-motion='full'] .submit-btn:not(.stop)::after {
+  content: '✦' / '';
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: transparent;
+  line-height: 1;
+  pointer-events: none;
+  opacity: 0;
+}
+
+html[data-motion='full'] .submit-btn:not(.stop)::before {
+  font-size: 9px;
+  text-shadow:
+    17px -16px 0 var(--skin-accent),
+    -18px -6px 0 var(--skin-accent);
+}
+
+html[data-motion='full'] .submit-btn:not(.stop)::after {
+  font-size: 5px;
+  text-shadow:
+    -13px -18px 0 var(--skin-accent),
+    19px 9px 0 var(--skin-accent),
+    -16px 15px 0 var(--skin-accent);
+}
+
+html[data-motion='full'] .submit-btn:not(.stop):hover:not(:disabled)::before {
+  animation: qcSparkle 760ms var(--ease-out);
+}
+
+html[data-motion='full'] .submit-btn:not(.stop):hover:not(:disabled)::after {
+  animation: qcSparkle 760ms var(--ease-out) 90ms backwards;
+}
+
+@keyframes qcIconWiggle {
+  20% {
+    transform: rotate(-14deg) scale(1.06);
+  }
+  45% {
+    transform: rotate(10deg) scale(1.06);
+  }
+  70% {
+    transform: rotate(-5deg);
+  }
+  88% {
+    transform: rotate(2deg);
+  }
+}
+
+@keyframes qcIconRub {
+  22% {
+    transform: translateX(-2px) rotate(-10deg);
+  }
+  50% {
+    transform: translateX(2px) rotate(6deg);
+  }
+  76% {
+    transform: translateX(-1px) rotate(-3deg);
+  }
+}
+
+@keyframes qcIconScribble {
+  25% {
+    transform: translate(-1px, 1px) rotate(-14deg);
+  }
+  55% {
+    transform: translate(1px, -1px) rotate(6deg);
+  }
+  80% {
+    transform: rotate(-2deg);
+  }
+}
+
+@keyframes qcIconSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes qcIconPop {
+  40% {
+    transform: scale(1.25);
+  }
+  70% {
+    transform: scale(0.95);
+  }
+}
+
+@keyframes qcIconHop {
+  35% {
+    transform: translateY(-2.5px);
+  }
+  70% {
+    transform: translateY(0.5px);
+  }
+}
+
+@keyframes qcIconWave {
+  0% {
+    opacity: 0.15;
+  }
+  60% {
+    opacity: 1;
+  }
+}
+
+@keyframes qcSparkle {
+  0% {
+    opacity: 0;
+    transform: scale(0.35) rotate(-20deg);
+  }
+  35% {
+    opacity: 1;
+    transform: scale(1) rotate(0deg);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.15) rotate(25deg);
+  }
+}
+
 /* Markdown body */
 .markdown-body {
   word-break: break-word;

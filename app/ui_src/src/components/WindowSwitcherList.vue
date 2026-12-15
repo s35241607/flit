@@ -122,17 +122,17 @@ onBeforeUnmount(() => boundObserver?.disconnect())
           </template>
         </span>
         <span class="ws-chip exe" :class="{ hit: entry.exeHit }">{{ exeLabel(entry.win.exe) }}</span>
-        <span v-if="entry.win.current" class="ws-chip" title="叫出 Flit 前所在的視窗">原視窗</span>
+        <span v-if="entry.win.current" class="ws-chip" title="上一個視窗">原視窗</span>
         <span v-if="entry.win.minimized" class="ws-chip">已最小化</span>
         <span
           v-if="entry.win.otherMonitor"
           class="ws-chip"
-          title="在另一個螢幕上；Shift+Enter 可拉到這個螢幕"
+          title="拉到這個螢幕 (Shift + Enter)"
         >另一個螢幕</span>
         <span
           v-if="entry.win.elevated"
           class="ws-chip warn"
-          title="以系統管理員身分執行：可以切換，但無法自動貼上或搬移"
+          title="系統管理員視窗：無法貼上或搬移"
         >管理員</span>
         <span class="kbd ws-num" :class="{ blank: idx >= 9 }">{{ idx < 9 ? idx + 1 : '' }}</span>
       </button>

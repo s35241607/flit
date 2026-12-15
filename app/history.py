@@ -73,6 +73,31 @@ def _clip(value: Any) -> str:
     return str(value or "")[:MAX_FIELD_CHARS]
 
 
+MAX_TOOL_RECORDS = 60
+TOOL_KINDS = ("command", "read", "find", "grep", "write", "edit", "search", "other")
+TOOL_STATUSES = ("done", "failed", "denied", "blocked", "expired", "cancelled", "running", "asking")
+
+
+def _tools(value: Any) -> list[dict[str, str]]:
+    """What a turn with computer access did (agy_bridge.turn_tools): kind, tool name,
+    one-line summary and outcome, kept with the conversation on this machine."""
+    if not isinstance(value, list):
+        return []
+    out: list[dict[str, str]] = []
+    for item in value[:MAX_TOOL_RECORDS]:
+        if not isinstance(item, dict):
+            continue
+        kind = str(item.get("kind") or "")
+        status = str(item.get("status") or "")
+        out.append({
+            "kind": kind if kind in TOOL_KINDS else "other",
+            "tool": str(item.get("tool") or "")[:40],
+            "summary": str(item.get("summary") or "")[:200],
+            "status": status if status in TOOL_STATUSES else "done",
+        })
+    return out
+
+
 def append(record: dict[str, Any]) -> bool:
     conv = str(record.get("conv") or "").strip()
     assistant = _clip(record.get("assistant"))
@@ -91,6 +116,9 @@ def append(record: dict[str, Any]) -> bool:
         "assistant": assistant,
         "attachments": [str(a)[:200] for a in attachments][:20] if isinstance(attachments, list) else [],
     }
+    tools = _tools(record.get("tools"))
+    if tools:
+        clean["tools"] = tools
     path = history_dir() / f"{datetime.fromtimestamp(ts / 1000):%Y-%m}.jsonl"
     with _lock:
         with path.open("a", encoding="utf-8") as fh:

@@ -13,6 +13,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   motionLevel: 'full',
   ambientEffects: false,
   glassBackdrop: false,
+  computerIntroSeen: false,
   alwaysOnTop: true,
   hideOnBlur: true,
   hideAfterCopy: false,
@@ -46,6 +47,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
         '翻成繁體中文：The deployment rolled back due to a failing health check.',
         "潤飾成更專業的英文 Slack 訊息：sorry I'm late, traffic was crazy",
       ],
+      webSearch: false,
+      computerAccess: false,
+      workFolder: '',
     },
     {
       id: 'casual',
@@ -61,6 +65,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
         '用三句話解釋什麼是量子糾纏',
         '推薦三部適合週末放鬆看的高評價電影',
       ],
+      webSearch: false,
+      computerAccess: false,
+      workFolder: '',
     },
     {
       id: 'code',
@@ -76,6 +83,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
         'PostgreSQL 怎麼查目前鎖住的 query？',
         'Vue 3 watch 跟 watchEffect 什麼時候該用哪個？',
       ],
+      webSearch: false,
+      computerAccess: false,
+      workFolder: '',
     },
   ],
 }

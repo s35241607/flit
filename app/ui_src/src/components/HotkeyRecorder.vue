@@ -151,7 +151,7 @@ onUnmounted(() => {
           v-if="allowEmpty && modelValue && !recording"
           type="button"
           class="hk-clear"
-          title="停用此熱鍵"
+          title="停用"
           @click.stop="clearHotkey"
         >
           <X :size="12" />

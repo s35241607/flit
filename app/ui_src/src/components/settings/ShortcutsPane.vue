@@ -156,7 +156,7 @@ watch(menuCloseTick, () => (showTemplateMenu.value = false))
             <button
               type="button"
               class="token-pill"
-              title="自動 URL 編碼的搜尋關鍵字（適用一般搜尋框）"
+              title="關鍵字（URL 編碼）"
               @click="appendUrlToken('{q}')"
             >
               + {q} 搜尋詞
@@ -164,7 +164,7 @@ watch(menuCloseTick, () => (showTemplateMenu.value = false))
             <button
               type="button"
               class="token-pill"
-              title="原樣填入文字（適用 Jira 工單號、路徑等）"
+              title="原文（不編碼）"
               @click="appendUrlToken('{raw}')"
             >
               + {raw} 原文
@@ -193,7 +193,7 @@ watch(menuCloseTick, () => (showTemplateMenu.value = false))
           <button
             type="button"
             class="preview-open-btn"
-            title="在瀏覽器實際開啟測試"
+            title="開啟測試"
             @click="testOpenShortcut"
           >
             <ExternalLink :size="11" />

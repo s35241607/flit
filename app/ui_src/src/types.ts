@@ -223,6 +223,13 @@ export interface Preset {
   systemPrompt: string
   model: string
   starters: string[]
+  /** Claude Code may search the web when an answer needs current information (opt-in). */
+  webSearch?: boolean
+  /** Claude Code may run commands and change files in workFolder, each change approved
+   *  by the user (opt-in; never imported or exported). */
+  computerAccess?: boolean
+  /** Host-owned: set only through the native folder dialog (pick_work_folder). */
+  workFolder?: string
 }
 
 /** File types the agy CLI's view_file can read (Office binaries are not supported). */
@@ -328,6 +335,10 @@ export interface HistoryRecord {
   user: string
   assistant: string
   attachments?: string[]
+  /** The reply this record saves: the host attaches its tool calls (never the page). */
+  messageId?: string
+  /** Read back from history: what the turn did with computer access. */
+  tools?: { kind: ToolKind; tool: string; summary: string; status: ToolCallStatus }[]
 }
 
 export type HistoryTurn = HistoryRecord
@@ -368,6 +379,88 @@ export interface ChatMessage {
   timestamp: number
   /** User messages: what was actually sent, so the reply can be regenerated. */
   request?: { prompt: string; images?: ImageAttachment[] }
+  /** The reply's current web search step, until its text continues. */
+  activity?: SearchActivity
+  /** Web searches the reply made. */
+  searches?: number
+  /** Computer access: what the reply did (or tried), in order. */
+  tools?: ToolCall[]
+  /** Computer access: actions waiting for the user, oldest first. */
+  approvals?: PendingApproval[]
+}
+
+export type ToolKind = 'command' | 'read' | 'find' | 'grep' | 'write' | 'edit' | 'search' | 'other'
+export type ToolCallStatus =
+  | 'running'
+  | 'asking'
+  | 'done'
+  | 'failed'
+  | 'denied'
+  | 'blocked'
+  | 'expired'
+  | 'cancelled'
+
+/** One tool call of a reply, from the host's `tool_call` snapshots (shaped like AG-UI's
+ *  ToolCallStart / ToolCallResult; each event replaces the state of the same id). */
+export interface ToolCall {
+  id: string
+  name: string
+  kind: ToolKind
+  /** One line: the command, a path relative to the work folder, or the search query. */
+  summary: string
+  status: ToolCallStatus
+  /** Risk labels: network, outside, delete, install, config. */
+  labels: string[]
+  /** Why it was blocked: a tool_policy category, 'cli' or 'unapproved'. */
+  block: string
+  /** Allowed by an earlier "don't ask again in this conversation". */
+  remembered: boolean
+}
+
+/** What an approval card shows (tool_policy.describe): plain text only. */
+export interface ApprovalCardData {
+  kind: ToolKind
+  tool: string
+  command?: string
+  /** The model's own description of the command. */
+  note?: string
+  query?: string
+  pattern?: string
+  path?: string
+  preview?: string
+  truncated?: boolean
+  lines?: number
+  exists?: boolean
+  before?: string
+  after?: string
+  all?: boolean
+}
+
+/** An action waiting for the user (the host's `interrupt`, shaped like AG-UI's). */
+export interface PendingApproval {
+  interruptId: string
+  toolCallId: string
+  card: ApprovalCardData
+  labels: string[]
+  /** What "don't ask again in this conversation" would cover; '' when not offered. */
+  remember: '' | 'command' | 'edits' | 'search'
+  /** Epoch ms after which the host declines it by itself. */
+  expiresAt: number
+  /** The card's "don't ask again" box is ticked (Ctrl+Shift+Y reads it too). */
+  rememberChecked?: boolean
+  /** The answer is on its way to the host. */
+  sending?: boolean
+}
+
+/** One web search of a reply, from the host's `activity` events (shaped like AG-UI's
+ *  ActivitySnapshot: each event replaces the state of the same activity id). */
+export interface SearchActivity {
+  id: string
+  status: 'searching' | 'done' | 'failed'
+  /** The query the model searched for ('' until its input has streamed in). */
+  query: string
+  /** Links found; absent when unknown. */
+  resultCount?: number
 }
 
 /** Which backend runs a model; picked by the slug prefix (cc: / capi: / codex:). */
@@ -397,6 +490,10 @@ export interface ModelOption {
   /** Thinking-effort levels selectable as "<slug>@<effort>" (non-Antigravity engines). */
   efforts?: string[]
   defaultEffort?: string
+  /** Claude Code models: the installed CLI can search the web (new enough). */
+  webSearch?: boolean
+  /** Claude Code models: the installed CLI can ask Flit before each action (new enough). */
+  computerAccess?: boolean
 }
 
 /**
@@ -419,6 +516,8 @@ export interface AppSettings {
   ambientEffects: boolean
   /** Windows 11 acrylic behind the window background (App.vue asks the host via set_glass). */
   glassBackdrop: boolean
+  /** The one-time explanation of 操作電腦 has been read (host-kept, never imported). */
+  computerIntroSeen?: boolean
   alwaysOnTop: boolean
   hideOnBlur: boolean
   hideAfterCopy: boolean
@@ -451,7 +550,19 @@ export interface AppSettings {
 export type WindowMode = 'normal' | 'maximized' | 'fullscreen'
 
 export interface StreamEventPayload {
-  type: 'delta' | 'done' | 'error' | 'status' | 'cleared' | 'quota' | 'models' | 'plugins'
+  type:
+    | 'delta'
+    | 'done'
+    | 'error'
+    | 'status'
+    | 'cleared'
+    | 'quota'
+    | 'models'
+    | 'plugins'
+    | 'activity'
+    | 'tool_call'
+    | 'interrupt'
+    | 'interrupt_resolved'
   presetId: string
   messageId?: string
   text?: string
@@ -462,6 +573,26 @@ export interface StreamEventPayload {
   quota?: QuotaGroup[]
   models?: ModelOption[]
   plugins?: ExternalPluginMeta[]
+  /** activity: 'SEARCH' for a web search step */
+  activityType?: string
+  activityId?: string
+  content?: { status?: string; query?: string; resultCount?: number }
+  /** tool_call / interrupt / interrupt_resolved */
+  toolCallId?: string
+  toolCallName?: string
+  kind?: string
+  summary?: string
+  status?: string
+  labels?: string[]
+  block?: string
+  remembered?: boolean
+  interruptId?: string
+  reason?: string
+  card?: Partial<ApprovalCardData>
+  remember?: string
+  expiresAt?: number
+  /** interrupt_resolved: approved, denied, expired or cancelled */
+  outcome?: string
 }
 
 export interface HostActionPayload {
@@ -555,6 +686,27 @@ export interface PyWebViewApi {
   get_conversation: (conv: string) => Promise<HistoryTurn[]>
   delete_history: (conv: string) => Promise<{ ok: boolean; removed?: number; error?: string }>
   prewarm_preset: (presetId: string, modelOverride?: string) => Promise<void>
+  /** Turn the preset's web search on or off (saved by the host). */
+  set_web_search: (
+    presetId: string,
+    on: boolean
+  ) => Promise<{ ok: boolean; webSearch?: boolean; error?: string }>
+  /** Turn the preset's computer access on (needs a valid work folder) or off. */
+  set_computer_access: (
+    presetId: string,
+    on: boolean
+  ) => Promise<{ ok: boolean; computerAccess?: boolean; needsFolder?: boolean; error?: string }>
+  /** Choose the preset's work folder in the native folder dialog (saved at once). */
+  pick_work_folder: (
+    presetId: string
+  ) => Promise<{ ok: boolean; workFolder?: string; cancelled?: boolean; error?: string }>
+  /** The user's answer on an approval card (each interrupt id works once). */
+  resolve_interrupt: (
+    presetId: string,
+    interruptId: string,
+    approved: boolean,
+    remember: boolean
+  ) => Promise<{ ok: boolean; error?: string }>
   report_graphics: (kind: string, medianMs?: number) => Promise<void>
   save_settings: (settings: AppSettings) => Promise<
     {

@@ -40,6 +40,21 @@ def test_attachments_are_names_only_and_fields_are_clipped() -> None:
     assert all(isinstance(a, str) for a in turn["attachments"])
 
 
+def test_tool_calls_are_kept_cleaned() -> None:
+    tools = [
+        {"kind": "command", "tool": "PowerShell", "summary": "npm test", "status": "done"},
+        {"kind": "<script>", "tool": "Write", "summary": "x" * 500, "status": "weird"},
+        "not a record",
+    ]
+    history.append(_rec("a", "q", "ok", tools=tools))
+    history.append(_rec("a", "q2", "ok2", tools=[]))
+    first, second = history.get_conversation("a")
+    assert first["tools"][0] == tools[0]
+    assert first["tools"][1]["kind"] == "other" and first["tools"][1]["status"] == "done"
+    assert len(first["tools"][1]["summary"]) == 200 and len(first["tools"]) == 2
+    assert "tools" not in second
+
+
 def test_torn_line_does_not_hide_other_records() -> None:
     history.append(_rec("a", "q", "ok"))
     path = next(history.history_dir().glob("*.jsonl"))

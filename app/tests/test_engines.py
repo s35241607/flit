@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import json
+from typing import Any
+
 import pytest
 
 import engines
@@ -32,12 +35,164 @@ def test_split_effort() -> None:
 def test_claude_code_command_rejects_shell_characters(bad: str) -> None:
     with pytest.raises(ValueError):
         engines.claude_code_command("claude.cmd", bad)
+    with pytest.raises(ValueError):
+        engines.claude_code_command("claude.cmd", bad, caps=engines.SessionCaps(web_search=True))
 
 
 def test_claude_code_command_is_read_only() -> None:
     cmd = engines.claude_code_command("claude.cmd", "claude-sonnet-5-5[1m]", "low")
     assert cmd[cmd.index("--tools") + 1] == "Read"
     assert "--no-session-persistence" in cmd
+
+
+def test_claude_code_command_without_caps_is_unchanged() -> None:
+    assert engines.claude_code_command("claude.cmd", "claude-sonnet-5-5", "low") == [
+        "claude.cmd",
+        "-p",
+        "--input-format", "stream-json",
+        "--output-format", "stream-json",
+        "--verbose",
+        "--include-partial-messages",
+        "--model", "claude-sonnet-5-5",
+        "--effort", "low",
+        "--tools", "Read",
+        "--strict-mcp-config",
+        "--disable-slash-commands",
+        "--no-session-persistence",
+        "--settings", '{"disableAllHooks": true}',
+        "--system-prompt", engines.QUICK_SYSTEM_PROMPT,
+    ]
+
+
+def test_claude_code_command_with_web_search() -> None:
+    caps = engines.SessionCaps(web_search=True)
+    cmd = engines.claude_code_command("claude.cmd", "claude-haiku-5-5", "low", caps)
+    assert cmd[cmd.index("--tools") + 1] == "Read,WebSearch"
+    assert cmd[cmd.index("--allowedTools") + 1] == "WebSearch"
+    assert cmd[cmd.index("--permission-mode") + 1] == "dontAsk"
+    assert cmd[cmd.index("--permission-prompts") + 1] == "none"
+    assert "--restricted" in cmd
+    assert cmd[cmd.index("--system-prompt") + 1] == engines.SEARCH_SYSTEM_PROMPT
+    plain = engines.claude_code_command("claude.cmd", "claude-haiku-5-5", "low")
+    assert set(plain[:-1]) - {"Read"} <= set(cmd)  # everything else of a plain session stays
+    flags = " ".join(cmd[:-1])  # all but the prompt text
+    for never in ("WebFetch", "Bash", "PowerShell", "Write", "Edit", "bypassPermissions", "--dangerously"):
+        assert never not in flags
+    assert engines.claude_code_tools(caps) == ("Read", "WebSearch")
+    assert engines.claude_code_tools(engines.NO_CAPS) == ("Read",)
+
+
+def test_claude_code_command_with_computer_access(tmp_path_factory) -> None:
+    folder = str(tmp_path_factory.mktemp("work"))
+    caps = engines.SessionCaps(computer=True, work_folder=folder)
+    cmd = engines.claude_code_command("claude.cmd", "claude-haiku-5-5", "low", caps)
+    assert cmd[cmd.index("--tools") + 1] == "Read,Glob,Grep,Edit,Write,PowerShell"
+    assert cmd[cmd.index("--permission-prompt-tool") + 1] == "stdio"
+    assert "--restricted" in cmd
+    assert cmd[cmd.index("--add-dir") + 1] == str(engines_scratch())
+    # Nothing pre-approved, no mode that skips the user.
+    for never in ("--allowedTools", "--permission-mode", "--permission-prompts", "WebFetch", "Bash", "--dangerously"):
+        assert never not in cmd[:-1]
+    settings = json.loads(cmd[cmd.index("--settings") + 1])
+    assert settings["disableAllHooks"] is True
+    assert "Read(~/.ssh/**)" in settings["permissions"]["deny"]
+    prompt = cmd[cmd.index("--system-prompt") + 1]
+    assert folder in prompt and "WebSearch" not in prompt
+    # The reply language comes first: placed last, Haiku wrote the sentence before a tool
+    # call in English when a Chinese request quoted an English command (1 run in 3).
+    assert "language of the user's own words" in prompt.split("\n\n")[0]
+    assert engines.claude_code_tools(caps) == ("Read", "Glob", "Grep", "Edit", "Write", "PowerShell")
+
+    both = engines.SessionCaps(web_search=True, computer=True, work_folder=folder)
+    cmd = engines.claude_code_command("claude.cmd", "claude-haiku-5-5", "low", both)
+    # Searching joins the tools but is not pre-approved: each query goes to the user.
+    assert cmd[cmd.index("--tools") + 1].endswith(",WebSearch")
+    assert "--allowedTools" not in cmd and "dontAsk" not in cmd
+    assert "WebSearch" in cmd[cmd.index("--system-prompt") + 1]
+
+
+def engines_scratch():
+    from storage import get_scratch_dir
+
+    return get_scratch_dir()
+
+
+def test_computer_access_needs_a_newer_cli(tmp_path, monkeypatch) -> None:
+    exe = str(tmp_path / "claude.exe")
+    (tmp_path / "claude.exe").write_text("x")
+    monkeypatch.setattr(engines, "_claude_versions", {})
+    monkeypatch.setattr(engines.subprocess, "run", lambda *a, **k: _Version("2.1.300"))
+    assert engines.claude_code_supports_web_search(exe)
+    assert not engines.claude_code_supports_computer(exe)
+    monkeypatch.setattr(engines, "_claude_versions", {})
+    (tmp_path / "claude_code_version.json").unlink(missing_ok=True)
+    monkeypatch.setattr(engines.subprocess, "run", lambda *a, **k: _Version("2.1.337"))
+    assert engines.claude_code_supports_computer(exe)
+
+
+def test_parse_cli_version() -> None:
+    assert engines.parse_cli_version("2.1.337 (Claude Code)\n") == (2, 1, 337)
+    assert engines.parse_cli_version("claude") is None
+    assert engines.parse_cli_version("") is None
+
+
+class _Version:
+    def __init__(self, text: str) -> None:
+        self.stdout = text
+
+
+def test_claude_code_version_is_remembered_until_the_cli_changes(tmp_path, monkeypatch) -> None:
+    import os
+
+    exe = str(tmp_path / "claude.exe")
+    (tmp_path / "claude.exe").write_text("x")
+    runs: list[Any] = []
+    monkeypatch.setattr(engines, "_claude_versions", {})
+    monkeypatch.setattr(engines.subprocess, "run", lambda *a, **k: runs.append(a) or _Version("2.1.337 (Claude Code)"))
+    assert engines.claude_code_version(exe) == (2, 1, 337)
+    assert engines.claude_code_version(exe) == (2, 1, 337)
+    assert len(runs) == 1
+    # A restart reads it from disk without starting the CLI.
+    monkeypatch.setattr(engines, "_claude_versions", {})
+    monkeypatch.setattr(engines.subprocess, "run", lambda *a, **k: pytest.fail("ran the CLI"))
+    assert engines.claude_code_supports_web_search(exe)
+    # An update replaces the executable (new mtime): asked again.
+    os.utime(exe, (1_000_000, 1_000_000))
+    monkeypatch.setattr(engines.subprocess, "run", lambda *a, **k: _Version("2.1.100 (Claude Code)"))
+    assert engines.claude_code_version(exe) == (2, 1, 100)
+    assert not engines.claude_code_supports_web_search(exe)
+
+
+def test_failed_version_check_is_not_remembered(tmp_path, monkeypatch) -> None:
+    exe = str(tmp_path / "claude.exe")
+    (tmp_path / "claude.exe").write_text("x")
+    monkeypatch.setattr(engines, "_claude_versions", {})
+
+    def gone(*_a: Any, **_k: Any) -> Any:
+        raise OSError("gone")
+
+    monkeypatch.setattr(engines.subprocess, "run", gone)
+    assert not engines.claude_code_supports_web_search(exe)
+    monkeypatch.setattr(engines.subprocess, "run", lambda *a, **k: _Version("2.1.259"))
+    assert engines.claude_code_supports_web_search(exe)
+    assert not engines.claude_code_supports_web_search(None)
+
+
+def test_web_search_outcome_counts_links() -> None:
+    found = {
+        "query": "q",
+        "searchCount": 1,
+        "results": [
+            {"tool_use_id": "srvtoolu_1", "content": [{"title": "a", "url": "https://a"}, {"title": "b", "url": "https://b"}]},
+            "summary",
+        ],
+    }
+    assert engines.web_search_outcome(found) == 2
+    assert engines.web_search_outcome({"searchCount": 1, "results": ["no links"]}) == 0
+    # This turn's search budget was used up: no search ran.
+    assert engines.web_search_outcome({"searchCount": 0, "results": ["Web search was not performed: …"]}) is None
+    assert engines.web_search_outcome("Error: denied") is None
+    assert engines.web_search_outcome({"results": "x"}) is None
 
 
 def test_no_window_kwargs_hide_the_console() -> None:

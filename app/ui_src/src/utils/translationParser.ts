@@ -22,6 +22,11 @@ export function stripStreamingTags(raw: string): string {
     .replace(/\[\/(MAIN|ALT|ITEM)\]/gi, '')
 }
 
+/** Text with at least one letter or digit (any script). */
+function hasWords(text: string): boolean {
+  return /[\p{L}\p{N}]/u.test(text)
+}
+
 export function parseTranslation(raw: string): ParsedTranslation {
   const result: ParsedTranslation = {
     structured: false,
@@ -51,7 +56,8 @@ export function parseTranslation(raw: string): ParsedTranslation {
     const lang = (m[2] || '').trim()
     const text = (m[3] || '').trim()
     const note = (m[4] || '').trim()
-    if (!text) continue
+    // A placeholder ("...", "…") is no translation: the tag is left in the notes.
+    if (!hasWords(text)) continue
 
     const entry: TranslationEntry = { kind: tag, text, lang, note }
     if (tag === 'main' && !result.main) {
@@ -78,6 +84,7 @@ export function parseTranslation(raw: string): ParsedTranslation {
         text: (lm[3] || '').trim(),
         note: (lm[4] || '').trim(),
       }
+      if (!hasWords(entry.text)) continue
       if (tag === 'main' && !result.main) result.main = entry
       else if (tag === 'alt') result.alts.push(entry)
       else result.items.push(entry)

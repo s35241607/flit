@@ -34,6 +34,16 @@ const strips = new Map<number, HTMLElement>()
 /** The cell each strip was last sent to. */
 const targets = new Map<number, number>()
 const ready = ref(false)
+/** Columns whose strip is rolling now. At rest a column shows its digit as plain text:
+ *  a strip shifted by N × 1.25em lands on fractional pixels at most zoom levels, and
+ *  each digit then sat a little higher or lower than the next (110% looked crooked). */
+const rolling = ref(new Set<number>())
+function setRolling(key: number, on: boolean) {
+  const next = new Set(rolling.value)
+  if (on) next.add(key)
+  else next.delete(key)
+  rolling.value = next
+}
 
 function setStrip(key: number, el: unknown) {
   if (el instanceof HTMLElement) {
@@ -80,16 +90,22 @@ function sync(dir: number) {
       el.getAnimations().forEach((a) => a.cancel())
       el.style.transform = cellTransform(col.digit + 10)
       targets.set(col.key, col.digit + 10)
+      if (rolling.value.has(col.key)) setRolling(col.key, false)
       continue
     }
     if (((target % 10) + 10) % 10 === col.digit) continue
     const { from, to } = rollDigit(shownCell(el, target), target, col.digit, dir)
     el.getAnimations().forEach((a) => a.cancel())
     el.style.transform = cellTransform(to)
-    el.animate([{ transform: cellTransform(from) }, { transform: cellTransform(to) }], {
+    const anim = el.animate([{ transform: cellTransform(from) }, { transform: cellTransform(to) }], {
       duration,
       easing,
     })
+    const key = col.key
+    setRolling(key, true)
+    anim.onfinish = () => {
+      if (!el.getAnimations().some((a) => a !== anim && a.playState === 'running')) setRolling(key, false)
+    }
     targets.set(col.key, to)
   }
 }
@@ -117,12 +133,15 @@ onMounted(() => {
       v-for="col in cols"
       :key="col.key"
       class="rn-col"
-      :class="{ digit: col.digit >= 0 }"
+      :class="{ digit: col.digit >= 0, rolling: rolling.has(col.key) }"
       aria-hidden="true"
     >
-      <span v-if="col.digit >= 0" :ref="(el) => setStrip(col.key, el)" class="rn-strip">
-        <span v-for="n in ROLL_CELLS" :key="n" class="rn-cell">{{ (n - 1) % 10 }}</span>
-      </span>
+      <template v-if="col.digit >= 0">
+        <span :ref="(el) => setStrip(col.key, el)" class="rn-strip">
+          <span v-for="n in ROLL_CELLS" :key="n" class="rn-cell">{{ (n - 1) % 10 }}</span>
+        </span>
+        <span class="rn-still">{{ col.ch }}</span>
+      </template>
       <template v-else>{{ col.ch }}</template>
     </span>
   </span>
@@ -146,8 +165,23 @@ onMounted(() => {
 }
 
 .rn-col.digit {
+  position: relative;
   width: 1ch;
   text-align: center;
+}
+
+/* At rest: the digit as plain text, on the same line box as "%". */
+.rn-col.digit:not(.rolling) .rn-strip {
+  visibility: hidden;
+}
+
+.rn-still {
+  position: absolute;
+  inset: 0;
+}
+
+.rn-col.rolling .rn-still {
+  visibility: hidden;
 }
 
 .rn-strip,

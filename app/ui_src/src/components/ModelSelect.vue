@@ -301,7 +301,7 @@ defineExpose({ toggle, close, isOpen: open })
       type="button"
       class="msel"
       :class="[`msel--${variant}`, { open }]"
-      :title="variant === 'topbar' ? '切換模型與思考程度 (Ctrl+M · Ctrl+Shift+E 切換思考程度)' : undefined"
+      :title="variant === 'topbar' ? '模型 (Ctrl + M)\n思考強度 (Ctrl + Shift + E)' : undefined"
       :aria-expanded="open"
       aria-haspopup="dialog"
       @click.stop="toggle"

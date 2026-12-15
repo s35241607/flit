@@ -5,6 +5,7 @@ import json
 import re
 import logging
 import os
+import secrets
 import shutil
 import subprocess
 import threading
@@ -12,7 +13,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable
 
@@ -23,7 +24,13 @@ from engines import (
     ENGINE_CLAUDE_CODE,
     ENGINE_CODEX,
     ENGINE_GEMINI_API,
+    MAX_WEB_SEARCHES_PER_TURN,
+    NO_CAPS,
+    SessionCaps,
     claude_code_command,
+    claude_code_supports_computer,
+    claude_code_supports_web_search,
+    claude_code_tools,
     claude_code_user_envelope,
     codex_command,
     find_claude_executable,
@@ -34,7 +41,10 @@ from engines import (
     record_claude_rate_limit,
     split_effort,
     split_engine,
+    web_search_outcome,
 )
+import job_guard
+import tool_policy
 from storage import get_scratch_dir
 
 log = logging.getLogger("flit")
@@ -412,6 +422,23 @@ def _codex_transcript(history: list[tuple[str, str]]) -> str:
 
 # Abort a busy turn after this many seconds without any output from the CLI.
 STALL_TIMEOUT_S = 300
+# A request for the user's approval that gets no answer is declined after this long.
+APPROVAL_TIMEOUT_S = 300
+# Finished turns whose tool calls are kept for the history record (newest last).
+TOOL_RECORD_TURNS = 30
+TOOL_RECORDS_PER_TURN = 60
+
+# What the model is told when an action is not run (it then explains, see
+# engines.computer_system_prompt; "interrupt": true would end the turn instead).
+DECLINED_FOR_MODEL = (
+    "The user declined this action, so it was not run. Do not try it another way: tell the user "
+    "what you wanted to do and why, and let them decide."
+)
+EXPIRED_FOR_MODEL = (
+    "The user did not answer within 5 minutes, so this action was not run. Do not retry it: tell "
+    "the user what you wanted to do."
+)
+CANCELLED_FOR_MODEL = "The turn ended before the user answered, so this action was not run."
 # Replayed API / Codex history: most recent turns kept, attachments only in the newest.
 HISTORY_MAX_TURNS = 20
 _BUSY_ERROR = "目前這個主題仍在回覆中，請稍候或先點擊停止。"
@@ -442,6 +469,20 @@ def _trim_history(history: list[Any]) -> None:
 
 
 @dataclass
+class PendingApproval:
+    """A tool call waiting for the user (an `interrupt` the page shows as a card)."""
+
+    interrupt_id: str
+    request_id: str
+    tool_use_id: str
+    tool_name: str
+    tool_input: dict[str, Any]
+    message_id: str
+    remember: str
+    created: float = field(default_factory=time.monotonic)
+
+
+@dataclass
 class PresetSession:
     preset_id: str
     model: str
@@ -459,6 +500,33 @@ class PresetSession:
     last_assistant_text: str = ""
     # The user's text of the running turn, kept so a finished turn can join the transcript.
     current_user_text: str = ""
+    # What the session was started with (Claude Code only; see engines.SessionCaps).
+    caps: SessionCaps = NO_CAPS
+    # Set once the session is refused (system/init reported more than it was started
+    # with): nothing it prints afterwards is handled.
+    refused: bool = False
+    # The running turn, as streamed: its text (tool calls split it into segments) and
+    # its tool calls by id ({"name", "query"}; with computer access also kind, summary,
+    # status and whether Flit approved it).
+    turn_text: list[str] = field(default_factory=list)
+    turn_tool_calls: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # A tool call came after text: the next text starts a new paragraph.
+    pending_break: bool = False
+    # Computer access: the Job Object holding the CLI and everything it starts, and the
+    # tool calls waiting for the user by interrupt id. stdin_lock keeps a user message
+    # and a permission answer (different threads) from interleaving on the pipe.
+    job: Any = None
+    # The work folder as resolved when the session started (caps.work_folder is the
+    # setting, kept as is so a session is compared with the settings it came from).
+    work_dir: str = ""
+    approvals: dict[str, PendingApproval] = field(default_factory=dict)
+    approvals_lock: threading.Lock = field(default_factory=threading.Lock)
+    stdin_lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def reset_turn(self) -> None:
+        self.turn_text = []
+        self.turn_tool_calls = {}
+        self.pending_break = False
 
 
 # Inline (selection action) sessions rotate: "__inline__" is a fresh, pre-initialised
@@ -478,8 +546,9 @@ def _one_line(text: str, limit: int = 300) -> str:
 class TurnLog:
     """Logs each chat turn's outcome and timing from the events sent to the page.
     Records engine, model, timings and reply length; never the prompt or reply text.
-    Error messages are logged (one line, capped): they are Flit's own text or the
-    engine's stderr tail, which is what a failure report needs."""
+    Error messages are logged (one line, capped) when they are Flit's own text or the
+    engine's stderr tail, which is what a failure report needs; an error made of the
+    model's text, or from a session that searches or runs commands, by length only."""
 
     MAX_OPEN = 50
 
@@ -488,7 +557,9 @@ class TurnLog:
         self._stopped: list[str] = []
         self._lock = threading.Lock()
 
-    def start(self, message_id: str, preset_id: str, model: str) -> None:
+    def start(self, message_id: str, preset_id: str, model: str, private: bool = False) -> None:
+        """private: the turn's error text is logged by its length only (a session that
+        searches or runs commands reports queries, commands and paths in it)."""
         if not message_id:
             return
         with self._lock:
@@ -496,15 +567,36 @@ class TurnLog:
                 self._turns.pop(next(iter(self._turns)))
             self._turns[message_id] = {
                 "preset": preset_id, "model": model, "t0": time.perf_counter(), "first": None,
+                "private": private,
+                "searches": set(), "tools": set(), "blocked": set(),
+                "asked": 0, "approved": 0, "denied": 0, "expired": 0,
             }
 
     def observe(self, event: dict[str, Any]) -> None:
         kind = event.get("type")
-        if kind not in ("delta", "done", "error"):
+        if kind not in ("delta", "done", "error", "activity", "tool_call", "interrupt", "interrupt_resolved"):
             return
         mid = str(event.get("messageId") or "")
         with self._lock:
             turn = self._turns.get(mid)
+            if kind == "activity":
+                # Counted only: the query itself never goes to the log.
+                if turn is not None and event.get("activityType") == "SEARCH":
+                    turn["searches"].add(str(event.get("activityId") or ""))
+                return
+            if kind in ("tool_call", "interrupt", "interrupt_resolved"):
+                # Counted only: commands, paths and queries never go to the log.
+                if turn is not None:
+                    if kind == "tool_call":
+                        call_id = str(event.get("toolCallId") or "")
+                        turn["tools"].add(call_id)
+                        if event.get("status") == "blocked":
+                            turn["blocked"].add(call_id)
+                    elif kind == "interrupt":
+                        turn["asked"] += 1
+                    elif event.get("outcome") in ("approved", "denied", "expired"):
+                        turn[str(event["outcome"])] += 1
+                return
             if kind == "delta":
                 if turn is not None and turn["first"] is None:
                     turn["first"] = time.perf_counter() - turn["t0"]
@@ -516,13 +608,32 @@ class TurnLog:
         model = turn["model"] if turn else "?"
         took = f"{time.perf_counter() - turn['t0']:.2f}s" if turn else "?"
         first = f"{turn['first']:.2f}s" if turn and turn["first"] is not None else "-"
+        searches = f" searches={len(turn['searches'])}" if turn and turn["searches"] else ""
+        if turn and turn["tools"]:
+            searches += (
+                f" tools={len(turn['tools'])} asked={turn['asked']} approved={turn['approved']}"
+                f" denied={turn['denied']} blocked={len(turn['blocked'])}"
+                + (f" expired={turn['expired']}" if turn["expired"] else "")
+            )
         if kind == "done":
             log.info(
-                "chat turn ok [%s]: first_token=%s done=%s chars=%d",
-                model, first, took, len(str(event.get("text") or "")),
+                "chat turn ok [%s]: first_token=%s done=%s chars=%d%s",
+                model, first, took, len(str(event.get("text") or "")), searches,
             )
         else:
-            log.warning("chat turn failed [%s] after %s: %s", model, took, _one_line(str(event.get("error") or "")))
+            error = str(event.get("error") or "")
+            log.warning(
+                "chat turn failed [%s] after %s%s: %s",
+                model, took, searches,
+                f"({len(error)} chars, not logged)" if turn and turn.get("private") else _one_line(error),
+            )
+
+    def make_private(self, message_id: str | None) -> None:
+        """The turn's error is the model's own text: log its length only."""
+        with self._lock:
+            turn = self._turns.get(str(message_id or ""))
+            if turn is not None:
+                turn["private"] = True
 
     def stopped(self, preset_id: str) -> None:
         with self._lock:
@@ -569,6 +680,13 @@ class AgyBridge:
         self._transcripts: dict[str, list[tuple[str, str]]] = {}
         # Engine of each preset's latest chat turn: decides which history drop_last_turn edits.
         self._last_engine: dict[str, str] = {}
+        # Computer access: what the user allowed for the rest of a conversation
+        # (tool_policy.remember_key values; memory only, cleared with the conversation),
+        # kept with the powers and folder they were given for: a session started with
+        # other caps or in another folder never sees them (see _granted). And the tool
+        # calls of recently finished turns by message id, for the history record.
+        self._grants: dict[str, tuple[tuple[Any, ...], set[str]]] = {}
+        self._finished_tools: dict[str, list[dict[str, str]]] = {}
         self._inline_callbacks: dict[str, Callable[[str, str | None], None]] = {}
         self._inline_delta_callbacks: dict[str, Callable[[str], None]] = {}
         self._lock = threading.Lock()
@@ -618,46 +736,93 @@ class AgyBridge:
                 # A Flit that stays up for days never hits the startup purge again.
                 last_scratch_purge = now
                 _purge_stale_attachments()
-            minutes = self._idle_reclaim_minutes
-            cutoff = now - (minutes * 60.0) if minutes > 0 else float("-inf")
-            to_reap: list[PresetSession] = []
-            stalled: list[PresetSession] = []
-            with self._lock:
-                for pid, sess in list(self._sessions.items()):
-                    if sess.busy:
-                        # A turn with no output at all for this long is a hung CLI:
-                        # without this it stays busy forever and blocks hide-on-blur.
-                        if now - sess.last_activity > STALL_TIMEOUT_S:
-                            stalled.append(self._sessions.pop(pid))
-                        continue
-                    if pid == INLINE_STANDBY:
-                        # The single standby inline process is the selection-action fast
-                        # path; reclaiming it would bring back the ~3.6s cold start.
-                        continue
-                    if sess.last_activity < cutoff:
-                        to_reap.append(self._sessions.pop(pid))
-            for sess in stalled:
-                log.warning("turn stalled for %ss, aborting (%s)", STALL_TIMEOUT_S, sess.preset_id)
-                self._turn_finished(sess, False, "", "回覆逾時（超過 5 分鐘沒有任何進度），已中止。請再試一次。")
-                self._terminate_session(sess, auto_clean=self._auto_clean)
-            for sess in to_reap:
-                self._terminate_session(sess, auto_clean=self._auto_clean)
-                self._emit(
-                    {
-                        "type": "status",
-                        "presetId": sess.preset_id,
-                        "statusText": "idle",
-                    }
-                )
+            self._reap_once(now)
 
-    def _start_session(self, preset_id: str, model: str) -> PresetSession:
+    def _reap_once(self, now: float) -> None:
+        """One pass of the reaper: expire unanswered approvals, abort stalled turns and
+        end sessions idle past the reclaim time."""
+        minutes = self._idle_reclaim_minutes
+        cutoff = now - (minutes * 60.0) if minutes > 0 else float("-inf")
+        to_reap: list[PresetSession] = []
+        stalled: list[PresetSession] = []
+        waiting: list[PresetSession] = []
+        with self._lock:
+            for pid, sess in list(self._sessions.items()):
+                if sess.busy:
+                    if sess.approvals:
+                        # Waiting for the user is not a stall; the request itself
+                        # expires below.
+                        waiting.append(sess)
+                        continue
+                    # A turn with no output at all for this long is a hung CLI:
+                    # without this it stays busy forever and blocks hide-on-blur.
+                    if now - sess.last_activity > STALL_TIMEOUT_S:
+                        stalled.append(self._sessions.pop(pid))
+                    continue
+                if pid == INLINE_STANDBY:
+                    # The single standby inline process is the selection-action fast
+                    # path; reclaiming it would bring back the ~3.6s cold start.
+                    continue
+                if sess.last_activity < cutoff:
+                    to_reap.append(self._sessions.pop(pid))
+        for sess in waiting:
+            self._expire_approvals(sess, now)
+        for sess in stalled:
+            log.warning("turn stalled for %ss, aborting (%s)", STALL_TIMEOUT_S, sess.preset_id)
+            self._turn_finished(sess, False, "", "回覆逾時（超過 5 分鐘沒有任何進度），已中止。請再試一次。")
+            self._terminate_session(sess, auto_clean=self._auto_clean)
+        for sess in to_reap:
+            self._terminate_session(sess, auto_clean=self._auto_clean)
+            self._emit(
+                {
+                    "type": "status",
+                    "presetId": sess.preset_id,
+                    "statusText": "idle",
+                }
+            )
+
+    def _resolve_caps(self, model: str, caps: SessionCaps) -> SessionCaps:
+        """The caps a session for `model` really gets: only Claude Code takes any, and
+        each only from a CLI new enough for it. The first check may run
+        `claude --version`, so call this outside self._lock. The work folder is checked
+        when the session starts (_start_session), so a bad one fails the turn with its
+        reason instead of quietly running without computer access."""
+        if caps == NO_CAPS or split_engine(model)[0] != ENGINE_CLAUDE_CODE:
+            return NO_CAPS
+        exe = find_claude_executable()
+        if caps.web_search and not claude_code_supports_web_search(exe):
+            caps = replace(caps, web_search=False)
+        if caps.computer and not claude_code_supports_computer(exe):
+            caps = replace(caps, computer=False, work_folder="")
+        if not caps.computer and caps.work_folder:
+            caps = replace(caps, work_folder="")
+        if caps.computer:
+            # The folder check and deny rules run in _start_session under self._lock;
+            # resolving the protected folders they need (~20-40 ms) happens here.
+            tool_policy.warm_cache()
+        return caps
+
+    def _start_session(self, preset_id: str, model: str, caps: SessionCaps = NO_CAPS) -> PresetSession:
         engine, raw_model = split_engine(model)
+        if engine != ENGINE_CLAUDE_CODE or preset_id in (INLINE_STANDBY, INLINE_RUN):
+            # Selection-toolbar runs never get capabilities.
+            caps = NO_CAPS
+        cwd = str(get_scratch_dir())
+        work_dir = ""
+        if caps.computer:
+            # Checked again at every start: the folder may have been moved, deleted or
+            # turned into a link since it was picked.
+            work_dir, reason = tool_policy.validate_work_folder(caps.work_folder)
+            if not work_dir:
+                raise RuntimeError(f"操作電腦無法開始：{reason}。請到 設定 → 主題 重新選擇工作資料夾。")
+            cwd = work_dir
         if engine == ENGINE_CLAUDE_CODE:
             exe = find_claude_executable()
             if not exe:
                 raise RuntimeError("找不到 Claude Code（claude）。請先安裝：npm i -g @anthropic-ai/claude-code")
             alias, effort = split_effort(raw_model or "claude-sonnet-5-5")
-            cmd = claude_code_command(exe, alias or "claude-sonnet-5-5", effort)
+            run_caps = replace(caps, work_folder=work_dir) if caps.computer else caps
+            cmd = claude_code_command(exe, alias or "claude-sonnet-5-5", effort, run_caps)
         elif engine == ENGINE_AGY:
             agy = find_agy_executable()
             if not agy:
@@ -691,24 +856,53 @@ class AgyBridge:
 
         env = os.environ.copy()
         env["PYTHONUTF8"] = "1"
+        if caps.web_search:
+            # Counted per turn by the CLI; a search past it returns "not performed".
+            env["CLAUDE_CODE_MAX_WEB_SEARCHES_PER_SESSION"] = str(MAX_WEB_SEARCHES_PER_TURN)
+        if caps.computer:
+            # Commands do not see secret-looking environment variables (API keys,
+            # tokens), and cannot keep running in the background after a turn.
+            env["CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"] = "1"
+            env["CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"] = "1"
 
-        self._last_spawn_at = time.monotonic()
-        proc = subprocess.Popen(
-            cmd,
+        popen_args: dict[str, Any] = dict(
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            cwd=str(get_scratch_dir()),
+            cwd=cwd,
             text=True,
             encoding="utf-8",
             errors="replace",
             bufsize=1,
             env=env,
-            creationflags=CREATE_NO_WINDOW,
             startupinfo=_hidden_startupinfo(),
         )
+        self._last_spawn_at = time.monotonic()
+        job = None
+        if caps.computer:
+            # Everything the session starts lives in one Job Object: stop, clear, idle
+            # reclaim or Flit exiting end the whole tree, and it cannot use the clipboard.
+            # No job, no session: running commands without it is not an option.
+            try:
+                job = job_guard.SessionJob()
+                proc = job_guard.popen_in_job(cmd, job, creationflags=CREATE_NO_WINDOW, **popen_args)
+            except OSError as exc:
+                if job is not None:
+                    job.close()
+                log.warning("computer access session not started: job object failed (%s)", exc.__class__.__name__)
+                raise RuntimeError("無法建立程序管制（Windows Job Object），為了安全沒有啟動操作電腦。") from exc
+        else:
+            proc = subprocess.Popen(cmd, creationflags=CREATE_NO_WINDOW, **popen_args)
 
-        session = PresetSession(preset_id=preset_id, model=model, proc=proc, engine=engine)
+        session = PresetSession(
+            preset_id=preset_id, model=model, proc=proc, engine=engine, caps=caps, job=job, work_dir=work_dir
+        )
+        # (Callers hold self._lock.) "Allow for this conversation" holds for the powers
+        # and folder it was given in: a session started with others, also after a stop,
+        # an idle reclaim or a crash left no live session to compare with, drops it.
+        entry = self._grants.get(preset_id)
+        if entry is not None and entry[0] != self._grant_scope(session):
+            del self._grants[preset_id]
         threading.Thread(
             target=self._read_stderr,
             args=(session,),
@@ -775,6 +969,12 @@ class AgyBridge:
         session.busy = False
         session.current_message_id = None
         session.turn_start_time = 0.0
+        if session.caps.computer:
+            # A request still waiting is moot once its turn is over.
+            for pending in self._take_approvals(session):
+                self._settle(session, pending, "cancelled")
+            self._keep_tool_records(msg_id, session.turn_tool_calls)
+        session.reset_turn()
 
         self._inline_delta_callbacks.pop(msg_id or "", None)
         cb = self._inline_callbacks.pop(msg_id or "", None)
@@ -843,27 +1043,488 @@ class AgyBridge:
                 err_msg = res.get("error") or f"執行未成功（狀態：{status}）"
                 self._turn_finished(session, False, "", err_msg)
 
+    def _claude_text(self, session: PresetSession, text: str) -> None:
+        if session.pending_break:
+            # Text after a tool call is a new paragraph, not a continuation of the
+            # sentence before the call.
+            session.pending_break = False
+            text = "\n\n" + text
+        session.turn_text.append(text)
+        self._turn_delta(session, text)
+
+    def _emit_activity(self, session: PresetSession, activity_id: str, content: dict[str, Any]) -> None:
+        """A search step of the running turn, shaped like AG-UI's ActivitySnapshot (each
+        event replaces the previous state of the same activity)."""
+        if session.preset_id in (INLINE_STANDBY, INLINE_RUN) or not session.current_message_id:
+            return
+        self._emit(
+            {
+                "type": "activity",
+                "presetId": session.preset_id,
+                "messageId": session.current_message_id,
+                "activityType": "SEARCH",
+                "activityId": activity_id,
+                "content": content,
+            }
+        )
+
+    def _claude_tool_call(self, session: PresetSession, block: dict[str, Any]) -> None:
+        """A tool call, seen first as its stream block starts (no input yet) and again
+        as a whole once its input is complete."""
+        tool_id = str(block.get("id") or "")
+        if not tool_id:
+            return
+        name = str(block.get("name") or "")
+        if session.caps.computer:
+            tool_input = block.get("input")
+            fresh = tool_id not in session.turn_tool_calls
+            call = self._computer_call(session, tool_id, name, tool_input if isinstance(tool_input, dict) else {})
+            if fresh or call.pop("described", False):
+                self._emit_tool_call(session, tool_id, call)
+            return
+        call = session.turn_tool_calls.get(tool_id)
+        if call is None:
+            call = session.turn_tool_calls[tool_id] = {"name": name, "query": ""}
+            if session.turn_text:
+                session.pending_break = True
+        if name != "WebSearch":
+            return
+        tool_input = block.get("input")
+        query = str(tool_input.get("query") or "") if isinstance(tool_input, dict) else ""
+        if query:
+            call["query"] = _one_line(query, 200)
+        self._emit_activity(session, tool_id, {"status": "searching", "query": call["query"]})
+
+    def _claude_tool_results(self, session: PresetSession, event: dict[str, Any]) -> None:
+        blocks = [
+            b for b in ((event.get("message") or {}).get("content") or [])
+            if isinstance(b, dict) and b.get("type") == "tool_result"
+        ]
+        for block in blocks:
+            tool_id = str(block.get("tool_use_id") or "")
+            call = session.turn_tool_calls.get(tool_id)
+            if session.caps.computer:
+                if call is not None and not self._computer_tool_result(session, tool_id, call, block):
+                    return  # the session was ended
+                continue
+            if call is None or call["name"] != "WebSearch":
+                continue
+            content: dict[str, Any] = {"status": "done", "query": call["query"]}
+            if block.get("is_error"):
+                content["status"] = "failed"
+            elif len(blocks) == 1:
+                # tool_use_result describes the event's only result (with several it
+                # would be unclear which one, and the count is left out).
+                count = web_search_outcome(event.get("tool_use_result"))
+                if count is None:
+                    content["status"] = "failed"
+                else:
+                    content["resultCount"] = count
+            self._emit_activity(session, tool_id, content)
+
+    def _check_claude_init(self, session: PresetSession, event: dict[str, Any]) -> None:
+        """A session with capabilities must report exactly what it was started with: no
+        tool beyond its list; for web search alone the dontAsk permission mode; with
+        computer access the default mode (every change asks), the work folder as its
+        directory and no MCP server. Anything else (a CLI that ignores a flag, say) ends
+        the session before the model acts."""
+        if session.caps == NO_CAPS or session.refused:
+            return
+        caps = session.caps
+        expected = set(claude_code_tools(caps))
+        tools = event.get("tools")
+        reported = {str(t) for t in tools} if isinstance(tools, list) else None
+        mode = str(event.get("permissionMode") or "")
+        if caps.computer:
+            cwd = str(event.get("cwd") or "")
+            servers = event.get("mcp_servers")
+            mode_ok = mode == "default"
+            place_ok = bool(cwd) and tool_policy.same_path(cwd, session.work_dir) and not servers
+        else:
+            mode_ok = not caps.web_search or mode == "dontAsk"
+            place_ok = True
+        if reported is not None and reported <= expected and mode_ok and place_ok:
+            return
+        extra = sorted(reported - expected) if reported is not None else ["(no tool list)"]
+        log.warning(
+            "claude code session refused: unexpected tools %s, permission mode %s or folder/MCP (%s)",
+            ",".join(extra) or "-", mode or "?", session.preset_id,
+        )
+        session.refused = True
+        self._forget_grants(session)
+        if session.busy and session.current_message_id:
+            self._turn_finished(
+                session, False, "",
+                "Claude Code 回報的工具或權限和 Flit 啟動它時指定的不同，為了安全已停止這次回覆。"
+                "請更新 Flit，或先關閉這個主題的網路搜尋與操作電腦。",
+            )
+        # The stdout reader then ends and drops the session (see _read_stdout).
+        self._terminate_session(session, auto_clean=self._auto_clean)
+
+    # ------------------------------------------------------------------ #
+    # Computer access: tool calls, approvals (Claude Code only)
+    # ------------------------------------------------------------------ #
+
+    def _computer_call(
+        self, session: PresetSession, tool_id: str, name: str, tool_input: dict[str, Any]
+    ) -> dict[str, Any]:
+        """The record of one tool call of the running turn, created on first sight (a
+        stream block start, the complete assistant message or a permission request,
+        whichever comes first) and described once its input is known."""
+        call = session.turn_tool_calls.get(tool_id)
+        if call is None:
+            call = session.turn_tool_calls[tool_id] = {
+                "name": name, "query": "", "kind": tool_policy.tool_kind(name), "summary": "",
+                "status": "running", "approved": False, "labels": [], "block": "",
+                "messageId": session.current_message_id or "",
+            }
+            if session.turn_text:
+                session.pending_break = True
+        if tool_input and not call["summary"]:
+            call["summary"] = tool_policy.summary(name, tool_input, session.work_dir)
+            if name == "WebSearch":
+                call["query"] = call["summary"]
+            if name == "PowerShell":
+                # Kept to catch a command Flit would block that the CLI ran without
+                # asking (see _computer_tool_result).
+                call["policyBlocked"] = tool_policy.command_verdict(str(tool_input.get("command") or "")).blocked
+            call["described"] = True
+        return call
+
+    def _emit_tool_call(self, session: PresetSession, tool_id: str, call: dict[str, Any]) -> None:
+        """One tool call's state, shaped like AG-UI's ToolCallStart/ToolCallResult but
+        sent as snapshots: each event replaces the previous state of the same call."""
+        call.pop("described", None)
+        message_id = call.get("messageId") or session.current_message_id
+        if not message_id or session.preset_id in (INLINE_STANDBY, INLINE_RUN):
+            return
+        self._emit(
+            {
+                "type": "tool_call",
+                "presetId": session.preset_id,
+                "messageId": message_id,
+                "toolCallId": tool_id,
+                "toolCallName": call["name"],
+                "kind": call["kind"],
+                "summary": call["summary"],
+                "status": call["status"],
+                "labels": list(call.get("labels") or []),
+                "block": call.get("block") or "",
+                "remembered": bool(call.get("remembered")),
+            }
+        )
+
+    def _computer_tool_result(
+        self, session: PresetSession, tool_id: str, call: dict[str, Any], block: dict[str, Any]
+    ) -> bool:
+        """Record a tool call's result. A change, a search or a command Flit would block
+        that ran although Flit never allowed it means the CLI did not ask as it was
+        started to: the session ends at once (returns False)."""
+        failed = bool(block.get("is_error"))
+        needs_flit = call["name"] in ("Write", "Edit", "WebSearch") or bool(call.get("policyBlocked"))
+        if not failed and needs_flit and not call.get("approved"):
+            log.warning(
+                "claude code ran %s without Flit's approval; session ended (%s)", call["name"], session.preset_id
+            )
+            session.refused = True
+            self._forget_grants(session)
+            call["status"] = "blocked"
+            call["block"] = "unapproved"
+            self._emit_tool_call(session, tool_id, call)
+            if session.busy and session.current_message_id:
+                self._turn_finished(
+                    session, False, "",
+                    "Claude Code 執行了沒有經過你允許的動作，為了安全已結束這個工作階段並停止它啟動的所有程式。"
+                    "請檢查工作資料夾，並更新 Flit 或 Claude Code。",
+                )
+            self._terminate_session(session, auto_clean=self._auto_clean)
+            return False
+        if call["status"] in ("running", "asking"):
+            call["status"] = "failed" if failed else "done"
+            self._emit_tool_call(session, tool_id, call)
+        return True
+
+    def _claude_permission_denied(self, session: PresetSession, event: dict[str, Any]) -> None:
+        """The CLI refused a call by itself (outside the folder, a deny rule)."""
+        if not session.caps.computer:
+            return
+        tool_id = str(event.get("tool_use_id") or "")
+        if not tool_id:
+            return
+        call = self._computer_call(session, tool_id, str(event.get("tool_name") or ""), {})
+        call["status"] = "blocked"
+        call["block"] = "cli"
+        self._emit_tool_call(session, tool_id, call)
+
+    def _write_control(self, session: PresetSession, response: dict[str, Any]) -> None:
+        line = json.dumps({"type": "control_response", "response": response}, ensure_ascii=False)
+        with session.stdin_lock:
+            try:
+                stdin = session.proc.stdin
+                if stdin and not stdin.closed:
+                    stdin.write(line + "\n")
+                    stdin.flush()
+            except (OSError, ValueError):
+                log.debug("permission answer not delivered (%s)", session.preset_id)
+
+    def _answer_permission(
+        self, session: PresetSession, request_id: str, allow: bool, message: str = "",
+        tool_input: dict[str, Any] | None = None,
+    ) -> None:
+        # An allow repeats the input exactly as evaluated and shown, so what runs is
+        # what the user saw; Flit never changes it or takes the CLI's suggested rules.
+        response = (
+            {"behavior": "allow", "updatedInput": tool_input or {}}
+            if allow else {"behavior": "deny", "message": message or DECLINED_FOR_MODEL}
+        )
+        self._write_control(session, {"subtype": "success", "request_id": request_id, "response": response})
+
+    def _claude_control_request(self, session: PresetSession, event: dict[str, Any]) -> None:
+        request_id = event.get("request_id")
+        request = event.get("request")
+        if not isinstance(request_id, str) or not request_id or len(request_id) > 200:
+            return  # nothing to answer to
+        if not isinstance(request, dict) or request.get("subtype") != "can_use_tool":
+            self._write_control(
+                session, {"subtype": "error", "request_id": request_id, "error": "Not supported by Flit."}
+            )
+            return
+        caps = session.caps
+        tool_name = str(request.get("tool_name") or "")
+        raw_input = request.get("input")
+        tool_input: dict[str, Any] = raw_input if isinstance(raw_input, dict) else {}
+        tool_id = str(request.get("tool_use_id") or "") or f"req-{request_id[:40]}"
+        if not caps.computer or not session.busy or not session.current_message_id:
+            self._answer_permission(session, request_id, False, "Not available in this session.")
+            return
+        blocked_path = request.get("blocked_path")
+        verdict = tool_policy.evaluate(
+            tool_name, tool_input, session.work_dir,
+            blocked_path if isinstance(blocked_path, str) else "", claude_code_tools(caps),
+        )
+        call = self._computer_call(session, tool_id, tool_name, tool_input)
+        call["labels"] = list(verdict.labels)
+        if verdict.blocked:
+            call["status"] = "blocked"
+            call["block"] = verdict.category
+            reason = tool_policy.BLOCK_REASONS_FOR_MODEL.get(verdict.category, "Flit does not allow it")
+            self._answer_permission(
+                session, request_id, False,
+                f"Flit blocked this action because {reason}. It was not run, and no Flit setting "
+                "allows it. Do not try it another way: tell the user what you wanted to do and why.",
+            )
+            self._emit_tool_call(session, tool_id, call)
+            return
+        remember = tool_policy.remember_key(tool_name, tool_input, verdict)
+        if self._granted(session, remember):
+            call.update(status="running", approved=True, remembered=True)
+            if tool_name in tool_policy.FILE_WRITE_TOOLS:
+                self._forget_commands(session)
+            self._answer_permission(session, request_id, True, tool_input=tool_input)
+            self._emit_tool_call(session, tool_id, call)
+            return
+        pending = PendingApproval(
+            interrupt_id=secrets.token_urlsafe(12), request_id=request_id, tool_use_id=tool_id,
+            tool_name=tool_name, tool_input=tool_input, message_id=session.current_message_id,
+            remember=remember,
+        )
+        with session.approvals_lock:
+            session.approvals[pending.interrupt_id] = pending
+        call["status"] = "asking"
+        self._emit_tool_call(session, tool_id, call)
+        # Shaped like AG-UI's interrupt: the run waits here until the page resolves it.
+        self._emit(
+            {
+                "type": "interrupt",
+                "presetId": session.preset_id,
+                "messageId": pending.message_id,
+                "interruptId": pending.interrupt_id,
+                "reason": "tool_call",
+                "toolCallId": tool_id,
+                "toolCallName": tool_name,
+                "card": tool_policy.describe(tool_name, tool_input, session.work_dir),
+                "labels": list(verdict.labels),
+                "remember": remember.split(":", 1)[0] if remember else "",
+                "expiresAt": int((time.time() + APPROVAL_TIMEOUT_S) * 1000),
+            }
+        )
+
+    @staticmethod
+    def _grant_scope(session: PresetSession) -> tuple[Any, ...]:
+        return (session.caps, session.work_dir)
+
+    def _granted(self, session: PresetSession, key: str) -> bool:
+        if not key:
+            return False
+        with self._lock:
+            entry = self._grants.get(session.preset_id)
+            return entry is not None and entry[0] == self._grant_scope(session) and key in entry[1]
+
+    def _grant(self, session: PresetSession, key: str) -> None:
+        scope = self._grant_scope(session)
+        with self._lock:
+            entry = self._grants.get(session.preset_id)
+            if entry is None or entry[0] != scope:
+                entry = self._grants[session.preset_id] = (scope, set())
+            entry[1].add(key)
+
+    def _forget_commands(self, session: PresetSession) -> None:
+        """A file was changed: a remembered command may now run other code (a test
+        suite's conftest.py, package.json scripts, a build script it calls), so each
+        remembered command asks again."""
+        with self._lock:
+            entry = self._grants.get(session.preset_id)
+            if entry is not None:
+                entry[1].difference_update([k for k in entry[1] if k.startswith("command:")])
+
+    def _forget_grants(self, session: PresetSession) -> None:
+        with self._lock:
+            self._grants.pop(session.preset_id, None)
+
+    def _claude_control_cancel(self, session: PresetSession, event: dict[str, Any]) -> None:
+        """The CLI no longer needs an answer (its turn was interrupted)."""
+        request_id = event.get("request_id")
+        with session.approvals_lock:
+            gone = [p for p in session.approvals.values() if p.request_id == request_id]
+            for p in gone:
+                session.approvals.pop(p.interrupt_id, None)
+        for p in gone:
+            self._settle(session, p, "cancelled", answer=False)
+
+    def _take_approvals(self, session: PresetSession) -> list[PendingApproval]:
+        with session.approvals_lock:
+            pending = list(session.approvals.values())
+            session.approvals.clear()
+        return pending
+
+    def _settle(
+        self, session: PresetSession, pending: PendingApproval, outcome: str,
+        remember: bool = False, answer: bool = True,
+    ) -> None:
+        """Answer the CLI for a request taken out of session.approvals, and tell the page.
+        outcome: approved, denied, expired or cancelled."""
+        call = session.turn_tool_calls.get(pending.tool_use_id)
+        if answer:
+            if outcome == "approved":
+                if pending.tool_name in tool_policy.FILE_WRITE_TOOLS:
+                    self._forget_commands(session)
+                if remember and pending.remember:
+                    self._grant(session, pending.remember)
+                if call is not None:
+                    call["approved"] = True  # before the CLI can report a result
+                self._answer_permission(session, pending.request_id, True, tool_input=pending.tool_input)
+            else:
+                message = {"denied": DECLINED_FOR_MODEL, "expired": EXPIRED_FOR_MODEL}.get(outcome, CANCELLED_FOR_MODEL)
+                self._answer_permission(session, pending.request_id, False, message)
+        session.last_activity = time.monotonic()  # the stall clock restarts from the answer
+        self._emit(
+            {
+                "type": "interrupt_resolved",
+                "presetId": session.preset_id,
+                "messageId": pending.message_id,
+                "interruptId": pending.interrupt_id,
+                "toolCallId": pending.tool_use_id,
+                "outcome": outcome,
+            }
+        )
+        if call is not None and call["status"] == "asking":
+            call["status"] = {"approved": "running", "denied": "denied", "expired": "expired"}.get(outcome, "cancelled")
+            self._emit_tool_call(session, pending.tool_use_id, call)
+
+    def _expire_approvals(self, session: PresetSession, now: float) -> None:
+        with session.approvals_lock:
+            old = [p for p in session.approvals.values() if now - p.created > APPROVAL_TIMEOUT_S]
+            for p in old:
+                session.approvals.pop(p.interrupt_id, None)
+        for p in old:
+            self._settle(session, p, "expired")
+
+    def resolve_interrupt(
+        self, preset_id: str, interrupt_id: str, approved: bool, remember: bool = False
+    ) -> dict[str, Any]:
+        """The user's answer to an approval card. Each interrupt id works once; anything
+        unknown, already answered or from a session that has ended is refused (and the
+        CLI then never gets an allow for it)."""
+        with self._lock:
+            session = self._sessions.get(preset_id)
+        pending = None
+        if session is not None and not session.refused:
+            with session.approvals_lock:
+                pending = session.approvals.pop(interrupt_id, None)
+        if session is None or pending is None:
+            return {"ok": False, "error": "這個請求已經結束或失效。"}
+        self._settle(session, pending, "approved" if approved is True else "denied", remember=remember is True)
+        return {"ok": True}
+
+    def _keep_tool_records(self, message_id: str | None, calls: dict[str, dict[str, Any]]) -> None:
+        if not message_id or not calls:
+            return
+        records = [
+            {"kind": str(c.get("kind") or ""), "tool": str(c.get("name") or ""),
+             "summary": str(c.get("summary") or ""), "status": str(c.get("status") or "")}
+            for c in list(calls.values())[:TOOL_RECORDS_PER_TURN]
+        ]
+        with self._lock:
+            self._finished_tools[message_id] = records
+            while len(self._finished_tools) > TOOL_RECORD_TURNS:
+                self._finished_tools.pop(next(iter(self._finished_tools)))
+
+    def turn_tools(self, message_id: str) -> list[dict[str, str]]:
+        """The tool calls of a finished turn with computer access (for its history record)."""
+        with self._lock:
+            return list(self._finished_tools.get(str(message_id or ""), []))
+
     def _handle_claude_code_event(self, session: PresetSession, event: dict[str, Any]) -> None:
+        if session.refused:
+            if event.get("type") == "control_request" and isinstance(event.get("request_id"), str):
+                # Never leave a request open, even from a session being ended.
+                self._answer_permission(session, event["request_id"], False, "This session was ended.")
+            return
         ev_type = event.get("type")
         if ev_type == "rate_limit_event":
             record_claude_rate_limit(event.get("rate_limit_info") or {})
             return
+        if ev_type == "control_request":
+            self._claude_control_request(session, event)
+            return
+        if ev_type == "control_cancel_request":
+            self._claude_control_cancel(session, event)
+            return
+        if ev_type == "system":
+            if event.get("subtype") == "init":
+                self._check_claude_init(session, event)
+            elif event.get("subtype") == "permission_denied":
+                self._claude_permission_denied(session, event)
+            return
         if ev_type == "stream_event":
             inner = event.get("event") or {}
-            if inner.get("type") == "content_block_delta":
+            if inner.get("type") == "content_block_start":
+                block = inner.get("content_block") or {}
+                if isinstance(block, dict) and block.get("type") == "tool_use":
+                    self._claude_tool_call(session, block)
+            elif inner.get("type") == "content_block_delta":
                 delta = inner.get("delta") or {}
                 if delta.get("type") == "text_delta" and delta.get("text"):
-                    self._turn_delta(session, delta["text"])
+                    self._claude_text(session, delta["text"])
         elif ev_type == "assistant":
             content = (event.get("message") or {}).get("content") or []
             texts = [c.get("text", "") for c in content if isinstance(c, dict) and c.get("type") == "text"]
             if any(texts):
                 session.last_assistant_text = "".join(texts)
+            for block in content:
+                if isinstance(block, dict) and block.get("type") == "tool_use":
+                    self._claude_tool_call(session, block)
+        elif ev_type == "user":
+            self._claude_tool_results(session, event)
         elif ev_type == "result":
             if not session.busy:
                 return
             ok = event.get("subtype") == "success" and not event.get("is_error")
             text = str(event.get("result") or "")
+            if ok and session.turn_tool_calls and session.turn_text:
+                # `result` holds only the text after the last tool call; the reply on
+                # screen (and so in the transcript) is every segment.
+                text = "".join(session.turn_text)
             usage = event.get("usage") or {}
             tokens = None
             if usage:
@@ -874,7 +1535,13 @@ class AgyBridge:
             if ok:
                 self._turn_finished(session, True, text, "", tokens or None)
             else:
-                raw = text or session.last_assistant_text or "; ".join(map(str, event.get("errors") or []))
+                # `result` of a failed turn is the CLI's or the API's error; the last
+                # assistant text is the model's own words (logged by length only).
+                raw = text
+                if not raw and session.last_assistant_text:
+                    raw = session.last_assistant_text
+                    self._turn_log.make_private(session.current_message_id)
+                raw = raw or "; ".join(map(str, event.get("errors") or []))
                 self._turn_finished(
                     session, False, "", friendly_claude_code_error(raw or "Claude Code 執行失敗")
                 )
@@ -905,6 +1572,10 @@ class AgyBridge:
         except Exception:
             log.exception("stdout reader failed (%s)", session.engine)
         finally:
+            if session.job is not None:
+                # The CLI is gone: nothing it started may outlive it.
+                session.job.terminate()
+                session.job.close()
             if session.busy and session.current_message_id:
                 err_tail = "\n".join(session.stderr_lines[-5:]).strip()
                 err_final = err_tail or "背景 AI 程序意外中斷，請再試一次。"
@@ -933,11 +1604,21 @@ class AgyBridge:
             line = claude_code_user_envelope(payload_text)
         else:
             line = json.dumps({"event": "user", "message": {"content": payload_text}}, ensure_ascii=False)
-        session.proc.stdin.write(line + "\n")
-        session.proc.stdin.flush()
+        with session.stdin_lock:  # a permission answer may be written from another thread
+            session.proc.stdin.write(line + "\n")
+            session.proc.stdin.flush()
 
-    def _build_initial_instructions(self, system_prompt: str, engine: str = ENGINE_AGY) -> str:
-        if engine == ENGINE_CLAUDE_CODE:
+    def _build_initial_instructions(
+        self, system_prompt: str, engine: str = ENGINE_AGY, caps: SessionCaps = NO_CAPS
+    ) -> str:
+        if engine == ENGINE_CLAUDE_CODE and caps.computer:
+            return self._computer_instructions(system_prompt)
+        if engine == ENGINE_CLAUDE_CODE and caps.web_search:
+            tool_line = (
+                "Use the Read tool only for local files the user attaches (images, PDF or text), and "
+                "WebSearch only when the answer needs current information."
+            )
+        elif engine == ENGINE_CLAUDE_CODE:
             tool_line = "Only use the Read tool if the user attaches local files (images, PDF or text) to inspect."
         elif engine == ENGINE_CODEX:
             tool_line = "Only read files from disk if the user attaches local files to inspect; never modify anything."
@@ -956,38 +1637,60 @@ class AgyBridge:
             parts.append(f"[Persona / Theme Instructions]\n{system_prompt.strip()}")
         return "\n\n".join(parts)
 
-    def prewarm(self, preset_id: str, system_prompt: str, model: str) -> None:
+    @staticmethod
+    def _computer_instructions(system_prompt: str) -> str:
+        parts = [
+            "[Flit Mode Instructions]\n"
+            "You are running inside Flit's quick window with access to the user's work folder, as "
+            "described in your system prompt: the user approves each command and file change. Files "
+            "the user attaches (images, PDF or text) are in Flit's attachment folder; read them with "
+            "the Read tool."
+        ]
+        if system_prompt.strip():
+            parts.append(f"[Persona / Theme Instructions]\n{system_prompt.strip()}")
+        return "\n\n".join(parts)
+
+    def prewarm(self, preset_id: str, system_prompt: str, model: str, caps: SessionCaps = NO_CAPS) -> None:
         """Spawn the background agy.exe process ahead of time so auth and CLI
         initialization finish before the user sends a message, with zero LLM
-        round-trip and without blocking send_message."""
+        round-trip and without blocking send_message. An idle process started for
+        another model or other caps is replaced (its transcript replays later)."""
         _ = system_prompt
         if split_engine(model)[0] not in (ENGINE_AGY, ENGINE_CLAUDE_CODE):
             return  # API / Codex runs have no long-lived process to warm
 
         def _worker() -> None:
+            caps_now = self._resolve_caps(model, caps)
             # _emit and _terminate_session block (UI-thread Invoke / proc.wait), so
             # they must run after the lock is released: the UI thread takes the same
             # lock in has_active_streams() and would deadlock against them.
             stale: PresetSession | None = None
+            started = True
             with self._lock:
                 existing = self._sessions.get(preset_id)
                 already_warm = False
                 if existing and existing.proc.poll() is None:
                     if existing.busy:
                         return
-                    if existing.model == model:
+                    if existing.model == model and existing.caps == caps_now:
                         existing.last_activity = time.monotonic()
                         already_warm = True
                     else:
                         stale = self._sessions.pop(preset_id, None)
+                        if existing.caps != caps_now:
+                            # "Allow for this conversation" was given for other powers
+                            # or another folder.
+                            self._grants.pop(preset_id, None)
                 if not already_warm:
                     try:
-                        self._sessions[preset_id] = self._start_session(preset_id, model)
+                        self._sessions[preset_id] = self._start_session(preset_id, model, caps_now)
                     except Exception:
-                        return
+                        started = False
 
             if stale is not None:
                 self._terminate_session(stale, auto_clean=self._auto_clean)
+            if not started:
+                return
 
             self._emit(
                 {
@@ -1518,10 +2221,11 @@ class AgyBridge:
         auto_clean: bool = True,
         gemini_api_key: str = "",
         images: list[dict[str, Any]] | None = None,
+        caps: SessionCaps = NO_CAPS,
     ) -> None:
         img_list = images or []
         engine = split_engine(model)[0]
-        self._turn_log.start(message_id, preset_id, model)
+        self._turn_log.start(message_id, preset_id, model, private=caps != NO_CAPS)
         self._last_engine[preset_id] = engine
         if engine == ENGINE_CLAUDE_API:
             self._send_via_claude_api(preset_id, message_id, text, system_prompt, model, img_list)
@@ -1544,21 +2248,32 @@ class AgyBridge:
 
         def _dispatch() -> None:
             try:
+                caps_now = self._resolve_caps(model, caps)
                 stale: PresetSession | None = None
+                start_error: Exception | None = None
                 with self._lock:
                     session = self._sessions.get(preset_id)
                     need_new = (
                         session is None
                         or session.proc.poll() is not None
                         or session.model != model
+                        or session.caps != caps_now
                     )
                     if need_new:
                         stale = self._sessions.pop(preset_id, None)
-                        session = self._start_session(preset_id, model)
-                        self._sessions[preset_id] = session
+                        if stale is not None and stale.caps != caps_now:
+                            self._grants.pop(preset_id, None)
+                        try:
+                            session = self._start_session(preset_id, model, caps_now)
+                            self._sessions[preset_id] = session
+                        except Exception as exc:
+                            start_error = exc
                 if stale is not None:
                     # Outside the lock: proc.wait() can take seconds.
                     self._terminate_session(stale, auto_clean=auto_clean)
+                if start_error is not None:
+                    raise start_error
+                assert session is not None
 
                 saved_files = _save_temp_attachments(img_list)
 
@@ -1581,7 +2296,9 @@ class AgyBridge:
                     if not session.first_turn_sent:
                         with self._lock:
                             earlier = list(self._transcripts.get(preset_id) or [])
-                        payload_text = self._build_initial_instructions(system_prompt, session.engine)
+                        payload_text = self._build_initial_instructions(
+                            system_prompt, session.engine, session.caps
+                        )
                         if earlier:
                             payload_text += f"\n\n[Conversation so far]\n{_codex_transcript(earlier)}"
                         payload_text += f"\n\n[User Message]\n{user_block}"
@@ -1589,6 +2306,7 @@ class AgyBridge:
                     else:
                         payload_text = user_block
 
+                    session.reset_turn()
                     session.busy = True
                     session.current_message_id = message_id
                     session.current_user_text = text
@@ -1703,6 +2421,7 @@ class AgyBridge:
                         session is not None
                         and session.proc.poll() is None
                         and session.model == model
+                        and session.caps == NO_CAPS  # the selection toolbar never searches
                         and not session.busy
                     )
                     if not usable:
@@ -1741,6 +2460,7 @@ class AgyBridge:
                         + f"\n\n[Inline Replacement Task]\n{prompt_text}"
                     )
                     session.first_turn_sent = True
+                    session.reset_turn()
                     session.busy = True
                     session.current_message_id = msg_id
                     session.turn_start_time = time.perf_counter()
@@ -1781,6 +2501,9 @@ class AgyBridge:
     def _terminate_session(self, session: PresetSession, auto_clean: bool) -> None:
         session.busy = False
         session.current_message_id = None
+        for pending in self._take_approvals(session):
+            # The process is going away: no answer, the card just closes.
+            self._settle(session, pending, "cancelled", answer=False)
         cid = session.conversation_id
         for tmp_file in session.temp_files:
             try:
@@ -1794,6 +2517,9 @@ class AgyBridge:
                 session.proc.stdin.close()
         except Exception:
             pass
+        if session.job is not None:
+            # The CLI and every program it started, at once.
+            session.job.terminate()
         try:
             if session.proc.poll() is None:
                 session.proc.terminate()
@@ -1803,6 +2529,8 @@ class AgyBridge:
                     session.proc.kill()
         except Exception:
             pass
+        if session.job is not None:
+            session.job.close()
         if auto_clean and cid:
             clean_conversation_async(cid)
 
@@ -1827,6 +2555,7 @@ class AgyBridge:
         with self._lock:
             self._transcripts.pop(preset_id, None)
             self._last_engine.pop(preset_id, None)
+            self._grants.pop(preset_id, None)
         self.stop_generation(preset_id, auto_clean=auto_clean)
 
     def drop_last_turn(self, preset_id: str, auto_clean: bool = True) -> bool:
@@ -1889,6 +2618,7 @@ class AgyBridge:
         with self._lock:
             self._transcripts.clear()
             self._last_engine.clear()
+            self._grants.clear()
             codex_procs = list(self._codex_procs.values())
             self._codex_procs.clear()
             self._api_busy.clear()

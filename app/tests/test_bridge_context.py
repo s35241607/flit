@@ -93,7 +93,7 @@ def test_failed_cli_turn_is_not_kept(bridge: AgyBridge) -> None:
 def test_new_process_replays_earlier_turns(bridge: AgyBridge, monkeypatch: pytest.MonkeyPatch) -> None:
     bridge._transcripts["casual"] = [("user", "第一題"), ("assistant", "第一答")]
     fresh = PresetSession(preset_id="casual", model="gemini-4-hydrogen-low", proc=_FakeProc())  # type: ignore[arg-type]
-    monkeypatch.setattr(bridge, "_start_session", lambda _p, _m: fresh)
+    monkeypatch.setattr(bridge, "_start_session", lambda *_a: fresh)
     bridge.send_message("casual", "m2", "第二題", "", "gemini-4-hydrogen-low")
     assert fresh.proc.written.wait(5)  # type: ignore[attr-defined]
     payload = json.loads(fresh.proc.stdin.getvalue().splitlines()[0])["message"]["content"]  # type: ignore[attr-defined]
