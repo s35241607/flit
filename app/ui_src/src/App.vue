@@ -11,11 +11,14 @@ import {
   Globe,
   History,
   LaptopMinimal,
+  ChevronDown,
+  FolderSync,
+  Power,
+  FolderOpen,
   FileAudio,
   FileCode2,
   FileText,
   FileVideo,
-  Paperclip,
   Minus,
   Moon,
   Palette,
@@ -73,6 +76,7 @@ import { stopSpeaking, toggleSpeak } from './utils/tts'
 import { installTooltips, releaseTooltip } from './utils/tooltip'
 import { DEFAULT_SELECTION_ACTIONS, DEFAULT_WEB_SHORTCUTS } from './utils/webShortcuts'
 import { searchActivityFrom, webSearchAvailability, webSearchInertReason } from './utils/webSearch'
+import { placeStep } from './utils/replySteps'
 import {
   APPROVAL_ARM_MS,
   anyApprovalSending,
@@ -145,7 +149,39 @@ const isMultiline = ref(false)
 const showSettings = ref(false)
 const modelSelectRef = ref<InstanceType<typeof ModelSelect> | null>(null)
 const showSkinMenu = ref(false)
-const showHistory = ref(false)
+// 對話紀錄 sidebar: beside the chat when the window is wide enough (remembered in
+// settings.historySidebar), else over it as a drawer that closes like a menu. Wide
+// enough in layout pixels: at 150% zoom a 740px window lays out 493px, and the title
+// bar beside a docked sidebar would no longer fit.
+const HISTORY_DOCK_MIN_WIDTH = 700
+const viewportWidth = ref(window.innerWidth)
+const historyDocked = computed(
+  () => viewportWidth.value / ((settings.value.uiZoom || 100) / 100) >= HISTORY_DOCK_MIN_WIDTH
+)
+const historyOverlay = ref(false)
+const showHistory = computed(() =>
+  historyDocked.value ? settings.value.historySidebar !== false : historyOverlay.value
+)
+const activeConversationId = computed(() => conversationIdByPreset[activePreset.value.id] ?? null)
+
+/** The chat on screen named as its 對話紀錄 row is: by its first question, on one line. */
+const conversationTitle = computed(() => {
+  const first = currentMessages.value.find((m) => m.role === 'user')
+  if (!first) return ''
+  const text = (first.content || '').replace(/\s+/g, ' ').trim().slice(0, 80)
+  return text || (first.images?.length ? '（附件）' : '')
+})
+
+/** A cut title shows its whole text as a hint; one that fits has none. Set on hover,
+ *  before the hint layer (utils/tooltip.ts, on the document) reads it. */
+function hintIfCut(e: PointerEvent) {
+  const el = e.currentTarget as HTMLElement
+  if (el.scrollWidth > el.clientWidth + 1) el.title = el.textContent?.trim() ?? ''
+  else el.removeAttribute('title')
+}
+function handleViewportResize() {
+  viewportWidth.value = window.innerWidth
+}
 const showShortcuts = ref(false)
 const historyPanelRef = ref<InstanceType<typeof HistoryPanel> | null>(null)
 const pendingSelection = ref('')
@@ -229,7 +265,18 @@ const computerTitle = computed(() => {
     : '操作電腦：關 (Ctrl + Shift + D)'
 })
 const showComputerIntro = ref(false)
+const computerMenuOpen = ref(false)
 let togglingComputer = false
+
+// The menu belongs to the button it opened from: it closes when that button goes away.
+watch([computerOn, () => activePreset.value?.id, isStreaming], () => {
+  computerMenuOpen.value = false
+})
+
+async function turnComputerOffFromMenu() {
+  computerMenuOpen.value = false
+  await setComputerAccess(false)
+}
 
 async function toggleComputerAccess() {
   if (!activePreset.value || isStreaming.value || togglingComputer) return
@@ -310,6 +357,7 @@ async function setComputerAccess(on: boolean, retried = false): Promise<void> {
 }
 
 async function changeWorkFolder() {
+  computerMenuOpen.value = false
   const preset = activePreset.value
   if (!preset || isStreaming.value || togglingComputer) return
   const folder = await pickWorkFolder(preset.id)
@@ -691,7 +739,7 @@ watch(showSettings, (open) => {
   if (open) {
     modelSelectRef.value?.close()
     showSkinMenu.value = false
-    showHistory.value = false
+    historyOverlay.value = false
   }
 })
 
@@ -841,28 +889,78 @@ function jumpToLatest() {
   el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
 }
 
-// Room left above a streaming reply where following stops: clears the top edge fade
-// (.qc-edge-fade) so the reply's first line is read in full.
+// Room left above the latest question when it is pinned at the top: clears the top edge
+// fade (.qc-edge-fade) so its first line is read in full.
 const REPLY_TOP_GAP = 28
 
-/** The scrollTop at which the streaming reply's start reaches the top of the canvas;
- *  Infinity when nothing streams. */
+/** Layout-pixel offset of `child` from the top of the canvas content: offsets, not
+ *  client rects, so neither the UI zoom nor a bubble's arrival transform skews it. */
+function offsetInCanvas(el: HTMLElement, child: HTMLElement): number {
+  let y = 0
+  let node: HTMLElement | null = child
+  while (node && node !== el) {
+    y += node.offsetTop
+    node = node.offsetParent as HTMLElement | null
+  }
+  return y
+}
+
+/** The latest question: the last user message of the conversation. */
+function latestQuestion(el: HTMLElement): HTMLElement | null {
+  const asked = el.querySelectorAll<HTMLElement>('.messages-list > .msg-block.user')
+  return asked[asked.length - 1] ?? null
+}
+
+// The latest question can always be scrolled to the top of the canvas, the reply then
+// growing down from under it (like Claude; DESIGN.md "Chat Scrolling"): the last message
+// gets a min-height that makes the room a short reply leaves. A floor, not a spacer, so
+// the canvas does not shrink when a reply's steps fold or its bars go, and the question
+// stays put. Set on the element itself (MessageBubble binds no style).
+let floorEl: HTMLElement | null = null
+
+function fitTurnFloor(el: HTMLElement) {
+  const last = el.querySelector('.messages-list')?.lastElementChild as HTMLElement | null
+  if (floorEl && floorEl !== last) floorEl.style.minHeight = ''
+  floorEl = null
+  const question = latestQuestion(el)
+  if (!last || !question) return
+  const below = parseFloat(getComputedStyle(el).paddingBottom) + parseFloat(getComputedStyle(last).marginBottom)
+  const floor = el.clientHeight - REPLY_TOP_GAP - (below || 0) - (last.offsetTop - question.offsetTop)
+  last.style.minHeight = floor > 0 ? `${Math.floor(floor)}px` : ''
+  floorEl = last
+}
+
+let canvasObserver: ResizeObserver | null = null
+watch(chatScrollRef, (el) => {
+  canvasObserver?.disconnect()
+  if (!el || typeof ResizeObserver === 'undefined') return
+  canvasObserver ??= new ResizeObserver(() => {
+    if (chatScrollRef.value) fitTurnFloor(chatScrollRef.value)
+  })
+  canvasObserver.observe(el)
+})
+onUnmounted(() => canvasObserver?.disconnect())
+
+/** The scrollTop that keeps the latest question at the top of the canvas while its
+ *  reply streams; Infinity when nothing streams. */
 function followLimit(el: HTMLElement): number {
   const reply = el.querySelector<HTMLElement>('.msg-block[data-streaming]')
   if (!reply) return Infinity
-  const top = reply.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop
-  return Math.max(0, top - REPLY_TOP_GAP)
+  const anchor = latestQuestion(el) ?? reply
+  return Math.max(0, offsetInCanvas(el, anchor) - REPLY_TOP_GAP)
 }
 
 /** Keep the newest text in view. `force` (a sent message, a switched preset) goes to the
- *  bottom. Otherwise only a canvas already near the bottom follows, and only until the
- *  streaming reply's start reaches the top: past that the reply grows below the fold, so
- *  a long answer can be read from its first line while it streams (the jump button
- *  appears). A user who scrolls down past that point keeps following the newest text. */
+ *  bottom, which puts the latest question at the top (fitTurnFloor). Otherwise only a
+ *  canvas already near the bottom follows, and only while the question stays at the top:
+ *  past that the reply grows below the fold, so a long answer can be read from its first
+ *  line while it streams (the jump button appears). A user who scrolls down past that
+ *  point keeps following the newest text. */
 function scrollToBottom(force = false) {
   nextTick(() => {
     const el = chatScrollRef.value
     if (!el) return
+    fitTurnFloor(el)
     if (force) {
       el.scrollTop = el.scrollHeight
       awayFromBottom.value = false
@@ -908,19 +1006,19 @@ function selectPreset(id: string) {
 
 
 // Sliding highlights (full motion; CSS hides them otherwise): one box stretches between
-// preset tabs, another glides between rows of the / palette.
+// the rail's preset buttons, another glides between rows of the / palette.
 //
-// The tab box is a rubber band: its left and right edges spring on their own, and the edge
-// on the side it moves toward leaves 70ms before the other (.lead-right / .lead-left).
-// It sits in a zero-width track at the strip's start, so both offsets count from there
-// (right = -(tab's right edge)) and the strip's own width, which changes with the window
-// and the model name beside it, never moves it. offsetLeft / offsetWidth are in the same
-// zoomed layout space as the box, so it stays right at any UI zoom.
+// The preset box is a rubber band: its top and bottom edges spring on their own, and the
+// edge on the side it moves toward leaves 70ms before the other (.lead-down / .lead-up).
+// It sits in a zero-size track at the list's start, so both offsets count from there
+// (bottom = -(button's bottom edge)) and the list's own height, which changes with the
+// window, never moves it. offsetTop / offsetHeight are in the same zoomed layout space as
+// the box, so it stays right at any UI zoom.
 const presetStripRef = ref<HTMLElement | null>(null)
 const tabIndicatorRef = ref<HTMLElement | null>(null)
 const tabIndicatorReady = ref(false)
 let tabObserver: ResizeObserver | null = null
-let tabLeft = 0
+let tabTop = 0
 
 function updateTabIndicator() {
   const box = tabIndicatorRef.value
@@ -929,20 +1027,19 @@ function updateTabIndicator() {
     tabIndicatorReady.value = false
     return
   }
-  const left = tab.offsetLeft
+  const top = tab.offsetTop
   const first = !tabIndicatorReady.value
-  box.classList.toggle('lead-right', !first && left > tabLeft)
-  box.classList.toggle('lead-left', !first && left < tabLeft)
-  box.style.left = `${left}px`
-  box.style.right = `${-(left + tab.offsetWidth)}px`
-  box.style.top = `${tab.offsetTop}px`
-  box.style.height = `${tab.offsetHeight}px`
-  tabLeft = left
+  box.classList.toggle('lead-down', !first && top > tabTop)
+  box.classList.toggle('lead-up', !first && top < tabTop)
+  box.style.top = `${top}px`
+  box.style.bottom = `${-(top + tab.offsetHeight)}px`
+  box.style.left = `${tab.offsetLeft}px`
+  box.style.width = `${tab.offsetWidth}px`
+  tabTop = top
   tabIndicatorReady.value = true
 }
 
-// A tab changes size when its busy dot appears or the zoom changes, and that moves the
-// tabs after it, so every tab is observed.
+// A button moves when the zoom changes, so every one is observed.
 function observePresetTabs() {
   const strip = presetStripRef.value
   if (!strip || typeof ResizeObserver === 'undefined') return
@@ -952,9 +1049,9 @@ function observePresetTabs() {
 }
 
 // Full motion: after a switch the new preset's content slides in from the side of its
-// tab (the new tab to the right: from the right). Cleared once it has played, and by a
+// rail button (a preset further down: from below). Cleared once it has played, and by a
 // send, so the first message of a conversation does not slide in with it.
-const presetSlide = ref<'' | 'left' | 'right'>('')
+const presetSlide = ref<'' | 'up' | 'down'>('')
 let presetSlideTimer = 0
 
 watch(
@@ -965,7 +1062,7 @@ watch(
     const from = ids.indexOf(old)
     const to = ids.indexOf(id)
     if (from < 0 || to < 0) return
-    presetSlide.value = to > from ? 'right' : 'left'
+    presetSlide.value = to > from ? 'down' : 'up'
     window.clearTimeout(presetSlideTimer)
     presetSlideTimer = window.setTimeout(() => (presetSlide.value = ''), 600)
   }
@@ -1069,6 +1166,17 @@ async function saveExport(title: string, turns: ExportTurn[], presetName: string
   showToast(res.ok ? `已匯出「${res.name}」` : res.error || '匯出失敗')
 }
 
+/** A reply table as a CSV file (MessageBubble's CSV button), with a BOM: without it
+ *  Excel reads UTF-8 as the ANSI code page and garbles Chinese. */
+async function saveTableCsv(csv: string) {
+  const d = new Date()
+  const two = (n: number) => String(n).padStart(2, '0')
+  const stamp = `${d.getFullYear()}${two(d.getMonth() + 1)}${two(d.getDate())}-${two(d.getHours())}${two(d.getMinutes())}`
+  const res = await callApi('save_text_file', `Flit-表格-${stamp}.csv`, `\ufeff${csv}`)
+  if (!res || res.cancelled) return
+  showToast(res.ok ? `已存成「${res.name}」` : res.error || '存檔失敗')
+}
+
 /** /export: the active chat as Markdown (local tool cards and failed replies left out). */
 async function handleExport() {
   flushDeltas()
@@ -1126,8 +1234,9 @@ function turnsToMessages(turns: HistoryTurn[]): ChatMessage[] {
   return out
 }
 
-/** Continue a saved conversation: its turns fill the chat and become the engine's context. */
-async function continueConversation(conv: string, presetId: string) {
+/** Continue a saved conversation: its turns fill the chat and become the engine's context.
+ *  `quiet`: picked in the sidebar, where the chat changing is answer enough (no toast). */
+async function continueConversation(conv: string, presetId: string, quiet = false) {
   const pid = settings.value.presets.some((p) => p.id === presetId) ? presetId : activePreset.value.id
   if (streamingByPreset[pid]) {
     showToast('這個主題仍在回覆中，請稍候或先停止')
@@ -1144,13 +1253,13 @@ async function continueConversation(conv: string, presetId: string) {
   messagesByPreset[pid] = turnsToMessages(res.turns)
   conversationIdByPreset[pid] = conv // new turns join the same saved conversation
   warmStateByPreset[pid] = 'idle'
-  showHistory.value = false
+  historyOverlay.value = false
   if (settings.value.activePresetId !== pid) selectPreset(pid)
   else {
     scrollToBottom(true)
     focusInput()
   }
-  showToast(`已載入 ${res.turns.length} 則問答，可以接著問`)
+  if (!quiet) showToast(`已載入 ${res.turns.length} 則問答，可以接著問`)
 }
 
 function saveTurnToHistory(pid: string, reply: ChatMessage) {
@@ -1171,22 +1280,29 @@ function saveTurnToHistory(pid: string, reply: ChatMessage) {
     assistant: reply.content,
     attachments: user.images?.map((a) => a.name),
     messageId: reply.id,
-  })
+  }).then(() => historyPanelRef.value?.refresh())
 }
 
 function toggleHistory() {
-  showHistory.value = !showHistory.value
   showSkinMenu.value = false
   modelSelectRef.value?.close()
+  if (!historyDocked.value) {
+    historyOverlay.value = !historyOverlay.value
+    return
+  }
+  const open = settings.value.historySidebar === false
+  settings.value.historySidebar = open
+  void callApi('set_history_sidebar', open)
 }
 
-function useHistoryText(text: string) {
-  showHistory.value = false
-  inputText.value = text
-  void nextTick(() => {
-    resizeTextarea()
-    focusInput()
-  })
+/** A click on a row of the 對話紀錄 sidebar: that conversation takes over the chat. */
+function openHistoryConversation(conv: string, presetId: string) {
+  if (conv === conversationIdByPreset[presetId] && messagesByPreset[presetId]?.length) {
+    if (settings.value.activePresetId !== presetId) selectPreset(presetId)
+    historyOverlay.value = false
+    return
+  }
+  void continueConversation(conv, presetId, true)
 }
 
 function openMarkdownLink(url: string) {
@@ -1490,8 +1606,13 @@ function speakLatestReply() {
 const HIDDEN_FLUSH_MS = 1000
 const pendingDeltas = new Map<ChatMessage, string>()
 const pendingFinish = new Map<ChatMessage, () => void>()
-// Searches a reply has finished, by activity id (parallel searches finish in any order).
-const searchesDone = new WeakMap<ChatMessage, Set<string>>()
+
+/** Where a step happens in a reply: after all of its text so far, shown or still
+ *  buffered (utils/replySteps.ts). */
+function noteStep(target: ChatMessage, kind: 'search' | 'tool', id: string) {
+  const at = target.content.length + (pendingDeltas.get(target)?.length ?? 0)
+  target.steps = placeStep(target.steps, { kind, id, at })
+}
 let deltaTimer = 0
 let revealFrame = 0
 let lastRevealAt = 0
@@ -1621,12 +1742,10 @@ function handleStreamEvent(payload: StreamEventPayload) {
     // A web search step: shown in the reply until its text goes on.
     const activity = searchActivityFrom(payload)
     if (activity && target?.streaming) {
-      if (activity.status === 'done') {
-        const done = searchesDone.get(target) ?? new Set<string>()
-        done.add(activity.id)
-        searchesDone.set(target, done)
-        target.searches = done.size
-      }
+      noteStep(target, 'search', activity.id)
+      const list = target.searchSteps || []
+      const i = list.findIndex((s) => s.id === activity.id)
+      target.searchSteps = i < 0 ? [...list, activity] : list.map((s, k) => (k === i ? activity : s))
       target.activity = activity
     }
     return
@@ -1635,6 +1754,7 @@ function handleStreamEvent(payload: StreamEventPayload) {
     // Computer access: a snapshot of one tool call (replaces its earlier state).
     const call = toolCallFrom(payload)
     if (call && target) {
+      if (target.streaming) noteStep(target, 'tool', call.id)
       target.tools = upsertToolCall(target.tools, call)
       if (call.status !== 'asking' && target.approvals?.some((a) => a.toolCallId === call.id)) {
         target.approvals = target.approvals.filter((a) => a.toolCallId !== call.id)
@@ -1757,7 +1877,7 @@ function handleHostAction(payload: HostActionPayload) {
     return
   }
   if (payload.type === 'openSettings') {
-    showHistory.value = false
+    historyOverlay.value = false
     showSettings.value = true
     return
   }
@@ -1918,6 +2038,11 @@ function handleTopbarMousedown(e: MouseEvent) {
   titlePress = { x: e.screenX, y: e.screenY }
   window.addEventListener('mousemove', watchTitleDrag)
   window.addEventListener('mouseup', endTitlePress)
+}
+
+/** The 對話紀錄 sidebar's header row stands in the title bar's line and moves the window too. */
+function handleSidebarMousedown(e: MouseEvent) {
+  if ((e.target as HTMLElement).closest('.hp-head')) handleTopbarMousedown(e)
 }
 
 function watchTitleDrag(e: MouseEvent) {
@@ -2087,7 +2212,7 @@ function handleGlobalKeydown(e: KeyboardEvent) {
     showShortcuts.value = !showShortcuts.value
     if (showShortcuts.value) {
       showSkinMenu.value = false
-      showHistory.value = false
+      historyOverlay.value = false
       modelSelectRef.value?.close()
     }
     return
@@ -2105,11 +2230,12 @@ function handleGlobalKeydown(e: KeyboardEvent) {
     } else if (showSkinMenu.value) {
       showSkinMenu.value = false
       focusInput()
-    } else if (showHistory.value) {
-      if (!historyPanelRef.value?.handleEscape()) {
-        showHistory.value = false
-        focusInput()
-      }
+    } else if (computerMenuOpen.value) {
+      computerMenuOpen.value = false
+      focusInput()
+    } else if (historyOverlay.value && !historyDocked.value) {
+      historyOverlay.value = false
+      focusInput()
     } else if (showSettings.value) {
       handleCloseSettings()
     } else if (windowSwitcher.active.value) {
@@ -2283,6 +2409,11 @@ function handleGlobalKeydown(e: KeyboardEvent) {
       e.preventDefault()
       flashHint('clear')
       handleClear()
+      return
+    }
+    if (e.key.toLowerCase() === 'h' && !showSettings.value) {
+      e.preventDefault()
+      toggleHistory()
     }
   }
 }
@@ -2300,7 +2431,8 @@ function handleGlobalWheel(e: WheelEvent) {
 
 function handleWindowClick() {
   if (showSkinMenu.value) showSkinMenu.value = false
-  if (showHistory.value) showHistory.value = false
+  if (computerMenuOpen.value) computerMenuOpen.value = false
+  if (historyOverlay.value) historyOverlay.value = false
 }
 
 async function initBridge() {
@@ -2381,6 +2513,7 @@ onMounted(() => {
   window.addEventListener('keydown', handleGlobalKeydown)
   window.addEventListener('wheel', handleGlobalWheel, { passive: false })
   window.addEventListener('click', handleWindowClick)
+  window.addEventListener('resize', handleViewportResize)
   window.addEventListener('pywebviewready', initBridge)
   // Never left parked: any sign that the window is in use undoes the will-hide state.
   window.addEventListener('focus', revealShell)
@@ -2417,6 +2550,7 @@ onUnmounted(() => {
   window.removeEventListener('keydown', handleGlobalKeydown)
   window.removeEventListener('wheel', handleGlobalWheel)
   window.removeEventListener('click', handleWindowClick)
+  window.removeEventListener('resize', handleViewportResize)
   window.removeEventListener('pywebviewready', initBridge)
   window.removeEventListener('focus', revealShell)
   window.removeEventListener('focus', handleWindowFocus)
@@ -2459,216 +2593,224 @@ onUnmounted(() => {
       />
     </template>
 
-    <!-- Top Header (Draggable) -->
-    <header class="topbar" @mousedown="handleTopbarMousedown">
-      <div ref="presetStripRef" class="preset-strip">
-        <span class="tab-track" aria-hidden="true">
-          <span v-show="tabIndicatorReady" ref="tabIndicatorRef" class="tab-indicator" />
-        </span>
-        <button
-          v-for="(preset, index) in settings.presets"
-          :key="preset.id"
-          type="button"
-          class="preset-tab"
-          :class="{ active: preset.id === activePreset.id }"
-          :title="
-            presetWaiting(preset.id)
-              ? `${preset.name}：等待允許 (Ctrl+${index + 1})`
-              : `${preset.name} (Ctrl+${index + 1})`
-          "
-          @click="selectPreset(preset.id)"
-        >
-          <span
-            class="tab-icon"
-            :style="{
-              color: preset.id === activePreset.id ? 'var(--skin-accent)' : 'var(--text-muted)',
-              background: preset.id === activePreset.id ? 'var(--skin-accent-soft)' : 'transparent',
-            }"
+    <!-- The window is a row (DESIGN.md "Rail"): the rail, 對話紀錄 when open, then the
+         chat column with its title bar. The status bar runs under all of it. -->
+    <div class="shell-body">
+      <!-- Rail: 對話紀錄's toggle, one button per preset, 管理主題 and 設定. A press on it
+           moves the window like one on the title bar; its hints open to its right. -->
+      <nav class="rail" data-hint-side="right" @mousedown="handleTopbarMousedown">
+        <div class="rail-head">
+          <button
+            type="button"
+            class="icon-btn rail-btn history-toggle"
+            :class="{ open: showHistory }"
+            :title="showHistory ? '收合對話紀錄 (Ctrl + H)' : '對話紀錄 (Ctrl + H)'"
+            :aria-expanded="showHistory"
+            @click.stop="toggleHistory"
           >
-            <PresetIcon :name="preset.icon" :size="12" :stroke-width="2" />
+            <History :size="16" />
+          </button>
+        </div>
+        <div ref="presetStripRef" class="preset-strip">
+          <span class="tab-track" aria-hidden="true">
+            <span v-show="tabIndicatorReady" ref="tabIndicatorRef" class="tab-indicator" />
           </span>
-          <span class="tab-label">{{ preset.name }}</span>
-          <span
-            v-if="streamingByPreset[preset.id]"
-            class="tab-busy"
-            :class="{ waiting: presetWaiting(preset.id) }"
-          />
-        </button>
-
-        <button type="button" class="icon-btn add-btn" title="管理主題" @click="showSettings = true">
-          <Plus :size="13" />
-        </button>
-      </div>
-
-      <div class="topbar-actions">
-        <!-- Unified Model Selector + Live Quota -->
-        <ModelSelect
-          ref="modelSelectRef"
-          variant="topbar"
-          :model-value="activeModelSlug"
-          :models="models"
-          :quota-groups="quotaGroups"
-          :engine-icons="engineIcons"
-          refreshable
-          :refreshing="refreshingQuota"
-          @update:model-value="selectModel"
-          @refresh="handleRefreshQuota"
-          @open-change="(isOpen) => { if (isOpen) { showSkinMenu = false } else { focusInput() } }"
-        />
-
-        <div class="divider-v" />
-
-        <!-- Compact UI Zoom Control -->
-        <div class="zoom-control" @click.stop>
           <button
+            v-for="(preset, index) in settings.presets"
+            :key="preset.id"
             type="button"
-            class="zoom-btn"
-            :disabled="settings.uiZoom <= MIN_ZOOM"
-            title="縮小 (Ctrl + -)"
-            @click="adjustZoom(-10)"
+            class="preset-tab"
+            :class="{ active: preset.id === activePreset.id }"
+            :aria-label="preset.name"
+            :aria-current="preset.id === activePreset.id ? 'page' : undefined"
+            :title="
+              presetWaiting(preset.id)
+                ? `${preset.name}：等待允許 (Ctrl+${index + 1})`
+                : `${preset.name} (Ctrl+${index + 1})`
+            "
+            @click="selectPreset(preset.id)"
           >
-            <Minus :size="11" />
-          </button>
-          <button
-            type="button"
-            class="zoom-readout"
-            :class="{ modified: settings.uiZoom !== 100 }"
-            title="重設縮放 (Ctrl + 0)"
-            @click="resetZoom"
-          >
-            <RollingNumber :value="`${settings.uiZoom}%`" />
-          </button>
-          <button
-            type="button"
-            class="zoom-btn"
-            :disabled="settings.uiZoom >= MAX_ZOOM"
-            title="放大 (Ctrl + +)"
-            @click="adjustZoom(10)"
-          >
-            <Plus :size="11" />
-          </button>
-        </div>
-
-        <div class="divider-v" />
-
-        <!-- One-Click Theme Skin Switcher (Grouped Dark / Light) -->
-        <div class="popover-anchor" @click.stop>
-          <button
-            type="button"
-            class="icon-btn"
-            :class="{ pinned: showSkinMenu }"
-            title="風格主題"
-            @click="showSkinMenu = !showSkinMenu; showHistory = false; modelSelectRef?.close()"
-          >
-            <Palette :size="14" />
-          </button>
-
-          <transition name="qc-pop">
-            <div v-if="showSkinMenu" class="glass-menu skin-menu">
-              <div class="menu-group-label">
-                <Moon :size="11" /><span>暗色系</span><span class="skin-menu-count">{{ darkSkins.length }}</span>
-              </div>
-              <div class="skin-menu-grid">
-                <ThemeSkinCard
-                  v-for="skin in darkSkins"
-                  :key="skin.id"
-                  :skin="skin"
-                  :selected="settings.theme === skin.id"
-                  compact
-                  @pick="selectSkin(skin.id)"
-                />
-              </div>
-
-              <div class="menu-group-label">
-                <Sun :size="11" /><span>亮色系</span><span class="skin-menu-count">{{ lightSkins.length }}</span>
-              </div>
-              <div class="skin-menu-grid">
-                <ThemeSkinCard
-                  v-for="skin in lightSkins"
-                  :key="skin.id"
-                  :skin="skin"
-                  :selected="settings.theme === skin.id"
-                  compact
-                  @pick="selectSkin(skin.id)"
-                />
-              </div>
-            </div>
-          </transition>
-        </div>
-
-        <div class="popover-anchor" @click.stop>
-          <button
-            type="button"
-            class="icon-btn"
-            :class="{ pinned: showHistory }"
-            title="對話紀錄"
-            @click="toggleHistory"
-          >
-            <History :size="14" />
-          </button>
-          <transition name="qc-pop">
-            <HistoryPanel
-              v-if="showHistory"
-              ref="historyPanelRef"
-              @use-text="useHistoryText"
-              @continue="continueConversation"
-              @export="exportHistoryConversation"
-              @copy="(t: string) => { void handleCopy(t); showToast('已複製回覆') }"
-              @open-url="openMarkdownLink"
+            <PresetIcon :name="preset.icon" :size="16" :stroke-width="2" />
+            <span
+              v-if="streamingByPreset[preset.id]"
+              class="tab-busy"
+              :class="{ waiting: presetWaiting(preset.id) }"
             />
-          </transition>
+          </button>
         </div>
-
-        <button type="button" class="icon-btn" title="清空對話 (Ctrl + L)" @click="handleClear">
-          <Eraser :size="14" />
+        <!-- Outside the list, which scrolls: when the presets do not fit it would clip this. -->
+        <button type="button" class="icon-btn rail-btn add-btn" title="管理主題" @click="showSettings = true">
+          <Plus :size="15" />
         </button>
+        <button type="button" class="icon-btn rail-btn rail-settings" title="設定" @click="showSettings = true">
+          <Settings :size="16" />
+        </button>
+      </nav>
 
-        <button
-          type="button"
-          class="icon-btn"
-          :class="{ pinned: settings.alwaysOnTop }"
-          :title="settings.alwaysOnTop ? '取消置頂' : '置頂'"
-          @click="handleTogglePin"
+      <!-- 對話紀錄 sidebar (DESIGN.md "History Sidebar"): beside the chat in a wide window,
+           over a dimmed chat in a narrow one (a click on the dimmed part closes it). Its
+           header row lines up with the title bar and moves the window like it. -->
+      <transition name="fade">
+        <div v-if="showHistory && !historyDocked" class="history-scrim" aria-hidden="true" />
+      </transition>
+      <transition :name="historyDocked ? 'hp-dock' : 'hp-drawer'">
+        <aside
+          v-if="showHistory"
+          class="history-sidebar"
+          :class="{ overlay: !historyDocked }"
+          @click.stop
+          @mousedown="handleSidebarMousedown"
         >
-          <Pin v-if="settings.alwaysOnTop" :size="14" />
-          <PinOff v-else :size="14" />
-        </button>
+          <HistoryPanel
+            ref="historyPanelRef"
+            :active-conv="activeConversationId"
+            :presets="settings.presets"
+            @open="openHistoryConversation"
+            @new="handleClear"
+            @export="exportHistoryConversation"
+          />
+        </aside>
+      </transition>
 
-        <button type="button" class="icon-btn" title="設定" @click="showSettings = true">
-          <Settings :size="14" />
-        </button>
+      <div class="shell-column">
+        <header class="topbar" @mousedown="handleTopbarMousedown">
+          <!-- Where you are, as one line of text: an empty chat shows the preset's name (what
+               it is for opens the chat itself), a conversation its first question. -->
+          <div class="topbar-title">
+            <span class="topbar-name" @pointerover="hintIfCut">{{ conversationTitle || activePreset.name }}</span>
+          </div>
+          <div class="topbar-actions">
+            <!-- Compact UI Zoom Control -->
+            <div class="zoom-control" @click.stop>
+              <button
+                type="button"
+                class="zoom-btn"
+                :disabled="settings.uiZoom <= MIN_ZOOM"
+                title="縮小 (Ctrl + -)"
+                @click="adjustZoom(-10)"
+              >
+                <Minus :size="11" />
+              </button>
+              <button
+                type="button"
+                class="zoom-readout"
+                :class="{ modified: settings.uiZoom !== 100 }"
+                title="重設縮放 (Ctrl + 0)"
+                @click="resetZoom"
+              >
+                <RollingNumber :value="`${settings.uiZoom}%`" />
+              </button>
+              <button
+                type="button"
+                class="zoom-btn"
+                :disabled="settings.uiZoom >= MAX_ZOOM"
+                title="放大 (Ctrl + +)"
+                @click="adjustZoom(10)"
+              >
+                <Plus :size="11" />
+              </button>
+            </div>
 
-        <button type="button" class="icon-btn" title="隱藏 (Esc)" @click="handleHide">
-          <Minus :size="14" />
-        </button>
+            <div class="divider-v" />
 
-        <!-- Windows-style caption glyphs: single square = maximize, two squares = restore -->
-        <button
-          type="button"
-          class="icon-btn"
-          :title="windowMode === 'normal' ? '最大化\n全螢幕 (F11)' : '還原'"
-          @click="windowMode === 'normal' ? toggleWindowMode('maximized') : exitWindowMode()"
-        >
-          <svg
-            width="14"
-            height="14"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2"
-            stroke-linejoin="round"
-            aria-hidden="true"
-          >
-            <rect v-if="windowMode === 'normal'" x="4.5" y="4.5" width="15" height="15" rx="1.5" />
-            <template v-else>
-              <rect x="3.5" y="8.5" width="12" height="12" rx="1.5" />
-              <path d="M8.5 8.5V5a1.5 1.5 0 0 1 1.5-1.5h9A1.5 1.5 0 0 1 20.5 5v9a1.5 1.5 0 0 1-1.5 1.5h-3.5" />
-            </template>
-          </svg>
-        </button>
-      </div>
-    </header>
+            <!-- One-Click Theme Skin Switcher (Grouped Dark / Light) -->
+            <div class="popover-anchor" @click.stop>
+              <button
+                type="button"
+                class="icon-btn"
+                :class="{ pinned: showSkinMenu }"
+                title="風格主題"
+                @click="showSkinMenu = !showSkinMenu; historyOverlay = false; modelSelectRef?.close()"
+              >
+                <Palette :size="14" />
+              </button>
 
+              <transition name="qc-pop">
+                <div v-if="showSkinMenu" class="glass-menu skin-menu">
+                  <div class="menu-group-label">
+                    <Moon :size="11" /><span>暗色系</span><span class="skin-menu-count">{{ darkSkins.length }}</span>
+                  </div>
+                  <div class="skin-menu-grid">
+                    <ThemeSkinCard
+                      v-for="skin in darkSkins"
+                      :key="skin.id"
+                      :skin="skin"
+                      :selected="settings.theme === skin.id"
+                      compact
+                      @pick="selectSkin(skin.id)"
+                    />
+                  </div>
+
+                  <div class="menu-group-label">
+                    <Sun :size="11" /><span>亮色系</span><span class="skin-menu-count">{{ lightSkins.length }}</span>
+                  </div>
+                  <div class="skin-menu-grid">
+                    <ThemeSkinCard
+                      v-for="skin in lightSkins"
+                      :key="skin.id"
+                      :skin="skin"
+                      :selected="settings.theme === skin.id"
+                      compact
+                      @pick="selectSkin(skin.id)"
+                    />
+                  </div>
+                </div>
+              </transition>
+            </div>
+
+            <button type="button" class="icon-btn" title="清空對話 (Ctrl + L)" @click="handleClear">
+              <Eraser :size="14" />
+            </button>
+
+            <button
+              type="button"
+              class="icon-btn"
+              :class="{ pinned: settings.alwaysOnTop }"
+              :title="settings.alwaysOnTop ? '取消置頂' : '置頂'"
+              @click="handleTogglePin"
+            >
+              <Pin v-if="settings.alwaysOnTop" :size="14" />
+              <PinOff v-else :size="14" />
+            </button>
+
+            <button type="button" class="icon-btn" title="隱藏 (Esc)" @click="handleHide">
+              <Minus :size="14" />
+            </button>
+
+            <!-- Windows-style caption glyphs: single square = maximize, two squares = restore -->
+            <button
+              type="button"
+              class="icon-btn"
+              :title="windowMode === 'normal' ? '最大化\n全螢幕 (F11)' : '還原'"
+              @click="windowMode === 'normal' ? toggleWindowMode('maximized') : exitWindowMode()"
+            >
+              <svg
+                width="14"
+                height="14"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <rect v-if="windowMode === 'normal'" x="4.5" y="4.5" width="15" height="15" rx="1.5" />
+                <template v-else>
+                  <rect x="3.5" y="8.5" width="12" height="12" rx="1.5" />
+                  <path d="M8.5 8.5V5a1.5 1.5 0 0 1 1.5-1.5h9A1.5 1.5 0 0 1 20.5 5v9a1.5 1.5 0 0 1-1.5 1.5h-3.5" />
+                </template>
+              </svg>
+            </button>
+
+            <!-- Close puts Flit away like Esc and Alt+F4: it keeps running in the tray, where
+                 結束 Flit quits it (the hotkeys work only while it runs). -->
+            <button type="button" class="icon-btn close-btn" title="關閉 (Esc)" @click="handleHide">
+              <X :size="15" />
+            </button>
+          </div>
+        </header>
+
+      <div class="shell-main">
     <!-- Banners -->
     <div v-if="hotkeyError || translateHotkeyError || switchHotkeyError" class="banner">
       <span>{{ hotkeyError || translateHotkeyError || switchHotkeyError }}</span>
@@ -2700,16 +2842,7 @@ onUnmounted(() => {
         class="empty-state"
         :class="presetSlide && `qc-slide-${presetSlide}`"
       >
-        <div class="hero-row">
-          <div class="hero-squircle">
-            <PresetIcon :name="activePreset.icon" :size="19" :stroke-width="1.9" />
-          </div>
-          <div class="hero-copy">
-            <h1>{{ activePreset.name }}</h1>
-            <p>{{ activePreset.description || '隨叫隨到，用完即走' }}</p>
-          </div>
-        </div>
-
+        <p class="empty-lead">{{ activePreset.description || '隨叫隨到，用完即走' }}</p>
         <div
           v-if="resumeCandidate || (activePreset.starters && activePreset.starters.length)"
           class="command-section"
@@ -2778,6 +2911,7 @@ onUnmounted(() => {
           @regenerate="handleRegenerate"
           @edit="handleEditMessage"
           @open-url="openMarkdownLink"
+          @save-table="saveTableCsv"
           @stop="handleStop"
           :first-approval-id="firstApprovalId"
           @resolve-approval="resolveApproval"
@@ -2959,49 +3093,6 @@ onUnmounted(() => {
           hidden
           @change="handleFileInputChange"
         />
-        <button
-          type="button"
-          class="attach-btn"
-          title="附加檔案&#10;貼上 (Ctrl + V)"
-          @click="openFilePicker"
-        >
-          <Paperclip :size="15" />
-        </button>
-        <button
-          v-if="webSearchState !== 'none'"
-          type="button"
-          class="attach-btn search-btn"
-          :class="{ on: webSearchOn && webSearchState === 'ready', muted: webSearchState === 'outdated' }"
-          :title="webSearchTitle"
-          :aria-pressed="webSearchOn && webSearchState === 'ready'"
-          :disabled="isStreaming"
-          @click="toggleWebSearch"
-        >
-          <Globe :size="15" />
-        </button>
-        <button
-          v-if="computerState !== 'none'"
-          type="button"
-          class="attach-btn search-btn computer-btn"
-          :class="{ on: computerOn && computerState === 'ready', muted: computerState === 'outdated' }"
-          :title="computerTitle"
-          :aria-pressed="computerOn && computerState === 'ready'"
-          :disabled="isStreaming"
-          @click="toggleComputerAccess"
-        >
-          <LaptopMinimal :size="15" />
-        </button>
-        <button
-          v-if="computerOn && computerState === 'ready'"
-          type="button"
-          class="folder-chip"
-          :title="`更換工作資料夾\n${activePreset.workFolder}`"
-          :disabled="isStreaming"
-          @click="changeWorkFolder"
-        >
-          {{ computerFolder }}
-        </button>
-
         <textarea
           ref="textareaRef"
           v-model="inputText"
@@ -3009,35 +3100,132 @@ onUnmounted(() => {
           :placeholder="
             pendingSelection
               ? '按數字鍵執行上方動作，或直接輸入自訂指令 + Enter…'
-              : `在「${activePreset.name}」提問，輸入 / 開啟快捷網址與擴充工具，或貼上截圖 / JWT / JSON…`
+              : `問「${activePreset.name}」任何事，/ 叫出工具`
           "
           @input="resizeTextarea"
           @keydown="handleComposerKeydown"
           @paste="handlePaste"
         />
 
-        <button
-          v-if="isStreaming"
-          type="button"
-          class="submit-btn stop"
-          title="停止"
-          @click="handleStop"
-        >
-          <span class="stop-ring" />
-          <span class="stop-glyph" />
-        </button>
-        <button
-          v-else
-          type="button"
-          class="submit-btn"
-          :disabled="!canSend"
-          title="送出 (Enter)"
-          @click="handleSend()"
-        >
-          <ArrowUp :size="15" :stroke-width="2.3" />
-        </button>
+        <!-- Under the text: what goes with the message on the left, sending on the right. -->
+        <div class="composer-tools">
+          <button
+            type="button"
+            class="attach-btn"
+            title="附加檔案&#10;貼上 (Ctrl + V)"
+            @click="openFilePicker"
+          >
+            <Plus :size="16" />
+          </button>
+          <button
+            v-if="webSearchState !== 'none'"
+            type="button"
+            class="attach-btn search-btn"
+            :class="{ on: webSearchOn && webSearchState === 'ready', muted: webSearchState === 'outdated' }"
+            :title="webSearchTitle"
+            :aria-pressed="webSearchOn && webSearchState === 'ready'"
+            :disabled="isStreaming"
+            @click="toggleWebSearch"
+          >
+            <Globe :size="15" />
+          </button>
+          <!-- 操作電腦: a switch while off; once on, one button with the work folder that
+               opens a small menu (change the folder, turn it off). -->
+          <div v-if="computerState !== 'none'" class="computer-anchor" @click.stop>
+            <button
+              v-if="computerOn && computerState === 'ready'"
+              type="button"
+              class="computer-pill"
+              :class="{ open: computerMenuOpen }"
+              :title="`操作電腦：${computerFolder}`"
+              aria-haspopup="menu"
+              :aria-expanded="computerMenuOpen"
+              :disabled="isStreaming"
+              @click="computerMenuOpen = !computerMenuOpen"
+            >
+              <LaptopMinimal :size="15" />
+              <span class="folder-name">{{ computerFolder }}</span>
+              <ChevronDown :size="13" class="computer-pill-chevron" />
+            </button>
+            <button
+              v-else
+              type="button"
+              class="attach-btn search-btn computer-btn"
+              :class="{ muted: computerState === 'outdated' }"
+              :title="computerTitle"
+              aria-pressed="false"
+              :disabled="isStreaming"
+              @click="toggleComputerAccess"
+            >
+              <LaptopMinimal :size="15" />
+            </button>
+            <transition name="qc-pop-up">
+              <div v-if="computerMenuOpen && computerOn" class="computer-menu" role="menu">
+                <div class="computer-menu-head">
+                  <FolderOpen :size="14" />
+                  <div class="computer-menu-folder">
+                    <span class="computer-menu-name">{{ computerFolder }}</span>
+                    <span class="computer-menu-path">{{ activePreset.workFolder }}</span>
+                  </div>
+                </div>
+                <button type="button" class="computer-menu-item" role="menuitem" @click="changeWorkFolder">
+                  <FolderSync :size="14" />
+                  <span>更換資料夾</span>
+                </button>
+                <button
+                  type="button"
+                  class="computer-menu-item"
+                  role="menuitem"
+                  @click="turnComputerOffFromMenu"
+                >
+                  <Power :size="14" />
+                  <span>關閉操作電腦</span>
+                  <span class="computer-menu-keys"><span class="kbd">Ctrl</span><span class="kbd">Shift</span><span class="kbd">D</span></span>
+                </button>
+              </div>
+            </transition>
+          </div>
+          <span class="composer-tools-gap" />
+          <ModelSelect
+            ref="modelSelectRef"
+            variant="composer"
+            :model-value="activeModelSlug"
+            :models="models"
+            :quota-groups="quotaGroups"
+            :engine-icons="engineIcons"
+            refreshable
+            :refreshing="refreshingQuota"
+            @update:model-value="selectModel"
+            @refresh="handleRefreshQuota"
+            @open-change="(isOpen) => { if (isOpen) { showSkinMenu = false } else { focusInput() } }"
+          />
+          <button
+            v-if="isStreaming"
+            type="button"
+            class="submit-btn stop"
+            title="停止"
+            @click="handleStop"
+          >
+            <span class="stop-ring" />
+            <span class="stop-glyph" />
+          </button>
+          <button
+            v-else
+            type="button"
+            class="submit-btn"
+            :disabled="!canSend"
+            title="送出 (Enter)"
+            @click="handleSend()"
+          >
+            <ArrowUp :size="15" :stroke-width="2.3" />
+          </button>
+        </div>
       </div>
     </section>
+
+        </div>
+      </div>
+    </div>
 
     <!-- Bottom Action Bar -->
     <footer class="action-bar">
@@ -3246,27 +3434,93 @@ html[data-motion='reduced'][data-enter='run'] .shell {
   justify-content: space-between;
   gap: 8px;
   height: 46px;
-  padding: 0 11px;
+  /* The title starts at the chat's own left edge (.chat-canvas): the reply cards, the
+     composer, an empty chat's lead line and 快速開始. */
+  padding: 0 11px 0 14px;
   border-bottom: 1px solid var(--border-subtle);
   user-select: none;
   flex-shrink: 0;
+}
+
+.topbar-title {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  /* At the narrowest the window's buttons win: the title is cut, never pushed over them. */
+  overflow: hidden;
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.topbar-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+/* Rail (DESIGN.md "Rail"): a column of icon buttons down the window's left edge. Its
+   top cell is as tall as the title bar and carries its line on. */
+.rail {
+  position: relative;
+  z-index: 15;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  flex: 0 0 var(--rail-w);
+  width: var(--rail-w);
+  min-height: 0;
+  padding-bottom: 8px;
+  border-right: 1px solid var(--border-subtle);
+  user-select: none;
+}
+
+.rail-head {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 100%;
+  height: 46px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.icon-btn.rail-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  flex-shrink: 0;
+}
+
+.rail-settings {
+  margin-top: auto;
 }
 
 .preset-strip {
   position: relative;
   isolation: isolate;
   display: flex;
+  flex-direction: column;
   align-items: center;
-  gap: 3px;
-  overflow-x: auto;
+  gap: 4px;
+  width: 100%;
+  padding: 8px 0 4px;
+  overflow-x: hidden;
+  overflow-y: auto;
   scrollbar-width: none;
-  flex: 1 1 auto;
-  min-width: 0;
+  /* As tall as its buttons (it shrinks and scrolls when they do not fit), so 管理主題's
+     button, outside it, follows the last one. */
+  flex: 0 1 auto;
+  min-height: 0;
 }
 
-/* Full motion: the active-tab background is one box that stretches to the next tab like
-   a rubber band (updateTabIndicator sets left / right / top / height). Its offsets count
-   from a zero-width track at the strip's start, so the strip's width never moves it. */
+/* Full motion: the active preset's background is one box that stretches to the next
+   button like a rubber band (updateTabIndicator sets top / bottom / left / width). Its
+   offsets count from a zero-size track at the list's start, so the list's height never
+   moves it. */
 .tab-track {
   position: absolute;
   top: 0;
@@ -3279,22 +3533,20 @@ html[data-motion='reduced'][data-enter='run'] .shell {
 .tab-indicator {
   display: none;
   position: absolute;
-  border-radius: 8px;
-  background: var(--bg-active);
-  border: 1px solid var(--border-subtle);
-  box-shadow: var(--specular);
+  border-radius: 9px;
+  background: var(--skin-accent-soft);
   pointer-events: none;
   transition:
-    left var(--dur-spring) var(--spring),
-    right var(--dur-spring) var(--spring);
+    top var(--dur-spring) var(--spring),
+    bottom var(--dur-spring) var(--spring);
 }
 
 /* The edge on the side it moves toward leads; the trailing edge follows 70ms later. */
-.tab-indicator.lead-right {
+.tab-indicator.lead-down {
   transition-delay: 70ms, 0ms;
 }
 
-.tab-indicator.lead-left {
+.tab-indicator.lead-up {
   transition-delay: 0ms, 70ms;
 }
 
@@ -3304,8 +3556,6 @@ html[data-motion='full'] .tab-indicator {
 
 html[data-motion='full'] .preset-tab.active {
   background: transparent;
-  border-color: transparent;
-  box-shadow: none;
 }
 
 .preset-strip::-webkit-scrollbar {
@@ -3313,21 +3563,21 @@ html[data-motion='full'] .preset-tab.active {
 }
 
 .preset-tab {
+  position: relative;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  height: 29px;
-  padding: 0 10px 0 6px;
-  border-radius: 8px;
-  border: 1px solid transparent;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  border: none;
   background: transparent;
-  color: var(--text-secondary);
-  font-size: 12.5px;
-  font-weight: 500;
+  color: var(--text-muted);
   cursor: pointer;
-  white-space: nowrap;
   flex-shrink: 0;
-  transition: all 0.14s ease;
+  transition:
+    background 0.14s ease,
+    color 0.14s ease;
 }
 
 .preset-tab:hover {
@@ -3336,27 +3586,17 @@ html[data-motion='full'] .preset-tab.active {
 }
 
 .preset-tab.active {
-  background: var(--bg-active);
-  border-color: var(--border-subtle);
-  box-shadow: var(--specular);
-  color: var(--text-primary);
-  font-weight: 600;
+  background: var(--skin-accent-soft);
+  color: var(--skin-accent);
 }
 
-.tab-icon {
-  width: 19px;
-  height: 19px;
-  border-radius: 5px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  transition: all 0.14s ease;
-  flex-shrink: 0;
-}
-
+/* A reply is on its way in this preset: a dot on the button's corner. */
 .tab-busy {
-  width: 5px;
-  height: 5px;
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
   background: var(--skin-accent);
   animation: pulseBusy 1s infinite;
@@ -3378,10 +3618,131 @@ html[data-motion='full'] .preset-tab.active {
   align-items: center;
   gap: 3px;
   flex-shrink: 0;
+  margin-left: auto;
 }
 
 .popover-anchor {
   position: relative;
+}
+
+/* 對話紀錄 sidebar (DESIGN.md "History Sidebar"): between the rail and the chat column.
+   Its toggle, open, is pressed in a neutral tone, never the accent of the active preset
+   under it. */
+.history-toggle.open {
+  background: var(--bg-active);
+  color: var(--text-primary);
+}
+
+.shell-body {
+  --rail-w: 46px;
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.shell-column {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+}
+
+.shell-main {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+}
+
+.history-sidebar {
+  display: flex;
+  flex-direction: column;
+  flex: 0 0 248px;
+  width: 248px;
+  min-height: 0;
+  padding: 0 8px 6px;
+  border-right: 1px solid var(--border-subtle);
+  background: color-mix(in srgb, var(--bg-surface) 35%, transparent);
+}
+
+/* Narrow window: the same sidebar over the chat, which dims behind it. */
+.history-sidebar.overlay {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: var(--rail-w);
+  z-index: 41;
+  width: min(300px, calc(100% - var(--rail-w) - 56px));
+  background: var(--bg-popover);
+  background-image: var(--grain);
+  box-shadow: var(--shadow-popover), var(--specular);
+}
+
+.history-scrim {
+  position: absolute;
+  inset: 0 0 0 var(--rail-w);
+  z-index: 40;
+  background: color-mix(in srgb, var(--bg-root) 55%, transparent);
+}
+
+/* Docked: it opens by widening, so the chat beside it moves over instead of jumping. */
+.hp-dock-enter-active,
+.hp-dock-leave-active {
+  overflow: hidden;
+  transition:
+    flex-basis var(--dur-fast) ease-out,
+    width var(--dur-fast) ease-out,
+    padding var(--dur-fast) ease-out,
+    opacity var(--dur-fast) ease-out;
+}
+
+.hp-dock-enter-from,
+.hp-dock-leave-to {
+  flex-basis: 0;
+  width: 0;
+  padding-left: 0;
+  padding-right: 0;
+  opacity: 0;
+}
+
+html[data-motion='off'] .hp-dock-enter-active,
+html[data-motion='off'] .hp-dock-leave-active {
+  transition: none;
+}
+
+.hp-drawer-enter-active {
+  transition: opacity var(--dur-fast) ease-out;
+}
+
+.hp-drawer-leave-active {
+  transition: opacity var(--dur-fast) ease-in;
+}
+
+.hp-drawer-enter-from,
+.hp-drawer-leave-to {
+  opacity: 0;
+}
+
+/* Full motion: the narrow-window drawer slides in from the edge on the spring. */
+html[data-motion='full'] .hp-drawer-enter-active {
+  transition:
+    transform var(--dur-spring) var(--spring),
+    opacity var(--dur-fast) ease-out;
+}
+
+html[data-motion='full'] .hp-drawer-leave-active {
+  transition:
+    transform var(--dur-fast) ease-in,
+    opacity var(--dur-fast) ease-in;
+}
+
+html[data-motion='full'] .hp-drawer-enter-from,
+html[data-motion='full'] .hp-drawer-leave-to {
+  transform: translateX(-100%);
+  opacity: 1;
 }
 
 .glass-menu {
@@ -3535,6 +3896,12 @@ html[data-motion='full'] .preset-tab.active {
   color: var(--text-primary);
 }
 
+/* Close turns red on hover, like Windows' own caption button. */
+.icon-btn.close-btn:hover {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
 .icon-btn.pinned {
   color: var(--skin-accent);
   background: var(--skin-accent-soft);
@@ -3545,13 +3912,6 @@ html[data-motion='full'] .icon-btn:active,
 html[data-motion='full'] .attach-btn:active,
 html[data-motion='full'] .submit-btn:active:not(:disabled) {
   transform: scale(0.94);
-}
-
-.add-btn {
-  width: 24px;
-  height: 24px;
-  margin-left: 2px;
-  flex-shrink: 0;
 }
 
 .banner {
@@ -3598,85 +3958,38 @@ html[data-motion='full'] .submit-btn:active:not(:disabled) {
 .empty-state {
   width: 100%;
   max-width: 100%;
-  margin: 16px 0 0;
+  margin: 2px 0 0;
 }
 
-/* Switching presets (full motion): the new content slides in from the side of its tab.
-   The canvas clips sideways meanwhile, or the shifted content would scroll it. */
-html[data-motion='full'] .qc-slide-right,
-html[data-motion='full'] .qc-slide-left {
+/* What the preset is for: the empty chat's first line, under the title. */
+.empty-lead {
+  margin: 0 0 18px;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--text-secondary);
+}
+
+/* Switching presets (full motion): the new content slides in from the side of its rail
+   button. A short way, within the canvas's bottom padding, so it never scrolls it. */
+html[data-motion='full'] .qc-slide-down,
+html[data-motion='full'] .qc-slide-up {
   animation:
     qcFadeIn var(--dur-base) ease-out backwards,
     slideAcross var(--dur-spring) var(--spring) backwards;
 }
 
-.qc-slide-right {
-  --slide-from: 18px;
+.qc-slide-down {
+  --slide-from: 8px;
 }
 
-.qc-slide-left {
-  --slide-from: -18px;
-}
-
-.chat-canvas:has(> .qc-slide-right, > .qc-slide-left) {
-  overflow-x: hidden;
+.qc-slide-up {
+  --slide-from: -8px;
 }
 
 @keyframes slideAcross {
   from {
-    transform: translateX(var(--slide-from));
+    transform: translateY(var(--slide-from));
   }
-}
-
-.hero-row {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  padding: 14px 16px;
-  border-radius: 12px;
-  /* Lit edge (main.css MATERIAL): fill and border colour as layers under a clear border. */
-  border: 1px solid transparent;
-  background:
-    linear-gradient(var(--bg-surface), var(--bg-surface)) padding-box,
-    var(--lit) border-box,
-    linear-gradient(var(--border-subtle), var(--border-subtle)) border-box;
-  box-shadow: var(--specular), var(--shadow-lift);
-  margin-bottom: 18px;
-}
-
-/* Glass (DESIGN.md "Glass"): the preset header is a label, not reading text. A faint
-   veil of the text colour over the window tint (another layer of surface colour would
-   stack into a solid block) keeps it reading as a frosted card. */
-html[data-glass] .hero-row {
-  background: color-mix(in srgb, var(--text-primary) 5%, transparent);
-  border-color: var(--border-subtle);
-}
-
-.hero-squircle {
-  width: 40px;
-  height: 40px;
-  border-radius: 11px;
-  border: 1px solid var(--border-subtle);
-  background: var(--skin-accent-soft);
-  color: var(--skin-accent);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-}
-
-.hero-copy h1 {
-  font-family: var(--font-display);
-  font-size: 16px;
-  font-weight: 600;
-  letter-spacing: -0.01em;
-  line-height: 1.3;
-}
-
-.hero-copy p {
-  font-size: 12.5px;
-  color: var(--text-secondary);
-  margin-top: 2px;
 }
 
 .command-section {
@@ -3689,7 +4002,8 @@ html[data-glass] .hero-row {
   font-size: 11px;
   font-weight: 600;
   color: var(--text-muted);
-  padding: 0 6px;
+  /* In line with the lead line and the title. */
+  padding: 0;
   letter-spacing: 0.03em;
 }
 
@@ -4155,12 +4469,15 @@ html[data-motion='full'] .slash-row.active {
   cursor: pointer;
 }
 
+/* Two rows, like the composers of Claude and Gemini: the text on top, and under it a
+   tool row with what goes along with the message (attachments, search, 操作電腦, the
+   model) on the left and send / stop on the right. */
 .composer-box {
   position: relative;
   display: flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 44px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
   /* Lit edge (main.css MATERIAL): fill and border colour as layers under a clear border;
      focus paints a real border colour over them. */
   border: 1px solid transparent;
@@ -4170,9 +4487,22 @@ html[data-motion='full'] .slash-row.active {
     var(--lit) border-box,
     linear-gradient(var(--border-strong), var(--border-strong)) border-box;
   box-shadow: var(--specular), var(--shadow-lift);
-  border-radius: 12px;
-  padding: 7px 8px 7px 9px;
+  border-radius: 14px;
+  padding: 11px 8px 7px;
   transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.composer-tools {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+
+/* Pushes the model and send / stop to the right; the model name gives way first. */
+.composer-tools-gap {
+  flex: 1 1 auto;
+  min-width: 6px;
 }
 
 /* Full motion: while the active preset generates, a light with a bright head runs
@@ -4347,12 +4677,6 @@ html[data-motion='full'] .composer-sheen::after {
   }
 }
 
-.composer-box.multiline {
-  align-items: flex-end;
-  padding-top: 10px;
-  padding-bottom: 10px;
-}
-
 .composer-box:focus-within {
   border-color: var(--skin-composer-focus);
   box-shadow: 0 0 0 3px var(--skin-composer-ring), var(--specular), var(--shadow-lift);
@@ -4378,42 +4702,150 @@ html[data-motion='full'] .composer-sheen::after {
   color: var(--text-primary);
 }
 
-/* The paperclip, the globe and 操作電腦 sit together. */
-.attach-btn + .search-btn {
-  margin-left: -6px;
+/* 操作電腦 once on: one button with the work folder, styled like the model selector but
+   tinted, that opens .computer-menu above it. */
+.computer-anchor {
+  position: relative;
+  display: inline-flex;
+  min-width: 0;
 }
 
-/* 操作電腦's work folder, beside its switch (the title has the whole path). */
-.folder-chip {
-  height: 22px;
-  max-width: 120px;
-  margin-left: -4px;
-  padding: 0 8px;
-  border-radius: 999px;
-  border: 1px solid transparent;
+.computer-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  min-width: 0;
+  max-width: 170px;
+  margin: 0 2px;
+  padding: 0 7px 0 8px;
+  border: none;
+  border-radius: 8px;
   background: var(--skin-accent-soft);
   color: var(--skin-accent);
   font-family: inherit;
-  font-size: 11.5px;
-  line-height: 20px;
+  font-size: 12px;
+  font-weight: 500;
   white-space: nowrap;
+  flex-shrink: 1;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.computer-pill svg {
+  flex-shrink: 0;
+}
+
+.computer-pill .folder-name {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-  flex-shrink: 0;
-  cursor: pointer;
+  color: var(--text-primary);
 }
 
-.folder-chip:hover {
-  border-color: var(--skin-accent);
+.computer-pill-chevron {
+  opacity: 0.7;
+  transition: transform 0.16s ease;
 }
 
-.folder-chip:disabled {
+.computer-pill.open .computer-pill-chevron {
+  transform: rotate(180deg);
+}
+
+.computer-pill:hover:not(:disabled),
+.computer-pill.open {
+  background: color-mix(in srgb, var(--skin-accent-soft), var(--skin-accent) 10%);
+}
+
+.computer-pill:disabled {
   opacity: 0.45;
   cursor: default;
 }
 
+.computer-menu {
+  --pop-origin: bottom left;
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 10px);
+  z-index: 30;
+  width: max-content;
+  min-width: 220px;
+  max-width: min(320px, calc(100vw - 40px));
+  padding: 5px;
+  border-radius: 11px;
+  background: var(--bg-popover);
+  background-image: var(--grain);
+  box-shadow: var(--shadow-popover), var(--specular);
+}
+
+.computer-menu-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 7px 8px 9px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--border-subtle);
+  color: var(--skin-accent);
+}
+
+.computer-menu-head svg {
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.computer-menu-folder {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.computer-menu-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.computer-menu-path {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+.computer-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 30px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 12.5px;
+  white-space: nowrap;
+  text-align: left;
+  cursor: pointer;
+}
+
+.computer-menu-item:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.computer-menu-keys {
+  display: inline-flex;
+  gap: 3px;
+  margin-left: auto;
+  padding-left: 12px;
+}
+
+/* A narrow window keeps the icon and the arrow; the menu still names the folder. */
 @media (max-width: 450px) {
-  .folder-chip {
+  .computer-pill .folder-name {
     display: none;
   }
 }
@@ -4444,12 +4876,13 @@ html[data-motion='full'] .composer-sheen::after {
 }
 
 .composer-box textarea {
-  flex: 1;
+  width: 100%;
   background: transparent;
   border: none;
   outline: none;
   resize: none;
-  padding: 0;
+  /* Lines the text up over the ＋ below it. */
+  padding: 0 6px;
   margin: 0;
   height: 22px;
   font-size: 14px;
@@ -4463,6 +4896,14 @@ html[data-motion='full'] .composer-sheen::after {
   color: var(--text-muted);
 }
 
+/* An empty box is one line: a placeholder longer than the box ends in an ellipsis
+   instead of wrapping into a scrolled second line. */
+.composer-box textarea:placeholder-shown {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
 /* Send flight: no placeholder under the departing text, then it fades back in. */
 .composer-box.qc-sent textarea::placeholder {
   color: transparent;
@@ -4473,9 +4914,10 @@ html[data-motion='full'] .composer-box textarea::placeholder {
 }
 
 .submit-btn {
-  width: 28px;
-  height: 28px;
-  border-radius: 8px;
+  width: 30px;
+  height: 30px;
+  margin-left: 4px;
+  border-radius: 50%;
   border: none;
   background: var(--skin-accent);
   color: var(--skin-accent-fg);
@@ -4491,9 +4933,11 @@ html[data-motion='full'] .composer-box textarea::placeholder {
   filter: brightness(1.08);
 }
 
+/* Empty: the circle stays, quietly, so the send key is always where it will be. */
 .submit-btn:disabled {
-  background: var(--bg-elevated);
+  background: var(--bg-hover);
   color: var(--text-muted);
+  box-shadow: inset 0 0 0 1px var(--border-subtle);
   cursor: not-allowed;
 }
 
@@ -4738,24 +5182,16 @@ html[data-motion='reduced'] .action-hint.flash .kbd {
     border-right: none;
     padding: 0 6px;
   }
-
-  .topbar-actions :deep(.msel--topbar .msel-name) {
-    max-width: 90px;
-  }
 }
 
 @container topbar (max-width: 535px) {
   .topbar {
     gap: 5px;
-    padding: 0 8px;
+    padding: 0 8px 0 14px;
   }
 
   .divider-v {
     margin: 0 1px;
-  }
-
-  .topbar-actions :deep(.msel--topbar .msel-effort) {
-    display: none;
   }
 }
 

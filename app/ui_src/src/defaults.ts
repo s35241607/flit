@@ -15,6 +15,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   glassBackdrop: false,
   computerIntroSeen: false,
   alwaysOnTop: true,
+  historySidebar: true,
   hideOnBlur: true,
   hideAfterCopy: false,
   autoSpeakWord: true,

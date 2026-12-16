@@ -1116,6 +1116,11 @@ html[data-motion='full'] .qc-tip[data-side='bottom'] {
   transform-origin: var(--tip-arrow-x, 50%) -5px;
 }
 
+html[data-motion='full'] .qc-tip[data-side='right'] {
+  transform: translateX(-4px) scale(0.94);
+  transform-origin: -5px var(--tip-arrow-y, 50%);
+}
+
 html[data-motion='full'] .qc-tip.on {
   transform: none;
   transition:
@@ -1184,6 +1189,13 @@ html[data-motion='full'] .qc-tip.on {
   border-right-color: transparent;
 }
 
+.qc-tip[data-side='right'] .qc-tip-arrow {
+  top: calc(var(--tip-arrow-y, 50%) - 4px);
+  left: -5px;
+  border-top-color: transparent;
+  border-right-color: transparent;
+}
+
 /* ============================================================
    Icon hover motion (full motion only): when the pointer arrives on a button, its
    icon acts out what the button does, once and small, the way Discord's icons do.
@@ -1242,7 +1254,7 @@ html[data-motion='full'] :is(button, [role='button']):hover:not(:disabled) > svg
   animation: qcIconRub 480ms var(--ease-out);
 }
 
-html[data-motion='full'] :is(button, [role='button']):hover:not(:disabled) > svg.lucide-pencil-icon {
+html[data-motion='full'] :is(button, [role='button']):hover:not(:disabled) > svg:is(.lucide-pencil-icon, .lucide-square-pen-icon) {
   animation: qcIconScribble 480ms var(--ease-out);
 }
 
@@ -1335,6 +1347,15 @@ html[data-motion='full'] :is(button, [role='button']):hover:not(:disabled) > svg
   transform: rotate(90deg);
 }
 
+/* Off: the power sign presses in. */
+html[data-motion='full'] :is(button, [role='button']) > svg.lucide-power-icon {
+  transition: transform var(--dur-spring) var(--spring);
+}
+
+html[data-motion='full'] :is(button, [role='button']):hover:not(:disabled) > svg.lucide-power-icon {
+  transform: scale(0.85);
+}
+
 /* Refresh turns once. */
 html[data-motion='full'] :is(button, [role='button']):hover:not(:disabled) > svg.lucide-refresh-cw-icon {
   animation: qcIconSpin var(--dur-soft) var(--soft);
@@ -1354,7 +1375,7 @@ html[data-motion='full'] :is(button, [role='button']):hover:not(:disabled)
 /* Things to open or pick hop. */
 html[data-motion='full'] :is(button, [role='button']):hover:not(:disabled)
   > svg:is(
-    .lucide-keyboard-icon, .lucide-folder-open-icon, .lucide-message-square-icon,
+    .lucide-keyboard-icon, .lucide-folder-open-icon, .lucide-folder-sync-icon, .lucide-message-square-icon,
     .lucide-message-square-reply-icon, .lucide-message-circle-icon, .lucide-app-window-icon,
     .lucide-layers-icon, .lucide-archive-restore-icon, .lucide-mouse-pointer-click-icon,
     .lucide-panel-top-icon, .lucide-languages-icon, .lucide-terminal-icon,
@@ -1622,6 +1643,288 @@ html[data-motion='full'] .submit-btn:not(.stop):hover:not(:disabled)::after {
 .markdown-body th {
   background: var(--bg-elevated);
   font-weight: 600;
+}
+
+/* A column's alignment from the markdown (:-: / --:), which text-align: left above hid. */
+.markdown-body :is(th, td)[align='center'] {
+  text-align: center;
+}
+
+.markdown-body :is(th, td)[align='right'] {
+  text-align: right;
+}
+
+/* Reply tables (DESIGN.md "Reply Tables", utils/replyTable.ts): a frame like a code
+   block's with a bar on top; a header sorts, the bar filters, copies and saves. */
+.md-table {
+  margin: 0.72em 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: 9px;
+  overflow: hidden;
+}
+
+.md-table-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+  /* The filter's icon stands over the cells' text (10px in). */
+  padding: 4px 5px 4px 3px;
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+/* The filter is quiet text until it is used: an icon and 篩選 N 列, a faint fill on
+   hover, wider while it is typed in or filters. */
+.md-table-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 1 auto;
+  width: 150px;
+  min-width: 0;
+  height: 26px;
+  padding: 0 4px 0 7px;
+  border-radius: 7px;
+  color: var(--text-muted);
+  cursor: text;
+  transition:
+    background var(--dur-fast) ease-out,
+    width var(--dur-fast) ease-out;
+}
+
+.md-table-filter:hover {
+  background: var(--bg-hover);
+}
+
+.md-table-filter:focus-within,
+.md-table.filtering .md-table-filter {
+  width: 220px;
+  background: var(--bg-hover);
+  color: var(--text-secondary);
+}
+
+.md-table-filter svg {
+  flex-shrink: 0;
+}
+
+.md-table-q {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 12px;
+}
+
+.md-table-q::placeholder {
+  color: var(--text-muted);
+}
+
+/* 3 / 7 while it filters, drawn from data-count so the reply's text stays as rendered. */
+.md-table-count::before {
+  content: attr(data-count);
+}
+
+.md-table-count {
+  flex-shrink: 0;
+  white-space: nowrap;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--skin-accent);
+}
+
+.md-table-clear {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.md-table-clear:hover {
+  background: var(--bg-active);
+  color: var(--text-primary);
+}
+
+.md-table.filtering .md-table-clear {
+  display: inline-flex;
+}
+
+.md-table-acts {
+  display: inline-flex;
+  gap: 2px;
+  flex-shrink: 0;
+  margin-left: auto;
+}
+
+.md-table-btn {
+  height: 24px;
+  padding: 0 7px;
+}
+
+.md-table-btn.copied {
+  color: var(--skin-accent);
+}
+
+.md-table-scroll {
+  overflow-x: auto;
+}
+
+/* border-style: hidden drops the cells' outer borders into the frame's. */
+.markdown-body .md-table table {
+  margin: 0;
+  border-style: hidden;
+}
+
+.md-table:not(.writing) th {
+  position: relative;
+  padding-right: 22px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.md-table:not(.writing) th::after {
+  content: '↕';
+  position: absolute;
+  top: 50%;
+  right: 8px;
+  transform: translateY(-50%);
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--text-muted);
+  opacity: 0;
+  transition: opacity var(--dur-fast) ease-out;
+}
+
+.md-table:not(.writing) th:hover::after {
+  opacity: 0.8;
+}
+
+.md-table th[aria-sort='ascending']::after,
+.md-table th[aria-sort='descending']::after {
+  content: '↑';
+  color: var(--skin-accent);
+  opacity: 1;
+}
+
+.md-table th[aria-sort='descending']::after {
+  content: '↓';
+}
+
+.md-table th[aria-sort='ascending'],
+.md-table th[aria-sort='descending'] {
+  color: var(--skin-accent);
+}
+
+.md-table th:focus-visible {
+  outline: 2px solid var(--skin-accent);
+  outline-offset: -2px;
+}
+
+/* A column's edge sizes it (utils/replyTable.ts beginColumnResize): an 8px grip over the
+   border, a line on the header's hover, the accent on its own. */
+.md-col-resize {
+  position: absolute;
+  top: 0;
+  right: -4px;
+  bottom: 0;
+  z-index: 1;
+  width: 8px;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.md-table th:last-child .md-col-resize {
+  right: 0;
+}
+
+.md-col-resize::after {
+  content: '';
+  position: absolute;
+  top: 22%;
+  bottom: 22%;
+  left: 3px;
+  width: 2px;
+  border-radius: 1px;
+  background: transparent;
+  transition: background var(--dur-fast) ease-out;
+}
+
+.md-table th:hover .md-col-resize::after {
+  background: var(--border-strong);
+}
+
+.md-col-resize:hover::after,
+.md-table table.resizing .md-col-resize:hover::after {
+  background: var(--skin-accent);
+}
+
+.md-table table.resizing {
+  cursor: col-resize;
+}
+
+/* Sized columns keep their widths; long text wraps inside them. */
+.markdown-body .md-table table.sized {
+  table-layout: fixed;
+}
+
+.md-table table.sized :is(th, td) {
+  overflow-wrap: anywhere;
+}
+
+/* A column being dragged (beginColumnDrag) follows the pointer over the others, lifted
+   on an opaque fill; the accent line marks where it will land. */
+.md-table table.col-moving {
+  cursor: grabbing;
+}
+
+.md-table .col-dragged {
+  position: relative;
+  z-index: 2;
+  background: color-mix(in srgb, var(--skin-accent) 10%, var(--bg-elevated));
+  box-shadow:
+    inset 1px 0 0 color-mix(in oklab, var(--skin-accent) 45%, transparent),
+    inset -1px 0 0 color-mix(in oklab, var(--skin-accent) 45%, transparent);
+}
+
+.md-table tbody tr:hover td.col-dragged {
+  background: color-mix(in srgb, var(--skin-accent) 10%, var(--bg-elevated));
+}
+
+.md-table th.drop-before {
+  box-shadow: inset 2px 0 0 var(--skin-accent);
+}
+
+.md-table th.drop-after {
+  box-shadow: inset -2px 0 0 var(--skin-accent);
+}
+
+.md-table tbody tr:hover td {
+  background: var(--bg-hover);
+}
+
+.md-table.no-match tbody {
+  display: none;
+}
+
+.md-table.no-match .md-table-scroll::after {
+  content: '沒有符合的列';
+  display: block;
+  padding: 10px 12px;
+  font-size: 12px;
+  color: var(--text-muted);
 }
 
 .markdown-body hr {

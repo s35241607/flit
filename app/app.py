@@ -192,6 +192,7 @@ MAX_IMPORT_BYTES = 1024 * 1024
 EXPORT_FILE_TYPES: dict[str, tuple[str, ...]] = {
     ".md": ("Markdown (*.md)",),
     ".json": ("JSON (*.json)",),
+    ".csv": ("CSV (*.csv)",),  # a reply table (the page adds a BOM for Excel)
 }
 
 
@@ -360,8 +361,11 @@ class JsApi:
     def set_file_dialog_open(self, is_open: bool) -> None:
         self._app.set_file_dialog_open(is_open)
 
-    def toggle_always_on_top(self, value: bool) -> None:
-        self._app.toggle_always_on_top(value)
+    def toggle_always_on_top(self, value: bool) -> bool:
+        return self._app.toggle_always_on_top(value)
+
+    def set_history_sidebar(self, value: bool) -> None:
+        self._app.set_history_sidebar(value)
 
     def open_login_terminal(self) -> None:
         self._app.open_login_terminal()
@@ -1149,7 +1153,7 @@ class FlitApp:
     def save_text_file(self, suggested_name: str, text: str) -> dict[str, Any]:
         ext = Path(suggested_name).suffix.lower()
         if ext not in EXPORT_FILE_TYPES:
-            return {"ok": False, "error": "只能匯出 .md 或 .json"}
+            return {"ok": False, "error": "只能匯出 .md、.json 或 .csv"}
         data = text.encode("utf-8")
         if len(data) > MAX_EXPORT_BYTES:
             return {"ok": False, "error": "內容太大，無法匯出"}
@@ -2071,11 +2075,25 @@ class FlitApp:
                 }
             )
 
-    def toggle_always_on_top(self, value: bool) -> None:
-        self.settings["alwaysOnTop"] = bool(value)
+    def toggle_always_on_top(self, value: bool) -> bool:
+        """Pin or unpin the window; returns the new state.
+
+        The page reads a `null` reply as a failed call (`callApi`) and undoes the
+        toggle, so this must return a value: returning None left the pin stuck on.
+        """
+        on = bool(value)
+        self.settings["alwaysOnTop"] = on
         save_settings(self.settings)
-        set_window_topmost(self._get_native_hwnd(), bool(value))
-        log.info("toggle_always_on_top -> %s", bool(value))
+        set_window_topmost(self._get_native_hwnd(), on)
+        log.info("toggle_always_on_top -> %s", on)
+        return on
+
+    def set_history_sidebar(self, value: Any) -> None:
+        """Remember whether the 對話紀錄 sidebar is open (a page preference only)."""
+        with self._lock:
+            self.settings["historySidebar"] = value is True
+            snapshot = dict(self.settings)
+        save_settings(snapshot)
 
     def open_login_terminal(self) -> None:
         agy = find_agy_executable()

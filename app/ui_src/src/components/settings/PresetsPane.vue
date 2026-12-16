@@ -5,6 +5,7 @@ import {
   Trash2,
 } from 'lucide-vue-next'
 import PresetIcon from '../PresetIcon.vue'
+import PromptComponents from './PromptComponents.vue'
 import ModelSelect from '../ModelSelect.vue'
 import { type Preset } from '../../types'
 import { callApi, hasBridge } from '../../utils/bridge'
@@ -292,14 +293,16 @@ function deletePreset(id: string) {
         <div v-if="folderError" class="hint-error">{{ folderError }}</div>
       </div>
 
-      <label class="field">
-        <span>System Prompt（角色與回覆規則）</span>
+      <div class="field">
+        <span id="preset-prompt-label">System Prompt（角色與回覆規則）</span>
         <textarea
+          aria-labelledby="preset-prompt-label"
           v-model="selectedPreset.systemPrompt"
           rows="4"
           placeholder="設定這個主題的回答風格與規則..."
         />
-      </label>
+        <PromptComponents v-model="selectedPreset.systemPrompt" />
+      </div>
 
       <label class="field">
         <span>快速範例指令（每行一則，最多 4 則）</span>

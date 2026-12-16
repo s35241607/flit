@@ -7,7 +7,7 @@ import { ENGINE_LABELS, engineOfModel, type ModelEngine, type ModelOption, type 
 import { headlinePercent, quotaFor, quotaTone } from '../utils/quota'
 
 /**
- * Unified model selector shared by the main topbar (`variant="topbar"`) and
+ * Unified model selector shared by the composer's tool row (`variant="composer"`) and
  * Settings form fields (`variant="field"`). Handles zoom-safe viewport
  * positioning, Escape-key layering, and hosts the shared ModelPicker popover.
  */
@@ -18,8 +18,8 @@ const props = withDefaults(
     quotaGroups: QuotaGroup[]
     /** Official system app icons keyed by tab id ('agy' | 'claude' | 'codex'). */
     engineIcons?: Record<string, string>
-    /** 'topbar' = compact title-bar pill; 'field' = full-width Settings input. */
-    variant?: 'topbar' | 'field'
+    /** 'composer' = compact control in the composer's tool row; 'field' = full-width Settings input. */
+    variant?: 'composer' | 'field'
     /** Default model slug; enables the "follow default" choice ("" value). */
     followDefault?: string
     refreshable?: boolean
@@ -39,7 +39,7 @@ const emit = defineEmits<{
   (e: 'open-change', open: boolean): void
 }>()
 
-const TOPBAR_ENGINE_PREFIX: Record<ModelEngine, string> = {
+const COMPACT_ENGINE_PREFIX: Record<ModelEngine, string> = {
   agy: '',
   'claude-code': 'Claude · ',
   'claude-api': 'API · ',
@@ -79,13 +79,13 @@ const display = computed(() => {
   const effort = fam ? effortOf(slug) : ''
   const following = props.followDefault !== undefined && !props.modelValue
 
-  if (props.variant === 'topbar') {
+  if (props.variant === 'composer') {
     let name: string
     if (!fam) {
       name = slug.replace(/^(cc|capi|codex|gapi):/, '').split('@')[0]
     } else {
       const short = fam.label.replace(/^Gemini 4 /, 'G4 ').replace(/^Claude /, '')
-      name = (TOPBAR_ENGINE_PREFIX[fam.engine] ?? '') + short
+      name = (COMPACT_ENGINE_PREFIX[fam.engine] ?? '') + short
     }
     return {
       prefix: '',
@@ -301,7 +301,7 @@ defineExpose({ toggle, close, isOpen: open })
       type="button"
       class="msel"
       :class="[`msel--${variant}`, { open }]"
-      :title="variant === 'topbar' ? '模型 (Ctrl + M)\n思考強度 (Ctrl + Shift + E)' : undefined"
+      :title="variant === 'composer' ? '模型 (Ctrl + M)\n思考強度 (Ctrl + Shift + E)' : undefined"
       :aria-expanded="open"
       aria-haspopup="dialog"
       @click.stop="toggle"
@@ -310,7 +310,7 @@ defineExpose({ toggle, close, isOpen: open })
       <span class="msel-name">{{ display.prefix }}{{ display.name }}</span>
       <span v-if="display.effort" class="msel-effort">{{ display.effort }}</span>
       <span
-        v-if="variant === 'topbar' && activeQuotaPercent !== null"
+        v-if="variant === 'composer' && activeQuotaPercent !== null"
         class="msel-quota"
         :style="{ color: quotaTone(activeQuotaPercent) }"
       >
@@ -319,7 +319,7 @@ defineExpose({ toggle, close, isOpen: open })
       <span v-else-if="variant === 'field' && display.engine" class="msel-engine">
         {{ display.engine }}
       </span>
-      <ChevronDown :size="variant === 'topbar' ? 12 : 13" class="msel-chev" />
+      <ChevronDown :size="variant === 'composer' ? 12 : 13" class="msel-chev" />
     </button>
   </div>
 
@@ -344,9 +344,9 @@ defineExpose({ toggle, close, isOpen: open })
 </template>
 
 <style scoped>
-.msel-host--topbar {
+.msel-host--composer {
   display: inline-flex;
-  flex-shrink: 0;
+  min-width: 0;
 }
 
 .msel-host--field {
@@ -404,35 +404,32 @@ defineExpose({ toggle, close, isOpen: open })
   color: var(--skin-accent);
 }
 
-/* Variant: topbar compact pill */
-.msel--topbar {
+/* Variant: the composer's tool row. Quiet like the buttons beside it (no frame or fill
+   until hovered or open), so the text box stays the composer's main surface. */
+.msel--composer {
   gap: 6px;
-  height: 27px;
-  padding: 0 8px 0 9px;
+  min-width: 0;
+  height: 28px;
+  padding: 0 7px 0 8px;
+  border-color: transparent;
   border-radius: 7px;
-  background: var(--bg-surface);
-  box-shadow: var(--specular);
+  background: transparent;
   color: var(--text-secondary);
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 500;
-  flex-shrink: 0;
 }
 
-.msel--topbar:hover,
-.msel--topbar.open {
-  border-color: var(--border-strong);
+.msel--composer:hover,
+.msel--composer.open {
+  background: var(--bg-hover);
   color: var(--text-primary);
 }
 
-.msel--topbar.open {
-  border-color: var(--skin-composer-focus);
+.msel--composer .msel-name {
+  max-width: 150px;
 }
 
-.msel--topbar .msel-name {
-  max-width: 124px;
-}
-
-.msel--topbar .msel-effort {
+.msel--composer .msel-effort {
   font-size: 10px;
   line-height: 16px;
 }

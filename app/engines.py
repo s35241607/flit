@@ -814,6 +814,38 @@ def web_search_outcome(result: Any) -> int | None:
     return links
 
 
+# Links of one search shown in the reply's step (the page lists them, the user opens them).
+WEB_SEARCH_LINKS_MAX = 10
+
+
+def web_search_links(result: Any, limit: int = WEB_SEARCH_LINKS_MAX) -> list[dict[str, str]]:
+    """The http(s) links a WebSearch ``tool_use_result`` found, as ``{title, url}``, in
+    order and without repeats. Both come from the search service, so the page shows them
+    as plain text and opens a link only through ``open_url``."""
+    links: list[dict[str, str]] = []
+    if not isinstance(result, dict) or not isinstance(result.get("results"), list):
+        return links
+    seen: set[str] = set()
+    for item in result["results"]:
+        if not isinstance(item, dict) or not isinstance(item.get("content"), list):
+            continue
+        for c in item["content"]:
+            if not isinstance(c, dict):
+                continue
+            url = c.get("url")
+            if not isinstance(url, str) or len(url) > 2000 or url in seen:
+                continue
+            if not url.lower().startswith(("https://", "http://")):
+                continue
+            title = c.get("title")
+            title = " ".join(title.split())[:200] if isinstance(title, str) else ""
+            seen.add(url)
+            links.append({"title": title, "url": url})
+            if len(links) >= limit:
+                return links
+    return links
+
+
 def codex_command(exe: str, model: str, workdir: str, images: list[str], effort: str = QUICK_EFFORT) -> list[str]:
     cmd = [
         exe,

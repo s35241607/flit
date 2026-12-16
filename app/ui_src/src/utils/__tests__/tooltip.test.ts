@@ -86,6 +86,23 @@ describe('placeHint', () => {
     expect(left.arrowX).toBe(10) // the arrow keeps clear of the rounded corner
   })
 
+  it('opens to the right of a rail button, centred on it', () => {
+    const p = placeHint({ left: 7, top: 100, right: 39, bottom: 132 }, size, viewport, 'right')
+    expect(p.side).toBe('right')
+    expect(p.x).toBe(39 + HINT_GAP)
+    expect(p.y).toBe(116 - size.height / 2)
+    expect(p.arrowY).toBe(size.height / 2)
+    // Near the bottom it slides up, and the arrow still points at the button.
+    const low = placeHint({ left: 7, top: 380, right: 39, bottom: 396 }, size, viewport, 'right')
+    expect(low.y).toBe(viewport.height - HINT_MARGIN - size.height)
+    expect(low.y + low.arrowY).toBe(low.y + size.height - 10)
+  })
+
+  it('falls back to above or below when there is no room to the right', () => {
+    const p = placeHint({ left: 500, top: 200, right: 532, bottom: 232 }, size, viewport, 'right')
+    expect(p.side).toBe('top')
+  })
+
   it('takes the roomier side when neither fits', () => {
     const tall = { width: 200, height: 300 }
     expect(placeHint({ left: 0, top: 120, right: 20, bottom: 140 }, tall, viewport).side).toBe('bottom')

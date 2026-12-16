@@ -381,8 +381,10 @@ export interface ChatMessage {
   request?: { prompt: string; images?: ImageAttachment[] }
   /** The reply's current web search step, until its text continues. */
   activity?: SearchActivity
-  /** Web searches the reply made. */
-  searches?: number
+  /** The reply's web searches in order, each in its latest state. */
+  searchSteps?: SearchActivity[]
+  /** Where the reply's searches and tool calls happened (utils/replySteps.ts). */
+  steps?: ReplyStep[]
   /** Computer access: what the reply did (or tried), in order. */
   tools?: ToolCall[]
   /** Computer access: actions waiting for the user, oldest first. */
@@ -461,6 +463,24 @@ export interface SearchActivity {
   query: string
   /** Links found; absent when unknown. */
   resultCount?: number
+  /** The first links found, as the search service returned them (untrusted text). */
+  results?: SearchResultLink[]
+}
+
+/** One link a web search found. */
+export interface SearchResultLink {
+  title: string
+  /** http(s) only; opened through open_url. */
+  url: string
+}
+
+/** Where a search or a tool call happened in a reply: its id and the length of the
+ *  reply's text at that moment (the host starts the text after a step on a new
+ *  paragraph, so this is always a block boundary). */
+export interface ReplyStep {
+  kind: 'search' | 'tool'
+  id: string
+  at: number
 }
 
 /** Which backend runs a model; picked by the slug prefix (cc: / capi: / codex:). */
@@ -519,6 +539,8 @@ export interface AppSettings {
   /** The one-time explanation of 操作電腦 has been read (host-kept, never imported). */
   computerIntroSeen?: boolean
   alwaysOnTop: boolean
+  /** 對話紀錄 sidebar open beside the chat. */
+  historySidebar: boolean
   hideOnBlur: boolean
   hideAfterCopy: boolean
   autoSpeakWord: boolean
@@ -576,7 +598,7 @@ export interface StreamEventPayload {
   /** activity: 'SEARCH' for a web search step */
   activityType?: string
   activityId?: string
-  content?: { status?: string; query?: string; resultCount?: number }
+  content?: { status?: string; query?: string; resultCount?: number; results?: unknown }
   /** tool_call / interrupt / interrupt_resolved */
   toolCallId?: string
   toolCallName?: string
@@ -732,7 +754,8 @@ export interface PyWebViewApi {
   start_move?: () => Promise<void>
   hide_window: () => Promise<void>
   set_file_dialog_open: (open: boolean) => Promise<void>
-  toggle_always_on_top: (value: boolean) => Promise<void>
+  toggle_always_on_top: (value: boolean) => Promise<boolean>
+  set_history_sidebar: (value: boolean) => Promise<void>
   open_login_terminal: () => Promise<void>
   copy_text: (text: string) => Promise<void>
   open_url: (url: string) => Promise<{ ok: boolean; error?: string }>

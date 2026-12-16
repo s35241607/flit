@@ -195,6 +195,37 @@ def test_web_search_outcome_counts_links() -> None:
     assert engines.web_search_outcome({"results": "x"}) is None
 
 
+def test_web_search_links_keeps_http_links_in_order() -> None:
+    found = {
+        "searchCount": 1,
+        "results": [
+            {
+                "tool_use_id": "srvtoolu_1",
+                "content": [
+                    {"title": "  A\n page ", "url": "https://a.example/x"},
+                    {"title": "dup", "url": "https://a.example/x"},
+                    {"title": "script", "url": "javascript:alert(1)"},
+                    {"title": "file", "url": "file:///C:/secret"},
+                    {"url": "http://b.example"},
+                    "not a link",
+                ],
+            },
+            "summary",
+            {"content": [{"title": "c", "url": "HTTPS://c.example"}]},
+        ],
+    }
+    assert engines.web_search_links(found) == [
+        {"title": "A page", "url": "https://a.example/x"},
+        {"title": "", "url": "http://b.example"},
+        {"title": "c", "url": "HTTPS://c.example"},
+    ]
+    assert len(engines.web_search_links(found, limit=2)) == 2
+    many = {"results": [{"content": [{"title": str(i), "url": f"https://e.example/{i}"} for i in range(30)]}]}
+    assert len(engines.web_search_links(many)) == engines.WEB_SEARCH_LINKS_MAX
+    assert engines.web_search_links("Error: denied") == []
+    assert engines.web_search_links({"results": "x"}) == []
+
+
 def test_no_window_kwargs_hide_the_console() -> None:
     kw = engines._no_window_kwargs()
     assert kw["creationflags"] and kw["startupinfo"].wShowWindow == 0

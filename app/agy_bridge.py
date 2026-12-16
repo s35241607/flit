@@ -41,6 +41,7 @@ from engines import (
     record_claude_rate_limit,
     split_effort,
     split_engine,
+    web_search_links,
     web_search_outcome,
 )
 import job_guard
@@ -1120,6 +1121,10 @@ class AgyBridge:
                     content["status"] = "failed"
                 else:
                     content["resultCount"] = count
+                    # The page lists them under the step (never logged).
+                    links = web_search_links(event.get("tool_use_result"))
+                    if links:
+                        content["results"] = links
             self._emit_activity(session, tool_id, content)
 
     def _check_claude_init(self, session: PresetSession, event: dict[str, Any]) -> None:

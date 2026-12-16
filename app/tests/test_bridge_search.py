@@ -135,7 +135,12 @@ def test_search_steps_become_activity_events(bridge: AgyBridge) -> None:
     assert [a["content"]["status"] for a in acts] == ["searching", "searching", "done"]
     assert acts[0]["content"]["query"] == ""  # the block starts before its input streams
     assert acts[1]["content"]["query"] == "台北 天氣"
-    assert acts[2]["content"] == {"status": "done", "query": "台北 天氣", "resultCount": 2}
+    assert acts[2]["content"] == {
+        "status": "done",
+        "query": "台北 天氣",
+        "resultCount": 2,
+        "results": [{"title": "a", "url": "https://a.example"}, {"title": "b", "url": "https://b.example"}],
+    }
     assert all(
         a["activityType"] == "SEARCH" and a["activityId"] == "toolu_1" and a["messageId"] == "m1" for a in acts
     )

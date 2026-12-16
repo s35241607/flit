@@ -1,4 +1,5 @@
-import { Marked, type Token } from 'marked'
+import { Marked, type Token, type Tokens } from 'marked'
+import { TABLE_FILTER_MIN_ROWS } from './replyTable'
 // The "common" build (~37 languages) keeps the single-file bundle ~half the size of
 // the full 190-language import and makes highlightAuto far cheaper while streaming.
 import hljs from 'highlight.js/lib/common'
@@ -27,6 +28,10 @@ const SVG_ATTRS =
   'xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"'
 export const COPY_ICON = `<svg ${SVG_ATTRS}><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>`
 export const CHECK_ICON = `<svg ${SVG_ATTRS}><path d="M20 6 9 17l-5-5"/></svg>`
+const SEARCH_ICON = `<svg ${SVG_ATTRS}><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>`
+const DOWNLOAD_ICON = `<svg ${SVG_ATTRS}><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/></svg>`
+const X_ICON = `<svg ${SVG_ATTRS}><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>`
+const TABLE_ALIGN = new Set(['left', 'center', 'right'])
 
 /** A Map kept to its newest `max` entries (a read counts as use). */
 class Lru<V> {
@@ -72,6 +77,8 @@ function highlight(text: string, language: string): string {
 // not highlighted. Highlighting it again at every step cost a 5 KB PowerShell block
 // ~23 ms a step (auto-detection over every language, as nothing matched its label).
 let plainCode = false
+// The block being rendered is still streaming (renderMarkdownBlocks): a table shows bare.
+let writingBlock = false
 
 /** False for a fenced code block whose closing fence has not arrived yet. */
 export function fenceClosed(raw: string): boolean {
@@ -112,6 +119,36 @@ marked.use({
           <pre><code class="hljs">${highlighted}</code></pre>
         </div>
       `
+    },
+    // A table (DESIGN.md "Reply Tables"): cells through parseInline like every other
+    // text. Once it is written it gets a frame, a bar (filter, copy, CSV) and headers that
+    // sort, move and size (utils/replyTable.ts); one still streaming is the bare table.
+    table(this: { parser: { parseInline(tokens: unknown[]): string } }, token: Tokens.Table) {
+      const cell = (c: Tokens.TableCell, tag: 'th' | 'td', attrs = '', end = '') => {
+        const align = c.align && TABLE_ALIGN.has(c.align) ? ` align="${c.align}"` : ''
+        return `<${tag}${attrs}${align}>${this.parser.parseInline(c.tokens)}${end}</${tag}>`
+      }
+      const head = token.header
+        .map((c) =>
+          writingBlock
+            ? cell(c, 'th')
+            : cell(
+                c,
+                'th',
+                ' tabindex="0" aria-sort="none" title="點一下排序，左右拖曳移動欄位"',
+                '<span class="md-col-resize" title="拖曳調整欄寬，連按兩下還原"></span>'
+              )
+        )
+        .join('')
+      const body = token.rows.map((row) => `<tr>${row.map((c) => cell(c, 'td')).join('')}</tr>`).join('')
+      const table = `<table><thead><tr>${head}</tr></thead>${body ? `<tbody>${body}</tbody>` : ''}</table>`
+      if (writingBlock) return `<div class="md-table writing"><div class="md-table-scroll">${table}</div></div>`
+      const rows = token.rows.length
+      const filter =
+        rows >= TABLE_FILTER_MIN_ROWS
+          ? `<label class="md-table-filter">${SEARCH_ICON}<input class="md-table-q" type="text" placeholder="篩選 ${rows} 列" aria-label="篩選表格" spellcheck="false" autocomplete="off"><span class="md-table-count" data-count=""></span><button type="button" class="md-table-clear" data-table-act="clear" title="清除篩選 (Esc)">${X_ICON}</button></label>`
+          : ''
+      return `<div class="md-table"><div class="md-table-bar">${filter}<span class="md-table-acts"><button type="button" class="md-table-btn act-btn ghost" data-table-act="copy" title="複製表格：貼到 Excel 或試算表會分成儲存格">${COPY_ICON}<span class="act-label">複製</span></button><button type="button" class="md-table-btn act-btn ghost" data-table-act="markdown" title="複製為 Markdown 表格"><span class="act-label">MD</span></button><button type="button" class="md-table-btn act-btn ghost" data-table-act="csv" title="存成 CSV 檔（Excel 可開啟）">${DOWNLOAD_ICON}<span class="act-label">CSV</span></button></span></div><div class="md-table-scroll">${table}</div></div>`
     },
     // `tokens` are rendered through this same hardened renderer; the raw `text` field is
     // unescaped markdown source and must never be interpolated (XSS via link labels).
@@ -157,17 +194,21 @@ export function renderMarkdownBlocks(raw: string, streaming = false): string[] {
   return groups.map((group, i) => {
     const writing = streaming && i === groups.length - 1
     const open = writing && group[0].type === 'code' && !fenceClosed(group[0].raw)
-    const key = `${open ? 'open' : group[0].type}\0${group.map((t) => t.raw).join('')}`
+    // A table still being written renders without its bar, so it never takes a finished one's.
+    const kind = open ? 'open' : writing && group[0].type === 'table' ? 'table-writing' : group[0].type
+    const key = `${kind}\0${group.map((t) => t.raw).join('')}`
     const hit = blockCache.get(key)
     if (hit !== undefined) return hit
     let html: string
     plainCode = open
+    writingBlock = writing
     try {
       html = marked.parser(group)
     } catch {
       html = `<p>${escapeHtml(group.map((t) => t.raw).join(''))}</p>`
     } finally {
       plainCode = false
+      writingBlock = false
     }
     if (!writing) blockCache.set(key, html)
     return html

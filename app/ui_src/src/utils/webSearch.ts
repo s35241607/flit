@@ -1,4 +1,10 @@
-import { engineOfModel, type ModelOption, type SearchActivity, type StreamEventPayload } from '../types'
+import {
+  engineOfModel,
+  type ModelOption,
+  type SearchActivity,
+  type SearchResultLink,
+  type StreamEventPayload,
+} from '../types'
 
 /** Web search needs this Claude Code version or later (checked by the host too). */
 export const WEB_SEARCH_MIN_VERSION = '2.1.259'
@@ -59,7 +65,35 @@ export function searchActivityFrom(payload: StreamEventPayload): SearchActivity 
   if (typeof content.resultCount === 'number' && Number.isFinite(content.resultCount)) {
     activity.resultCount = Math.max(0, Math.round(content.resultCount))
   }
+  const results = searchLinksFrom(content.results)
+  if (results.length) activity.results = results
   return activity
+}
+
+/** At most this many links of one search are kept (the host sends no more). */
+export const SEARCH_LINKS_MAX = 10
+
+/** The links of a search event: http(s) addresses only, titles on one line. */
+export function searchLinksFrom(value: unknown): SearchResultLink[] {
+  if (!Array.isArray(value)) return []
+  const links: SearchResultLink[] = []
+  for (const item of value) {
+    if (!item || typeof item !== 'object') continue
+    const { title, url } = item as { title?: unknown; url?: unknown }
+    if (typeof url !== 'string' || !/^https?:\/\//i.test(url) || url.length > 2000) continue
+    links.push({ title: typeof title === 'string' ? title.replace(/\s+/g, ' ').trim().slice(0, 200) : '', url })
+    if (links.length >= SEARCH_LINKS_MAX) break
+  }
+  return links
+}
+
+/** A link's site, for its row: `docs.python.org` (no `www.`); '' when it does not parse. */
+export function linkHost(url: string): string {
+  try {
+    return new URL(url).hostname.replace(/^www\./i, '')
+  } catch {
+    return ''
+  }
 }
 
 /** The line shown in the reply while it searches (or right after a search). */

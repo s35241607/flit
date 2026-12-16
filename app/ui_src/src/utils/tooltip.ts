@@ -61,14 +61,16 @@ function formatLine(text: string): HintRow {
   return { label: m[1].trim(), keys }
 }
 
-export type HintSide = 'top' | 'bottom'
+export type HintSide = 'top' | 'bottom' | 'right'
 
 export interface HintPlacement {
   x: number
   y: number
   side: HintSide
-  /** Where the arrow points, from the bubble's left edge. */
+  /** Where the arrow points, from the bubble's left edge (above or below). */
   arrowX: number
+  /** Where the arrow points, from the bubble's top edge (to the right). */
+  arrowY: number
 }
 
 /** Space between the element and the bubble; the arrow fills most of it. */
@@ -80,13 +82,22 @@ export const HINT_MARGIN = 6
  * Where the bubble goes, in layout pixels: centred above the element, below it when
  * there is no room above (the title bar), on whichever side has more room when
  * neither fits, and slid along to stay inside the window (the arrow still points at
- * the element's centre).
+ * the element's centre). `prefer: 'right'` (the rail's buttons) puts it beside the
+ * element, centred on it, wherever it fits there.
  */
 export function placeHint(
   anchor: { left: number; top: number; right: number; bottom: number },
   size: { width: number; height: number },
-  viewport: { width: number; height: number }
+  viewport: { width: number; height: number },
+  prefer: 'right' | null = null
 ): HintPlacement {
+  if (prefer === 'right' && anchor.right + HINT_GAP + size.width <= viewport.width - HINT_MARGIN) {
+    const middle = (anchor.top + anchor.bottom) / 2
+    const maxY = Math.max(HINT_MARGIN, viewport.height - HINT_MARGIN - size.height)
+    const y = Math.min(Math.max(middle - size.height / 2, HINT_MARGIN), maxY)
+    const arrowY = Math.min(Math.max(middle - y, 10), Math.max(10, size.height - 10))
+    return { x: anchor.right + HINT_GAP, y, side: 'right', arrowX: 0, arrowY }
+  }
   const fitsAbove = anchor.top - HINT_GAP - size.height >= HINT_MARGIN
   const fitsBelow = anchor.bottom + HINT_GAP + size.height <= viewport.height - HINT_MARGIN
   let side: HintSide = 'top'
@@ -98,7 +109,7 @@ export function placeHint(
   const maxX = Math.max(HINT_MARGIN, viewport.width - HINT_MARGIN - size.width)
   const x = Math.min(Math.max(centre - size.width / 2, HINT_MARGIN), maxX)
   const arrowX = Math.min(Math.max(centre - x, 10), Math.max(10, size.width - 10))
-  return { x, y, side, arrowX }
+  return { x, y, side, arrowX, arrowY: 0 }
 }
 
 // ---------------------------------------------------------------------------
@@ -184,11 +195,13 @@ function position(el: HTMLElement) {
   const p = placeHint(
     { left: r.left / s, top: r.top / s, right: r.right / s, bottom: r.bottom / s },
     { width: t.offsetWidth, height: t.offsetHeight },
-    { width: window.innerWidth / s, height: window.innerHeight / s }
+    { width: window.innerWidth / s, height: window.innerHeight / s },
+    el.closest<HTMLElement>('[data-hint-side]')?.dataset.hintSide === 'right' ? 'right' : null
   )
   t.style.left = `${p.x}px`
   t.style.top = `${p.y}px`
   t.style.setProperty('--tip-arrow-x', `${p.arrowX}px`)
+  t.style.setProperty('--tip-arrow-y', `${p.arrowY}px`)
   t.dataset.side = p.side
 }
 

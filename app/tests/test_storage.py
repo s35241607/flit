@@ -20,6 +20,14 @@ def test_defaults_when_no_file() -> None:
     assert s["saveHistory"] is True
     assert s["historyRetentionDays"] == 30
     assert s["trustedPlugins"] == {}
+    assert s["historySidebar"] is True
+
+
+def test_history_sidebar_is_off_only_when_saved_off(data_dir: Path) -> None:
+    (data_dir / "settings.json").write_text(json.dumps({"historySidebar": False}), encoding="utf-8")
+    assert storage.load_settings()["historySidebar"] is False
+    (data_dir / "settings.json").write_text(json.dumps({"historySidebar": "no"}), encoding="utf-8")
+    assert storage.load_settings()["historySidebar"] is True
 
 
 def test_normalize_repairs_bad_values(data_dir: Path) -> None:
