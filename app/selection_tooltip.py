@@ -9,7 +9,14 @@ import time
 from ctypes import wintypes
 from typing import Any, Callable
 
-from hotkey import apply_window_chrome, force_foreground, get_foreground_info
+from hotkey import (
+    apply_window_chrome,
+    begin_caption_drag,
+    force_foreground,
+    get_cursor_point,
+    get_foreground_info,
+    get_window_monitor_rects,
+)
 
 log = logging.getLogger("flit")
 
@@ -102,6 +109,8 @@ _user32.DrawTextW.argtypes = [wintypes.HDC, wintypes.LPCWSTR, ctypes.c_int, ctyp
 _user32.DrawTextW.restype = ctypes.c_int
 _user32.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
 _user32.SendMessageW.restype = ctypes.c_ssize_t
+_user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+_user32.GetWindowRect.restype = wintypes.BOOL
 _user32.UpdateLayeredWindow.argtypes = [
     wintypes.HWND, wintypes.HDC, ctypes.POINTER(wintypes.POINT), ctypes.POINTER(wintypes.SIZE),
     wintypes.HDC, ctypes.POINTER(wintypes.POINT), wintypes.COLORREF, ctypes.POINTER(_BLENDFUNCTION), wintypes.DWORD,
@@ -221,6 +230,8 @@ WS_EX_NOACTIVATE = 0x08000000
 ULW_ALPHA = 0x00000002
 AC_SRC_ALPHA = 0x01
 EM_SETMARGINS = 0x00D3
+EM_GETLINECOUNT = 0x00BA
+EM_LINEINDEX = 0x00BB
 EC_LEFTMARGIN = 0x0001
 EC_RIGHTMARGIN = 0x0002
 ERROR_CLASS_ALREADY_EXISTS = 1410
@@ -237,6 +248,8 @@ DT_LABEL = DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX
 DT_LABEL_CENTER = DT_LABEL | DT_CENTER
 # Wrapped like the result TextBox (an EDIT control with zero margins, see _show_result).
 DT_BODY = DT_WORDBREAK | DT_EDITCONTROL | DT_NOPREFIX
+DT_NOCLIP = 0x0100
+DT_RUN = DT_SINGLELINE | DT_NOPREFIX | DT_NOCLIP  # a piece of one line of the result text
 
 # Segoe Fluent Icons / MDL2 glyphs for the result-mode action buttons (same icons
 # as the Web UI's Lucide Copy / ClipboardPaste / Check).
@@ -250,13 +263,42 @@ ICON_GLYPHS = {
     "collapse": "\ue70e",
     "continue": "\ue8a7",
     "warn": "\ue7ba",
+    "enter": "\ue751",
 }
+# A selection action's icon (its lucide name in settings, like the page's PresetIcon)
+# drawn in Segoe Fluent Icons. Segoe MDL2 Assets (Windows 10) has no sparkle: a star there.
+ACTION_GLYPHS = {
+    "languages": "\ue8c1",
+    "message-circle": "\ue8bd",
+    "terminal": "\ue756",
+    "pen-line": "\ue70f",
+    "book-open": "\ue736",
+    "brain": "\ue82f",
+    "zap": "\ue945",
+    "target": "\ue81d",
+    "search": "\ue721",
+    "sparkles": "\uf4a5",
+    "code-2": "\ue943",
+    "compass": "\ue707",
+    "file-text": "\ue8a5",
+    "feather": "\uee56",
+    "globe": "\ue774",
+    "wand-2": "\uf4a5",
+}
+MDL2_GLYPHS = {"\uf4a5": "\ue734"}
 # Header / footer buttons drawn as ghost buttons (Web UI .act-btn.ghost).
 GHOST_KINDS = ("copy", "paste", "retry", "switch", "orig", "continue")
 # Action-bar chips the gliding highlight moves between.
 GLIDE_KINDS = ("action", "custom", "close")
 SUCCESS_DARK = "#34D399"
 SUCCESS_LIGHT = "#059669"
+# A completion notice waiting on an approval (the page's --warning).
+WARNING_DARK = "#FBBF24"
+WARNING_LIGHT = "#B45309"
+# A completion notice (show_notice) stays this long, and this long again once the
+# pointer has left it (it stays while the pointer is on it).
+NOTICE_S = 6.0
+NOTICE_HOLD_S = 2.0
 # Windows 11 rounds a small window's corners by 8 px (at 96 dpi) and draws its border in
 # the colour apply_window_chrome() sets; the afterimage copies both.
 DWM_CORNER_DIP = 8.0
@@ -271,17 +313,25 @@ DWM_BORDER_LIGHT = (0xE0, 0xDC, 0xDE)
 #             a stand-in shrinks back toward the selection;
 #   reduced - fades only (window, hover colours, view changes, hiding);
 #   off     - everything instant.
-# Progress (breathing dot, shimmering busy text, comet bar) runs at every level, like the
-# page's spinners. Frames come from _FramePump only while something moves.
+# Progress (breathing dot, shimmering busy text, the beam round the border, a waiting
+# card's pulsing placeholder lines) runs at every level, like the page's spinners; the
+# finish of a run (the ring filling, the circled check drawn in, the sheen) is full
+# motion only, and so are streamed words settling out of a faint accent tint (ink).
+# Frames come from _FramePump only while something moves.
 SPRING = (380.0, 27.0)  # stiffness, damping (unit mass): the page's --spring, ~5% past the target
 GLIDE = (520.0, 38.0)  # --glide: a highlight moving between chips, ~1% past
 BOUNCY = (560.0, 24.0)  # --bouncy: a pressed key springing back, ~16% past
 SPRING_S = 0.41  # until --spring has settled (--dur-spring)
 BOUNCY_S = 0.51
+# The window's own edges (opening, a change of view, the card growing as words stream
+# in) move on a softer spring that does not overshoot: a window edge bouncing past its
+# place reads as a jolt, unlike a chip.
+MORPH = (320.0, 35.0)
+MORPH_S = 0.42
 EASE_IN = (0.42, 0.0, 1.0, 1.0)
 EASE_OUT = (0.0, 0.0, 0.58, 1.0)
-FADE_S = 0.12  # window fade-in (--dur-fast)
-POP_SCALE = 0.86  # the window starts at this size...
+FADE_S = 0.15  # window fade-in
+POP_SCALE = 0.9  # the window starts at this size...
 POP_RISE_DIP = 8.0  # ...this far toward the selection...
 POP_ORIGIN_DIP = 10.0  # ...scaling around a point this far beyond its edge, at the selection
 HOVER_S = 0.12  # hover colour fade (--dur-fast)
@@ -295,20 +345,68 @@ PRESS_HOLD_S = 0.12  # ...stays pressed until here, then springs back (--bouncy)
 PRESS_SCALE = 0.93  # highlight / ghost button
 PRESS_BADGE_SCALE = 0.82  # number badge
 PRESS_S = PRESS_HOLD_S + BOUNCY_S
-XFADE_OUT_S = 0.10  # the old view fades out (ease-in)...
-XFADE_IN_DELAY_S = 0.08  # ...the new one fades in after this (ease-out)...
-XFADE_IN_S = 0.18
+XFADE_OUT_S = 0.12  # the old view fades out (ease-in)...
+XFADE_IN_DELAY_S = 0.05  # ...the new one fades in after this, overlapping it (ease-out)...
+XFADE_IN_S = 0.22
 VIEW_IN_DELAY_S = 0.06  # ...rising the last few px on the spring
 VIEW_IN_RISE_DIP = 3.0
 VIEW_IN_SCALE = 0.97  # ...from slightly smaller (full)
-XFADE_S = max(XFADE_IN_DELAY_S + XFADE_IN_S, VIEW_IN_DELAY_S + SPRING_S)
-EXIT_S = 0.16  # the afterimage fades out (ease-in)...
-EXIT_SCALE = 0.9  # ...shrinking to this toward the selection (full)
+XFADE_S = max(XFADE_IN_DELAY_S + XFADE_IN_S, VIEW_IN_DELAY_S + MORPH_S)
+EXIT_S = 0.18  # the afterimage fades out (ease-in)...
+EXIT_SCALE = 0.94  # ...shrinking to this toward the selection (full)
 SHIMMER_PERIOD_S = 1.6  # busy text: a light sweeps across it
 SHIMMER_SPAN = 2.0  # one band of light (muted -> peak -> muted) is this many text widths wide
-COMET_PERIOD_S = 1.25  # progress comet crossing the bottom edge
-COMET_LEN = 0.40  # of the track
-COMET_EASE = (0.65, 0.0, 0.35, 1.0)
+# Border beam: while a run is in flight a fine line of accent light runs round the
+# window's rounded edge. It swells out of the border and sinks back into it at both ends
+# (a long tail, a short soft nose): no glow, no white head, no blunt end.
+BEAM_PERIOD_S = 2.6  # one lap
+BEAM_LEN = 0.42  # tail to nose, of the perimeter
+BEAM_PEAK_U = 0.80  # full accent here, fading to nothing at both ends
+BEAM_DIP = 1.5  # line width
+BEAM_STEP_DIP = 8.0  # one stroke of the gradient; short enough that no step shows
+BEAM_STEPS_MAX = 56
+# A finished run (full motion): the head races on until the ring is full, then the ring
+# fades while a sheen crosses the card once; reduced motion fades the beam out only.
+BEAM_FILL_S = 0.42
+BEAM_FADE_S = 0.45
+BEAM_FADE_REDUCED_S = 0.20
+DONE_FULL_S = BEAM_FILL_S + BEAM_FADE_S
+SHEEN_DELAY_S = 0.12
+SHEEN_S = 0.70
+SHEEN_SPAN = 0.45  # band width, of the card's width
+SHEEN_FROM, SHEEN_TO = -1.1, 2.6  # band's left edge, in band widths (translateX -110% -> 260%)
+SHEEN_EASE = (0.42, 0.0, 0.58, 1.0)
+SHEEN_PEAK = 0.14  # the head colour's strength in the band's middle
+# A result card waiting for its first words shows placeholder lines, about as many as
+# the selected text would fill, pulsing like the page's skeletons.
+SKELETON_FULL = 0.92
+SKELETON_LAST = 0.64
+SKELETON_MIN = 0.30
+SKELETON_MAX_LINES = 3
+SKELETON_PULSE_S = 1.4
+# The answer is complete: a check in a circle (success colour, a faint fill inside). At
+# full motion the breathing dot shrinks away, the circle is drawn round from the top,
+# then the check inside it, the whole badge settling from a little smaller on --bouncy;
+# reduced motion fades it in. The dot sits at the badge's centre, so nothing moves.
+CHECK_DOT_OUT_S = 0.09
+CHECK_RING_DELAY_S = 0.04
+CHECK_RING_S = 0.34
+CHECK_DELAY_S = 0.22
+CHECK_DRAW_S = 0.24
+CHECK_FROM_SCALE = 0.85
+CHECK_FADE_S = 0.18  # reduced
+CHECK_BADGE_DIP = 14.0  # the circle's diameter
+# The badge (and the dot before it) starts where the card's text and the footer's icons
+# do: 9 px inside the row, so everything on the left shares one edge.
+CHECK_INSET_DIP = 9.0
+CHECK_GAP_DIP = 8.0  # badge to title
+RESULT_TITLE_DIP = CHECK_INSET_DIP + CHECK_BADGE_DIP + CHECK_GAP_DIP
+CHECK_FILL = 0.16  # the success colour's strength inside the circle
+# Streamed words settle from nothing through a faint accent tint into the text colour,
+# like the page's ink (MessageBubble.vue inkSettle: transparent, 28% accent at 35%, text).
+INK_S = 0.45
+INK_TINT_AT = 0.35
+INK_TINT = 0.28
 BREATH_S = 1.1  # status dot breathing period
 PROGRESS_FRAME_S = 0.012  # progress alone: ~72 fps on a 144 Hz screen, every frame at 60 Hz
 
@@ -497,7 +595,7 @@ def xfade_alphas(t: float, delay: float = XFADE_IN_DELAY_S) -> tuple[float, floa
 def view_in_rise(t: float) -> float:
     """1 -> 0: how much of its rise (VIEW_IN_RISE_DIP) and growth (from VIEW_IN_SCALE) the
     new view still has to go, t seconds into a view change."""
-    return 1.0 - spring_curve((t - VIEW_IN_DELAY_S) / SPRING_S)
+    return 1.0 - spring_curve((t - VIEW_IN_DELAY_S) / MORPH_S, MORPH, MORPH_S)
 
 
 def exit_frame(t: float, shrink: bool = True) -> tuple[float, float]:
@@ -506,12 +604,258 @@ def exit_frame(t: float, shrink: bool = True) -> tuple[float, float]:
     return (1.0 - (1.0 - EXIT_SCALE) * e) if shrink else 1.0, 1.0 - e
 
 
-def comet_span(t: float) -> tuple[float, float]:
-    """(left, right) of the progress comet as fractions of the track at time t: it enters
-    from the left and leaves on the right every COMET_PERIOD_S, easing in and out."""
-    phase = (t % COMET_PERIOD_S) / COMET_PERIOD_S
-    left = -COMET_LEN + cubic_bezier(*COMET_EASE, phase) * (1.0 + COMET_LEN)
-    return left, left + COMET_LEN
+def beam_phase(t: float) -> float:
+    """Where the beam's head is at time t, as a fraction of the perimeter: one lap every
+    BEAM_PERIOD_S, clockwise from the top edge's left end."""
+    return (t % BEAM_PERIOD_S) / BEAM_PERIOD_S
+
+
+def beam_strength(u: float) -> float:
+    """The accent's strength at `u` along the beam (0 its tail, 1 its nose): a smooth
+    swell (smoothstep, flat at both ends and at the peak) up to BEAM_PEAK_U and back."""
+    if u <= 0.0 or u >= 1.0:
+        return 0.0
+    p = u / BEAM_PEAK_U if u <= BEAM_PEAK_U else (1.0 - u) / (1.0 - BEAM_PEAK_U)
+    return p * p * (3.0 - 2.0 * p)
+
+
+def beam_line(monitor_scale: float, scale: float) -> tuple[int, int]:
+    """(the border Windows draws, the beam's line width), in whole pixels: a line on the
+    pixel grid is equally thick on all four edges and its strokes join without a dot."""
+    return max(1, int(monitor_scale + 0.5)), max(1, int(BEAM_DIP * scale + 0.5))
+
+
+def beam_steps(length: float, scale: float) -> int:
+    """How many strokes draw a beam `length` px long."""
+    return max(12, min(BEAM_STEPS_MAX, int(math.ceil(length / (BEAM_STEP_DIP * scale)))))
+
+
+def round_rect_perimeter(w: float, h: float, r: float) -> float:
+    r = max(0.0, min(r, w / 2.0, h / 2.0))
+    return 2.0 * (w - 2.0 * r) + 2.0 * (h - 2.0 * r) + 2.0 * math.pi * r
+
+
+def outline_pieces(x: float, y: float, w: float, h: float, r: float, s0: float, s1: float) -> list[tuple[Any, ...]]:
+    """The stretch of a rounded rectangle's outline from arc length s0 to s1 (clockwise
+    from the top edge's left end; wraps past the perimeter, at most one lap) as GDI+
+    pieces: ("line", x1, y1, x2, y2) and ("arc", left, top, size, start, sweep), angles in
+    degrees clockwise from 3 o'clock."""
+    r = max(0.0, min(r, w / 2.0, h / 2.0))
+    lw, lh, arc = w - 2.0 * r, h - 2.0 * r, math.pi * r / 2.0
+    total = 2.0 * (lw + lh) + 4.0 * arc
+    if total <= 0.0 or s1 <= s0:
+        return []
+    span = min(s1 - s0, total)
+    start = s0 % total
+    parts = [(start, min(start + span, total))]
+    if start + span > total:
+        parts.append((0.0, start + span - total))
+    right, bottom = x + w, y + h
+    segs: tuple[tuple[Any, ...], ...] = (
+        ("line", lw, (x + r, y), (right - r, y)),
+        ("arc", arc, (right - r, y + r), 270.0),
+        ("line", lh, (right, y + r), (right, bottom - r)),
+        ("arc", arc, (right - r, bottom - r), 0.0),
+        ("line", lw, (right - r, bottom), (x + r, bottom)),
+        ("arc", arc, (x + r, bottom - r), 90.0),
+        ("line", lh, (x, bottom - r), (x, y + r)),
+        ("arc", arc, (x + r, y + r), 180.0),
+    )
+    out: list[tuple[Any, ...]] = []
+    for a, b in parts:
+        pos = 0.0
+        for seg in segs:
+            length = seg[1]
+            lo, hi = max(a, pos), min(b, pos + length)
+            # Slivers under a thousandth of a pixel are left out: GDI+ refuses an arc
+            # that small (OutOfMemoryException).
+            if length > 0.0 and hi - lo > 1e-3:
+                f0, f1 = (lo - pos) / length, (hi - pos) / length
+                if seg[0] == "line":
+                    (x1, y1), (x2, y2) = seg[2], seg[3]
+                    out.append(("line", x1 + (x2 - x1) * f0, y1 + (y2 - y1) * f0,
+                                x1 + (x2 - x1) * f1, y1 + (y2 - y1) * f1))
+                else:
+                    cx, cy = seg[2]
+                    out.append(("arc", cx - r, cy - r, 2.0 * r, seg[3] + 90.0 * f0, 90.0 * (f1 - f0)))
+            pos += length
+    return out
+
+
+def arc_chord(piece: tuple[Any, ...]) -> tuple[float, float, float, float]:
+    """The two ends (x1, y1, x2, y2) of an ("arc", left, top, size, start, sweep) piece."""
+    _kind, left, top, size, start, sweep = piece
+    r = size / 2.0
+    cx, cy = left + r, top + r
+    a0, a1 = math.radians(start), math.radians(start + sweep)
+    return cx + r * math.cos(a0), cy + r * math.sin(a0), cx + r * math.cos(a1), cy + r * math.sin(a1)
+
+
+def piece_length(piece: tuple[Any, ...]) -> float:
+    if piece[0] == "line":
+        return math.hypot(piece[3] - piece[1], piece[4] - piece[2])
+    return math.radians(abs(piece[5])) * piece[3] / 2.0
+
+
+def done_fill(t: float) -> float:
+    """A finished run at full motion: how much of the ring the solid arc running ahead
+    of the head covers, t seconds after the result came."""
+    return cubic_bezier(*EASE_OUT, max(0.0, min(1.0, t / BEAM_FILL_S)))
+
+
+def done_strength(t: float, motion: str) -> float:
+    """A finished run: the ring's (and beam's) strength t seconds after the result came.
+    Full motion keeps it while the ring fills and then fades it; reduced fades it at once."""
+    t = max(0.0, t)
+    if motion == "full":
+        if t <= BEAM_FILL_S:
+            return 1.0
+        return 1.0 - cubic_bezier(*EASE_OUT, min(1.0, (t - BEAM_FILL_S) / BEAM_FADE_S))
+    if motion == "reduced":
+        return 1.0 - cubic_bezier(*EASE_OUT, min(1.0, t / BEAM_FADE_REDUCED_S))
+    return 0.0
+
+
+def done_duration(motion: str) -> float:
+    return {"full": DONE_FULL_S, "reduced": BEAM_FADE_REDUCED_S}.get(motion, 0.0)
+
+
+def sheen_left(t: float, width: float) -> float | None:
+    """x of the sheen band's left edge t seconds after a result came (full motion); None
+    before it starts and once it has crossed."""
+    p = (t - SHEEN_DELAY_S) / SHEEN_S
+    if p < 0.0 or p > 1.0:
+        return None
+    span = SHEEN_SPAN * width
+    return span * (SHEEN_FROM + (SHEEN_TO - SHEEN_FROM) * cubic_bezier(*SHEEN_EASE, p))
+
+
+def skeleton_lines(text_w: float, inner_w: float, max_lines: int = SKELETON_MAX_LINES) -> list[float]:
+    """Widths (fractions of the card's text width) of the placeholder lines shown until
+    the first words come: as much as the selected text, `text_w` px on one line, would
+    fill; one short line at least, `max_lines` at most, the last one shorter."""
+    if inner_w <= 0.0 or text_w <= 0.0:
+        return [SKELETON_MIN]
+    lines = text_w / inner_w
+    if lines <= 1.0:
+        return [max(SKELETON_MIN, min(SKELETON_FULL, lines))]
+    if lines > max_lines:
+        return [SKELETON_FULL] * (max_lines - 1) + [SKELETON_LAST]
+    n = math.ceil(lines - 1e-9)
+    last = max(SKELETON_MIN, min(SKELETON_FULL, lines - (n - 1)))
+    return [SKELETON_FULL] * (n - 1) + [last]
+
+
+def skeleton_pulse(t: float) -> float:
+    """0.45..1: the placeholder lines' strength at time t (opacity 45% -> 100% -> 45%)."""
+    return 0.45 + 0.55 * (0.5 - 0.5 * math.cos(2.0 * math.pi * t / SKELETON_PULSE_S))
+
+
+def check_frame(t: float) -> tuple[float, float, float, float]:
+    """The answer came t seconds ago (full motion): (the dot's scale as it leaves, how
+    much of the circle is drawn, how much of the check, the badge's scale)."""
+    dot = 1.0 - cubic_bezier(*EASE_IN, max(0.0, min(1.0, t / CHECK_DOT_OUT_S)))
+    tr = t - CHECK_RING_DELAY_S
+    if tr <= 0.0:
+        return dot, 0.0, 0.0, CHECK_FROM_SCALE
+    ring = cubic_bezier(*EASE_OUT, min(1.0, tr / CHECK_RING_S))
+    scale = CHECK_FROM_SCALE + (1.0 - CHECK_FROM_SCALE) * spring_progress(tr, BOUNCY)
+    tc = t - CHECK_DELAY_S
+    drawn = cubic_bezier(*EASE_OUT, min(1.0, tc / CHECK_DRAW_S)) if tc > 0.0 else 0.0
+    return dot, ring, drawn, scale
+
+
+def check_points(cx: float, cy: float, size: float) -> tuple[tuple[float, float], ...]:
+    """The check's three points, centred on (cx, cy), `size` wide."""
+    return (
+        (cx - 0.40 * size, cy + 0.02 * size),
+        (cx - 0.12 * size, cy + 0.30 * size),
+        (cx + 0.42 * size, cy - 0.30 * size),
+    )
+
+
+def polyline_part(points: tuple[tuple[float, float], ...], frac: float) -> list[tuple[float, float, float, float]]:
+    """The segments (x1, y1, x2, y2) covering the first `frac` of a polyline's length."""
+    segs = list(zip(points, points[1:]))
+    lengths = [math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in segs]
+    left = max(0.0, min(1.0, frac)) * sum(lengths)
+    out: list[tuple[float, float, float, float]] = []
+    for (a, b), length in zip(segs, lengths):
+        if left <= 1e-6 or length <= 0.0:
+            break
+        k = min(1.0, left / length)
+        out.append((a[0], a[1], a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k))
+        left -= length
+    return out
+
+
+def ink_colour(
+    age: float, bg: tuple[int, int, int], text: tuple[int, int, int], accent: tuple[int, int, int]
+) -> tuple[int, int, int]:
+    """Colour of streamed text `age` seconds after it came: out of the background into a
+    faint accent tint, then into the text colour (MessageBubble.vue inkSettle)."""
+    if age >= INK_S:
+        return text
+    split = INK_TINT_AT * INK_S
+    tint = mix_rgb(text, accent, INK_TINT)
+    a = max(0.0, age)
+    if a < split:
+        return mix_rgb(bg, tint, cubic_bezier(*EASE_OUT, a / split))
+    return mix_rgb(tint, text, cubic_bezier(*EASE_OUT, (a - split) / (INK_S - split)))
+
+
+def next_ink_runs(
+    runs: list[tuple[int, int, float]], prev: str, new: str, now: float, settle: float = INK_S
+) -> list[tuple[int, int, float]]:
+    """The stretches (start, end, since) of a streamed answer still settling after it
+    changed from `prev` to `new` (motion.ts nextInkRuns): what follows their common
+    prefix is new; runs past it are cut back to it, settled ones dropped."""
+    limit = min(len(prev), len(new))
+    p = 0
+    while p < limit and prev[p] == new[p]:
+        p += 1
+    out = [(s, min(e, p), at) for s, e, at in runs if now - at < settle and s < p]
+    if len(new) > p:
+        out.append((p, len(new), now))
+    return out
+
+
+def line_ranges(text: str, starts: list[int]) -> list[tuple[int, int]]:
+    """An edit control's lines as (start, end) indexes of `text`, line ends left out, from
+    the first character of each line in UTF-16 units (EM_LINEINDEX)."""
+    if any(ord(c) > 0xFFFF for c in text):
+        table: list[int] = []
+        for i, c in enumerate(text):
+            table.append(i)
+            if ord(c) > 0xFFFF:
+                table.append(i)
+        table.append(len(text))
+        py = [table[max(0, min(u, len(table) - 1))] for u in starts]
+    else:
+        py = [max(0, min(u, len(text))) for u in starts]
+    out: list[tuple[int, int]] = []
+    for i, s in enumerate(py):
+        e = py[i + 1] if i + 1 < len(py) else len(text)
+        while e > s and text[e - 1] in "\r\n":
+            e -= 1
+        out.append((s, max(s, e)))
+    return out
+
+
+def clamp_to_work(
+    x: int, y: int, w: int, h: int, work: tuple[int, int, int, int], margin: int
+) -> tuple[int, int]:
+    """A window's top-left kept inside a work area (left, top, right, bottom)."""
+    left, top, right, bottom = work
+    x = max(left + margin, min(x, right - w - margin))
+    y = max(top + margin, min(y, bottom - h - margin))
+    return int(x), int(y)
+
+
+def action_glyph(icon: object, fluent: bool = True) -> str:
+    """The icon-font glyph for a selection action's icon name (a sparkle when unknown)."""
+    glyph = ACTION_GLYPHS.get(str(icon or "").strip().lower(), ACTION_GLYPHS["sparkles"])
+    return glyph if fluent else MDL2_GLYPHS.get(glyph, glyph)
 
 
 def shimmer_shift(t: float, width: float) -> float:
@@ -665,6 +1009,7 @@ SKIN_PALETTES: dict[str, dict[str, Any]] = {
         "muted": "#8A98B0",
         "accent": "#60A5FA",
         "accent_bg": "#1B2C44",
+        "accent_fg": "#0B0E14",
         "danger": "#F87171",
         "light": False,
     },
@@ -677,6 +1022,7 @@ SKIN_PALETTES: dict[str, dict[str, Any]] = {
         "muted": "#B597AC",
         "accent": "#F472B6",
         "accent_bg": "#3A1E33",
+        "accent_fg": "#1B0D17",
         "danger": "#FB7185",
         "light": False,
     },
@@ -689,6 +1035,7 @@ SKIN_PALETTES: dict[str, dict[str, Any]] = {
         "muted": "#849FBC",
         "accent": "#00F0FF",
         "accent_bg": "#10323F",
+        "accent_fg": "#050A10",
         "danger": "#FF2A85",
         "light": False,
     },
@@ -701,6 +1048,7 @@ SKIN_PALETTES: dict[str, dict[str, Any]] = {
         "muted": "#8FA998",
         "accent": "#4ADE80",
         "accent_bg": "#193424",
+        "accent_fg": "#07140B",
         "danger": "#F87171",
         "light": False,
     },
@@ -713,6 +1061,7 @@ SKIN_PALETTES: dict[str, dict[str, Any]] = {
         "muted": "#B49E8E",
         "accent": "#F59E0B",
         "accent_bg": "#3A2A15",
+        "accent_fg": "#180F05",
         "danger": "#F87171",
         "light": False,
     },
@@ -725,6 +1074,7 @@ SKIN_PALETTES: dict[str, dict[str, Any]] = {
         "muted": "#8AA9B8",
         "accent": "#2DD4BF",
         "accent_bg": "#14343B",
+        "accent_fg": "#051615",
         "danger": "#FB7185",
         "light": False,
     },
@@ -737,6 +1087,7 @@ SKIN_PALETTES: dict[str, dict[str, Any]] = {
         "muted": "#8A6076",
         "accent": "#EC4899",
         "accent_bg": "#FDE4F0",
+        "accent_fg": "#FFFFFF",
         "danger": "#E11D48",
         "light": True,
     },
@@ -749,6 +1100,7 @@ SKIN_PALETTES: dict[str, dict[str, Any]] = {
         "muted": "#64748B",
         "accent": "#2563EB",
         "accent_bg": "#DBEAFE",
+        "accent_fg": "#FFFFFF",
         "danger": "#DC2626",
         "light": True,
     },
@@ -761,6 +1113,7 @@ SKIN_PALETTES: dict[str, dict[str, Any]] = {
         "muted": "#806B58",
         "accent": "#D97706",
         "accent_bg": "#FEF3C7",
+        "accent_fg": "#FFFFFF",
         "danger": "#DC2626",
         "light": True,
     },
@@ -773,6 +1126,7 @@ SKIN_PALETTES: dict[str, dict[str, Any]] = {
         "muted": "#537A6F",
         "accent": "#0D9488",
         "accent_bg": "#CCFBF1",
+        "accent_fg": "#FFFFFF",
         "danger": "#DC2626",
         "light": True,
     },
@@ -785,6 +1139,7 @@ SKIN_PALETTES: dict[str, dict[str, Any]] = {
         "muted": "#6B5D8C",
         "accent": "#7C3AED",
         "accent_bg": "#EDE9FE",
+        "accent_fg": "#FFFFFF",
         "danger": "#E11D48",
         "light": True,
     },
@@ -797,6 +1152,7 @@ SKIN_PALETTES: dict[str, dict[str, Any]] = {
         "muted": "#8C5E48",
         "accent": "#EA580C",
         "accent_bg": "#FFEDD5",
+        "accent_fg": "#FFFFFF",
         "danger": "#DC2626",
         "light": True,
     },
@@ -809,6 +1165,7 @@ SKIN_PALETTES: dict[str, dict[str, Any]] = {
         "muted": "#9A9A9A",
         "accent": "#F0F0F0",
         "accent_bg": "#262626",
+        "accent_fg": "#000000",
         "danger": "#F87171",
         "light": False,
     },
@@ -821,6 +1178,7 @@ SKIN_PALETTES: dict[str, dict[str, Any]] = {
         "muted": "#6FB85C",
         "accent": "#4AF626",
         "accent_bg": "#123A12",
+        "accent_fg": "#031003",
         "danger": "#FF5F56",
         "success": "#4AF626",
         "light": False,
@@ -834,6 +1192,7 @@ SKIN_PALETTES: dict[str, dict[str, Any]] = {
         "muted": "#BE97A0",
         "accent": "#F43F5E",
         "accent_bg": "#3D1520",
+        "accent_fg": "#1A0509",
         "danger": "#FB7185",
         "light": False,
     },
@@ -846,6 +1205,7 @@ SKIN_PALETTES: dict[str, dict[str, Any]] = {
         "muted": "#6E655B",
         "accent": "#B42318",
         "accent_bg": "#F3DCD6",
+        "accent_fg": "#FFFFFF",
         "danger": "#B91C1C",
         "success": "#15803D",
         "light": True,
@@ -859,6 +1219,7 @@ SKIN_PALETTES: dict[str, dict[str, Any]] = {
         "muted": "#3D3D3D",
         "accent": "#0039B3",
         "accent_bg": "#DCE4F7",
+        "accent_fg": "#FFFFFF",
         "danger": "#B00020",
         "success": "#006B2E",
         "light": True,
@@ -872,6 +1233,7 @@ SKIN_PALETTES: dict[str, dict[str, Any]] = {
         "muted": "#7D756E",
         "accent": "#566985",
         "accent_bg": "#DFE3EA",
+        "accent_fg": "#FFFFFF",
         "danger": "#A4474D",
         "success": "#5E8A6C",
         "light": True,
@@ -953,21 +1315,19 @@ class _PaintRes:
         self.light = False
         self.brush: Any = None
         self.pen: Any = None
-        self.attrs: Any = None
-        self.matrix: Any = None
         self.fmt: Any = None
         self.shimmer: Any = None
         self.shimmer_key: tuple[Any, ...] | None = None
-        self.comet: Any = None
-        self.comet_key: tuple[Any, ...] | None = None
-        self.comet_pad = 0
+        self.sheen: Any = None
+        self.sheen_key: tuple[Any, ...] | None = None
+        self.round_pen: Any = None  # round caps and joins (the check)
 
     def dispose(self) -> None:
         for handle in self.hfonts.values():
             if handle:
                 _gdi32.DeleteObject(handle)
         self.hfonts = {}
-        for obj in (*self.fonts.values(), self.brush, self.pen, self.attrs, self.fmt, self.shimmer, self.comet):
+        for obj in (*self.fonts.values(), self.brush, self.pen, self.fmt, self.shimmer, self.sheen, self.round_pen):
             if obj is not None:
                 try:
                     obj.Dispose()
@@ -993,7 +1353,7 @@ class _FramePump:
         self._beat = 0.0
         self._action: Any = None
         self._action_gen = -1
-        # Progress alone (busy dot, comet) needs no more than ~72 fps.
+        # Progress alone (busy dot, beam) needs no more than ~72 fps.
         self.min_interval = 0.0
 
     @property
@@ -1389,6 +1749,10 @@ class FloatingSelectionTooltip:
         self._orig_box: Any = None
         self._orig_expanded: bool = False
         self._streaming: bool = False
+        # A result card waiting for its first words (placeholder lines, no text yet).
+        self._pending: bool = False
+        # A run just finished: {"t0": when}; the beam's finish plays until done_duration.
+        self._done: dict[str, float] | None = None
         self._result_elapsed: float | None = None
         # Coalesced partial answers (show_result): the newest one, and whether a flush
         # is already queued on the UI thread.
@@ -1402,10 +1766,18 @@ class FloatingSelectionTooltip:
         self._ui_zoom: int = 100
         self._toast_token: object | None = None
         self._toast_kind: str = "success"
+        # Completion notice (show_notice): its token, kind (done / error / approval),
+        # what a click opens, and when it leaves unless the pointer is on it.
+        self._notice_token: object | None = None
+        self._notice_kind: str = "done"
+        self._notice_open: Callable[[], None] | None = None
+        self._notice_deadline: float = 0.0
+        self._notice_held: bool = False
+        self._cursor_hand: bool = False
         self._result_box: Any = None
         self._form: Any = None
         self._handlers: tuple[Any, ...] = ()
-        self._mode: str = "actions"  # "actions" | "busy" | "error" | "result" | "toast"
+        self._mode: str = "actions"  # "actions" | "busy" | "error" | "result" | "toast" | "notice"
         self._status_text: str = ""
         self._items: list[dict[str, Any]] = []
         # Layout of the current view at its own size; items may carry "ax" / "ay"
@@ -1466,6 +1838,19 @@ class FloatingSelectionTooltip:
         self._box_font: Any = None
         self._box_font_key: tuple[Any, ...] | None = None
         self._ghost: _Afterimage | None = None
+        # Moved by the user (dragged by any part that is not a button): the top-left it was
+        # left at, kept by every later view until a new selection; the work area of the
+        # monitor it was left on.
+        self._user_pos: tuple[int, int] | None = None
+        self._user_work: tuple[int, int, int, int] | None = None
+        self._drag_from: tuple[int, int] | None = None  # pressed here (screen), not moved yet
+        self._dragging = False  # Windows' move loop is running
+        # Streamed answer settling into its colour: (start, end, since) of the text as the
+        # box holds it (CRLF line ends), that text, and the box's line layout of it.
+        self._ink_runs: list[tuple[int, int, float]] = []
+        self._ink_text: str = ""
+        self._ink_was: bool = False
+        self._ink_layout: dict[str, Any] | None = None
         self._pump = _FramePump(self._get_host_form, self._on_frame)
 
     # ---- public API (any thread) ----------------------------------------------------
@@ -1479,8 +1864,11 @@ class FloatingSelectionTooltip:
         ui_zoom: int = 100,
     ) -> bool:
         def _ui_show() -> None:
-            # A fresh selection: collapse the original-text panel again.
+            # A fresh selection: collapse the original-text panel again, and place the
+            # toolbar at the selection even if the last one was moved.
             self._orig_expanded = False
+            self._user_pos = None
+            self._user_work = None
             self._result_elapsed = None
             self._show_on_ui_thread(text, actions, anchor, skin_id, ui_zoom)
 
@@ -1504,8 +1892,17 @@ class FloatingSelectionTooltip:
             log.exception("FloatingSelectionTooltip.%s failed", what)
             return False
 
-    def show_busy(self, action_name: str) -> None:
+    def show_busy(self, action_name: str, card: bool = False) -> None:
+        """A run started: a pill with the running action and 取消, or, when its answer will
+        be shown here (`card`), the result card itself with placeholder lines until the
+        first words come, so the toolbar changes shape once."""
         self._drop_pending_stream()
+        if card:
+            self._post(
+                lambda: self._show_result_on_ui_thread(action_name, "", True, None, pending=True),
+                "show_busy",
+            )
+            return
         self._post(
             lambda: self._show_status_on_ui_thread("busy", f"正在執行「{action_name}」"),
             "show_busy",
@@ -1589,6 +1986,76 @@ class FloatingSelectionTooltip:
         except Exception:
             log.exception("FloatingSelectionTooltip.show_toast failed")
 
+    def show_notice(
+        self,
+        text: str,
+        kind: str,
+        anchor: dict[str, int],
+        on_open: Callable[[], None],
+        skin_id: str = "midnight",
+        ui_zoom: int = 100,
+        duration: float = NOTICE_S,
+    ) -> bool:
+        """A completion notice (DESIGN.md "Completion Notices"): a pill at the anchor
+        (the bottom right of a work area) shown WITHOUT taking focus, `text` with a dot
+        for `kind` (done / error / approval) and 打開; a click anywhere on it hides it
+        and calls `on_open`. It replaces a toast or an older notice, never the toolbar in
+        use (then nothing shows). Leaves after `duration`, held while the pointer is on
+        it and for NOTICE_HOLD_S after the pointer leaves."""
+        token = object()
+
+        def _ui_notice() -> None:
+            if self._is_shown() and self._mode not in ("toast", "notice"):
+                return  # the toolbar is in use: the rail's unread dot tells instead
+            self._notice_token = token
+            self._notice_kind = kind
+            self._notice_open = on_open
+            self._notice_deadline = _now() + duration
+            self._notice_held = False
+            self._toast_token = None
+            self._skin_id = skin_id
+            self._ui_zoom = ui_zoom
+            self._anchor = dict(anchor)
+            self._user_pos = None
+            self._user_work = None
+            self._palette = SKIN_PALETTES.get(skin_id, SKIN_PALETTES["midnight"])
+            dpi = max(96, int(anchor.get("dpi", 96)))
+            self._dpi = dpi
+            self._dpi_scale = (dpi / 96.0) * max(0.7, min(1.5, float(ui_zoom) / 100.0))
+            self._show_status_on_ui_thread("notice", text)
+            threading.Thread(
+                target=lambda: self._expire_notice(token), daemon=True, name="TooltipNoticeExpire"
+            ).start()
+
+        return self._post(_ui_notice, "notice")
+
+    def _expire_notice(self, token: object) -> None:
+        """Hide the notice once its time is up (the pointer on it holds it). Ends with
+        the notice: another view replacing it, or a click, stops it."""
+        while True:
+            time.sleep(0.25)
+            if self._notice_token is not token or self._mode != "notice":
+                return
+            if self._notice_held or _now() < self._notice_deadline:
+                continue
+
+            def _ui_expire() -> None:
+                if self._mode == "notice" and self._notice_token is token:
+                    self._notice_token = None
+                    self._hide_on_ui_thread(restore_prev=False)
+
+            self._post(_ui_expire, "notice expire")
+            return
+
+    def _open_notice(self) -> None:
+        """The notice was clicked: it leaves, and what it is about opens."""
+        on_open = self._notice_open
+        self._notice_token = None
+        self._notice_open = None
+        self._hide_on_ui_thread(restore_prev=False)
+        if on_open is not None:
+            on_open()
+
     def hide(self, restore_prev: bool = False) -> None:
         self._drop_pending_stream()
         if self._form is not None:
@@ -1638,7 +2105,7 @@ class FloatingSelectionTooltip:
     # ---- motion bookkeeping ---------------------------------------------------------
 
     def _needs_progress(self) -> bool:
-        """A run is in flight: the status dot, busy text, elapsed time and comet move."""
+        """A run is in flight: the status dot, busy text, elapsed time and beam move."""
         return self._mode == "busy" or (self._mode == "result" and self._streaming)
 
     def _is_shown(self) -> bool:
@@ -1679,6 +2146,8 @@ class FloatingSelectionTooltip:
             or self._hl is not None
             or self._hover_moving()
             or self._needs_progress()
+            or self._done is not None
+            or bool(self._ink_runs)
         )
 
     def _sync_pump(self) -> None:
@@ -1688,8 +2157,6 @@ class FloatingSelectionTooltip:
 
     def _on_frame(self) -> bool:
         """One animation frame on the UI thread; False when nothing moves any more."""
-        import System.Drawing as Drawing  # type: ignore
-
         now = _now()
         ghost = self._ghost is not None and self._ghost.step(now)
         form = self._form
@@ -1710,11 +2177,11 @@ class FloatingSelectionTooltip:
         pop = self._pop
         if pop is not None:
             t = now - pop["t0"]
-            if t >= SPRING_S:
+            if t >= MORPH_S:
                 self._pop = None
                 self._apply_rect(self._target_rect)
             else:
-                rect = pop_rect(pop["target"], pop["origin"], spring_progress(t), pop["rise"])
+                rect = pop_rect(pop["target"], pop["origin"], spring_progress(t, MORPH), pop["rise"])
                 self._apply_rect(self._rect_from_float(*rect))
         elif self._geo_active and self._geo is not None:
             edges = [spring.value(now) for spring in self._geo]
@@ -1742,8 +2209,15 @@ class FloatingSelectionTooltip:
             self._chips_t0 = 0.0
         if self._press is not None and now - self._press["t0"] >= PRESS_S:
             self._press = None
+        finished = False
+        if self._done is not None and now - self._done["t0"] >= done_duration(self._motion):
+            self._done = None
+            finished = True  # one more frame paints the ring away (and the text box returns)
         hover = self._step_hover(now)
         highlight = self._step_highlight(now)
+        ink = self._ink_step(now)
+        ink_end = self._ink_was and not ink  # one more frame hands the text to the box
+        self._ink_was = ink
         self._sync_boxes()
         moving = bool(
             self._pop is not None
@@ -1754,29 +2228,20 @@ class FloatingSelectionTooltip:
             or self._press is not None
             or hover
             or highlight
+            or self._done is not None
+            or finished
+            or ink
+            or ink_end
         )
         progress = self._needs_progress()
-        if moving:
+        if moving or progress:
+            # The beam runs round the whole edge, so progress repaints the window too; the
+            # result text box is a child window and is left alone.
             form.Invalidate()
-        elif progress:
-            # Only the moving chrome: the status row and the comet strip.
-            for x, y, w, h in self._progress_rects():
-                form.Invalidate(Drawing.Rectangle(x, y, w, h))
         if moving or progress:
             form.Update()  # paint now, inside this compositor frame
         self._pump.min_interval = 0.0 if (moving or ghost) else PROGRESS_FRAME_S
         return moving or progress or ghost
-
-    def _progress_rects(self) -> list[tuple[int, int, int, int]]:
-        w, h = self._client_size()
-        out = [
-            (int(rx) - 1, int(ry) - 1, int(rw) + 2, int(rh) + 2)
-            for rx, ry, rw, rh, it in self._live_rects(w, h)
-            if it["kind"] == "status"
-        ]
-        strip = max(2, int(round(2 * self._dpi_scale))) + int(round(9 * self._dpi_scale)) + 3
-        out.append((0, h - strip - 1, w, strip + 1))
-        return out
 
     # ---- hover, highlight, press ----------------------------------------------------
 
@@ -1823,8 +2288,7 @@ class FloatingSelectionTooltip:
     def _set_hover(self, idx: int) -> None:
         """Mouse moved onto / off a button: fade its colours (or switch them at once)
         and, at full motion, send the highlight gliding over."""
-        import System.Windows.Forms as WF  # type: ignore
-
+        self._sync_cursor(idx >= 0 or self._mode == "notice")
         if idx == self._hover_idx:
             return
         # A fade that starts now measures its first step from now, not from whenever
@@ -1835,7 +2299,6 @@ class FloatingSelectionTooltip:
         form = self._form
         if form is None or form.IsDisposed:
             return
-        form.Cursor = WF.Cursors.Hand if idx >= 0 else WF.Cursors.Default
         if self._motion == "off":
             form.Invalidate()
             return
@@ -1996,10 +2459,24 @@ class FloatingSelectionTooltip:
 
         @_guarded
         def _on_mouse_move(_sender: Any, e: Any) -> None:
+            if self._mode == "notice":
+                self._notice_held = True
+            start = self._drag_from
+            if start is not None:
+                pt = get_cursor_point() or start
+                # Past 4 px a press becomes a move, so a click stays a click (the move
+                # loop starts only while the button is really still down).
+                if abs(pt[0] - start[0]) >= 4 or abs(pt[1] - start[1]) >= 4:
+                    self._drag_from = None
+                    self._begin_drag()
+                    return
             self._set_hover(self._hit_test(int(e.X), int(e.Y)))
 
         @_guarded
         def _on_mouse_leave(_sender: Any, _e: Any) -> None:
+            if self._mode == "notice" and self._notice_held:
+                self._notice_held = False
+                self._notice_deadline = max(self._notice_deadline, _now() + NOTICE_HOLD_S)
             self._set_hover(-1)
 
         @_guarded
@@ -2007,10 +2484,21 @@ class FloatingSelectionTooltip:
             if e.Button != WF.MouseButtons.Left:
                 return
             idx = self._hit_test(int(e.X), int(e.Y))
+            if idx < 0 and self._mode == "notice":
+                self._open_notice()  # the whole card opens, not only its button
+                return
+            if idx < 0 and self._mode != "toast":
+                # Not a button: the press may become a move (out of the selection's way).
+                self._drag_from = get_cursor_point()
+                return
             if idx >= 0:
                 item = self._rects[idx][4]
                 self._start_press(item)
                 self._trigger_item(item)
+
+        @_guarded
+        def _on_mouse_up(_sender: Any, _e: Any) -> None:
+            self._drag_from = None
 
         @_guarded
         def _on_key_down(_sender: Any, e: Any) -> None:
@@ -2028,6 +2516,10 @@ class FloatingSelectionTooltip:
             elif 97 <= code <= 105:  # NumPad1..NumPad9
                 num = code - 97
             if self._mode == "actions":
+                if e.KeyCode == WF.Keys.Return:
+                    num = 0  # Enter runs the first action (the highlighted chip)
+                    e.Handled = True
+                    e.SuppressKeyPress = True
                 if num >= 0:
                     action_items = [it for it in self._items if it["kind"] == "action"]
                     if num < len(action_items):
@@ -2058,7 +2550,8 @@ class FloatingSelectionTooltip:
 
         @_guarded
         def _on_deactivate(_sender: Any, _e: Any) -> None:
-            if not self._visible or self._mode in ("busy", "toast"):
+            # A run that has not answered yet stays up (busy pill, or a card waiting).
+            if not self._visible or self._mode in ("busy", "toast", "notice") or self._pending:
                 return
             shown_at = self._shown_at
 
@@ -2068,7 +2561,12 @@ class FloatingSelectionTooltip:
                     time.sleep(remaining)
                 else:
                     time.sleep(0.05)
-                if not self._visible or self._mode in ("busy", "toast") or self._shown_at != shown_at:
+                if (
+                    not self._visible
+                    or self._mode in ("busy", "toast", "notice")
+                    or self._pending
+                    or self._shown_at != shown_at
+                ):
                     return
                 tip_hwnd = 0
                 try:
@@ -2097,6 +2595,7 @@ class FloatingSelectionTooltip:
         form.MouseMove += _on_mouse_move
         form.MouseLeave += _on_mouse_leave
         form.MouseDown += _on_mouse_down
+        form.MouseUp += _on_mouse_up
         form.KeyDown += _on_key_down
         form.Deactivate += _on_deactivate
 
@@ -2121,15 +2620,66 @@ class FloatingSelectionTooltip:
             _on_mouse_move,
             _on_mouse_leave,
             _on_mouse_down,
+            _on_mouse_up,
             _on_key_down,
             _on_deactivate,
         )
         self._form = form
+        self._cursor_hand = False  # a new form starts with the arrow
         _ = form.Handle
         bounds = form.Bounds
         self._win_rect = (int(bounds.X), int(bounds.Y), int(bounds.Width), int(bounds.Height))
         self._form_bg = None
         return form
+
+    def _begin_drag(self) -> None:
+        """On the UI thread, the left button still down: move the toolbar with Windows' own
+        move loop (returns once the button is released). Where it is left, it stays: later
+        views (the answer, another action, 原文) keep that place, inside the work area of
+        the monitor it was left on."""
+        form = self._form
+        if form is None or form.IsDisposed or not self._visible:
+            return
+        # Settle the window first: an opening or a morph would fight the move.
+        if self._pop is not None or self._geo_active:
+            self._pop = None
+            self._geo_active = False
+            self._apply_rect(self._target_rect)
+        hwnd = int(form.Handle.ToInt64())
+        self._dragging = True
+        try:
+            moved = begin_caption_drag(hwnd)
+        finally:
+            self._dragging = False
+        if not moved:
+            return
+        x, y, w, h = self._real_rect()
+        self._win_rect = (x, y, w, h)
+        rects = get_window_monitor_rects(hwnd)
+        self._user_work = rects[1] if rects else None
+        self._user_pos = (x, y)
+        self._target_rect = (x, y, w, h)
+        log.info("tooltip moved by the user")
+
+    def _real_rect(self) -> tuple[int, int, int, int]:
+        """Where the window really is (the move loop moves it behind our back)."""
+        rect = wintypes.RECT()
+        form = self._form
+        if form is not None and not form.IsDisposed and _user32.GetWindowRect(
+            int(form.Handle.ToInt64()), ctypes.byref(rect)
+        ):
+            return (int(rect.left), int(rect.top), int(rect.right - rect.left), int(rect.bottom - rect.top))
+        return self._win_rect
+
+    def _sync_cursor(self, hand: bool) -> None:
+        """A hand over a button, and over the whole of a notice (a click opens it)."""
+        form = self._form
+        if hand == self._cursor_hand or form is None or form.IsDisposed:
+            return
+        import System.Windows.Forms as WF  # type: ignore
+
+        self._cursor_hand = hand
+        form.Cursor = WF.Cursors.Hand if hand else WF.Cursors.Default
 
     def _hit_test(self, x: int, y: int) -> int:
         xf = self._xfade
@@ -2182,6 +2732,9 @@ class FloatingSelectionTooltip:
             return
         if kind == "close":
             self._hide_on_ui_thread(restore_prev=True)
+            return
+        if kind == "open":
+            self._open_notice()
             return
         if kind == "copy":
             if self._on_copy_result:
@@ -2251,6 +2804,12 @@ class FloatingSelectionTooltip:
         self._geo_active = False
         self._fade_t0 = 0.0
         self._chips_t0 = 0.0
+        self._done = None
+        self._pending = False
+        self._drag_from = None
+        self._ink_runs = []
+        self._ink_text = ""
+        self._ink_was = False
         self._rebase_clocks = False
         if form is not None and not form.IsDisposed:
             try:
@@ -2341,7 +2900,6 @@ class FloatingSelectionTooltip:
     def _paint_resources(self) -> _PaintRes:
         """Fonts, HFONTs, colours and GDI+ objects for the current scale and skin."""
         import System.Drawing as Drawing  # type: ignore
-        import System.Drawing.Imaging as Imaging  # type: ignore
 
         pal = self._palette
         key = (self._dpi_scale, id(pal))
@@ -2374,17 +2932,30 @@ class FloatingSelectionTooltip:
             "accent_bg": hex_rgb(pal["accent_bg"]),
             "danger": hex_rgb(pal.get("danger", "#F87171")),
             "success": hex_rgb(pal.get("success", SUCCESS_LIGHT if light else SUCCESS_DARK)),
+            "warning": hex_rgb(pal.get("warning", WARNING_LIGHT if light else WARNING_DARK)),
         }
         # Busy text shimmer: a white light on dark skins, the ink colour on light ones.
         rgb["peak"] = rgb["text"] if light else (255, 255, 255)
-        # Comet head: a pale tint of the accent on dark skins (the demo's #d6e8ff).
-        rgb["head"] = rgb["accent"] if light else mix_rgb(rgb["accent"], (255, 255, 255), 0.72)
+        # The beam's head: the accent lifted 40% towards white on dark skins (--beam-head).
+        rgb["head"] = rgb["accent"] if light else mix_rgb(rgb["accent"], (255, 255, 255), 0.40)
+        # Text on an accent fill (--skin-accent-fg), and the primary chip under the pointer:
+        # the accent lifted on dark skins, deepened on light ones.
+        rgb["accent_fg"] = hex_rgb(pal.get("accent_fg", "#FFFFFF" if light else "#0B0E14"))
+        rgb["accent_hover"] = (
+            mix_rgb(rgb["accent"], (0, 0, 0), 0.12) if light else mix_rgb(rgb["accent"], (255, 255, 255), 0.16)
+        )
+        # Placeholder lines at full strength (they pulse from the card's own fill).
+        rgb["skeleton"] = mix_rgb(rgb["border"], rgb["muted"], 0.35)
         res.rgb = rgb
         res.brush = Drawing.SolidBrush(Drawing.Color.Black)
         res.pen = Drawing.Pen(Drawing.Color.Black, 1.0)
-        # Only for the small comet sprite fading with a morph (a colour matrix is slow).
-        res.matrix = Imaging.ColorMatrix()
-        res.attrs = Imaging.ImageAttributes()
+        import System.Drawing.Drawing2D as Drawing2D  # type: ignore
+
+        rp = Drawing.Pen(Drawing.Color.Black, 1.0)
+        rp.StartCap = Drawing2D.LineCap.Round
+        rp.EndCap = Drawing2D.LineCap.Round
+        rp.LineJoin = Drawing2D.LineJoin.Round
+        res.round_pen = rp
         fmt = Drawing.StringFormat(Drawing.StringFormat.GenericTypographic)
         fmt.LineAlignment = Drawing.StringAlignment.Center
         fmt.FormatFlags = fmt.FormatFlags | Drawing.StringFormatFlags.NoWrap
@@ -2411,6 +2982,10 @@ class FloatingSelectionTooltip:
                 "fill_rect": Drawing.Graphics.FillRectangle.Overloads[Drawing.Brush, single, single, single, single],
                 "fill_ellipse": Drawing.Graphics.FillEllipse.Overloads[Drawing.Brush, single, single, single, single],
                 "draw_rect": Drawing.Graphics.DrawRectangle.Overloads[Drawing.Pen, int32, int32, int32, int32],
+                "draw_line": Drawing.Graphics.DrawLine.Overloads[Drawing.Pen, single, single, single, single],
+                "draw_arc": Drawing.Graphics.DrawArc.Overloads[
+                    Drawing.Pen, single, single, single, single, single, single
+                ],
             }
         return ov
 
@@ -2558,11 +3133,24 @@ class FloatingSelectionTooltip:
 
     def _place(self, total_w: int, total_h: int) -> tuple[int, int, bool]:
         """Where a window of this size goes: centred above the selection, or below it
-        when there is no room; (x, y, above)."""
+        when there is no room; where the user left it once moved; (x, y, above)."""
         scale = self._dpi_scale
 
         def sc(v: float) -> int:
             return max(1, int(round(v * scale)))
+
+        if self._dragging:
+            x, y, _w, _h = self._real_rect()  # being moved: grow where it is now
+            return x, y, self._above
+        if self._user_pos is not None:
+            work = self._user_work or (
+                int(self._anchor.get("workLeft", 0)),
+                int(self._anchor.get("workTop", 0)),
+                int(self._anchor.get("workRight", 1920)),
+                int(self._anchor.get("workBottom", 1080)),
+            )
+            x, y = clamp_to_work(self._user_pos[0], self._user_pos[1], total_w, total_h, work, sc(8))
+            return x, y, self._above
 
         work_left = int(self._anchor.get("workLeft", 0))
         work_top = int(self._anchor.get("workTop", 0))
@@ -2611,6 +3199,8 @@ class FloatingSelectionTooltip:
         x, y, w, h = rect
         lift = POP_ORIGIN_DIP * self._dpi_scale
         ax = float(self._anchor.get("x", x + w // 2))
+        if self._user_pos is not None:
+            ax = float(x + w // 2)  # moved away from the selection: into its own edge
         return (ax, y + h + lift) if above else (ax, y - lift)
 
     def _geo_retarget(self, target: tuple[int, int, int, int], now: float) -> None:
@@ -2618,7 +3208,7 @@ class FloatingSelectionTooltip:
         goal = (float(x), float(y), float(x + w), float(y + h))
         if not self._geo_active or self._geo is None:
             cx, cy, cw, ch = self._win_rect
-            self._geo = [SpringValue(v, SPRING, now) for v in (cx, cy, cx + cw, cy + ch)]
+            self._geo = [SpringValue(v, MORPH, now) for v in (cx, cy, cx + cw, cy + ch)]
         for spring, value in zip(self._geo, goal):
             spring.set_target(value, now)
         self._geo_active = True
@@ -2630,7 +3220,7 @@ class FloatingSelectionTooltip:
         self._pop = None
         if pop is None:
             return
-        disp, vel = spring_step(1.0, 0.0, max(0.0, now - pop["t0"]), *SPRING)
+        disp, vel = spring_step(1.0, 0.0, max(0.0, now - pop["t0"]), *MORPH)
         p, dp = 1.0 - disp, -vel
         x, y, w, h = pop["target"]
         ox, oy = pop["origin"]
@@ -2642,10 +3232,10 @@ class FloatingSelectionTooltip:
         d_left = (x - ox) * k * dp
         d_top = (y - oy) * k * dp - rise * dp
         self._geo = [
-            SpringValue(left, SPRING, now, velocity=d_left),
-            SpringValue(top, SPRING, now, velocity=d_top),
-            SpringValue(left + w * s, SPRING, now, velocity=d_left + w * k * dp),
-            SpringValue(top + h * s, SPRING, now, velocity=d_top + h * k * dp),
+            SpringValue(left, MORPH, now, velocity=d_left),
+            SpringValue(top, MORPH, now, velocity=d_top),
+            SpringValue(left + w * s, MORPH, now, velocity=d_left + w * k * dp),
+            SpringValue(top + h * s, MORPH, now, velocity=d_top + h * k * dp),
         ]
         self._geo_active = True
 
@@ -2701,6 +3291,8 @@ class FloatingSelectionTooltip:
 
         form = self._ensure_form()
         was_shown = self._is_shown()
+        if self._dragging:
+            self._win_rect = self._real_rect()
         x, y, above = self._place(int(total_w), int(total_h))
         target = (x, y, int(total_w), int(total_h))
         now = _now()
@@ -2753,7 +3345,7 @@ class FloatingSelectionTooltip:
                         "hold": None if motion == "full" else target,
                         "old_progress": old_progress,
                     }
-            if motion == "full":
+            if motion == "full" and not self._dragging:
                 self._geo_retarget(target, now)
             else:
                 self._geo_active = False
@@ -2800,11 +3392,24 @@ class FloatingSelectionTooltip:
     def _sync_boxes(self) -> None:
         """Result card text boxes follow the card's body while it is painted live; a
         snapshot (pop, morph) draws their text itself."""
-        live = self._mode == "result" and self._visible and self._pop is None and self._xfade is None
+        # Also hidden while the card waits for its first words (placeholder lines) and
+        # while the sheen crosses a finished card: the card draws their text meanwhile.
+        # And while streamed words settle into their colour (ink): the card draws them,
+        # line by line as the hidden box lays them out, so the box takes over in place.
+        inking = self._mode == "result" and self._visible and bool(self._ink_runs)
+        live = (
+            self._mode == "result"
+            and self._visible
+            and self._pop is None
+            and self._xfade is None
+            and not self._pending
+            and not (self._done is not None and self._motion == "full")
+            and not inking
+        )
         self._boxes_live = live
         box, orig = self._result_box, self._orig_box
         info = self._box_info
-        if not live:
+        if not live and not inking:
             for b in (box, orig):
                 if b is not None and not b.IsDisposed and b.Visible:
                     b.Visible = False
@@ -2834,8 +3439,12 @@ class FloatingSelectionTooltip:
             rect = tuple(int(v) for v in rect)
             moved = self._box_bounds.get(name) != rect
             if moved:
-                b.SetBounds(*rect)
+                b.SetBounds(*rect)  # hidden too: the ink follows its line layout
                 self._box_bounds[name] = rect
+            if not live:
+                if b.Visible:
+                    b.Visible = False
+                continue
             if not b.Visible:
                 b.Visible = True
                 moved = True
@@ -2858,13 +3467,14 @@ class FloatingSelectionTooltip:
             self._hover_last = _now()
         self._hover_idx = idx
         try:
-            self._form.Cursor = WF.Cursors.Hand if idx >= 0 else WF.Cursors.Default
+            self._sync_cursor(idx >= 0 or self._mode == "notice")
         except Exception:
             pass
 
     def _show_status_on_ui_thread(self, mode: str, text: str) -> None:
         """Single-row pill: busy ("running X" + elapsed + Cancel), error (message +
-        Retry + Close) or toast (confirmation, shown without focus)."""
+        Retry + Close), toast (confirmation, shown without focus) or notice (a turn
+        ended while the user was away + 打開, shown without focus)."""
         self._refresh_motion()
         self._ensure_form()
         view = (mode, text)
@@ -2873,6 +3483,8 @@ class FloatingSelectionTooltip:
         self._mode = mode
         self._status_text = text
         self._streaming = False
+        self._pending = False
+        self._done = None
         self._chips_t0 = 0.0
         self._hover_t = {}  # new buttons
         self._hover_idx = -1
@@ -2897,6 +3509,8 @@ class FloatingSelectionTooltip:
             buttons = [("cancel", "取消 Esc")]
         elif mode == "error":
             buttons = ([("retry", "重試")] if self._last_action_id else []) + [("close", "關閉")]
+        elif mode == "notice":
+            buttons = [("open", "打開")]
         else:
             buttons = []
 
@@ -2917,10 +3531,12 @@ class FloatingSelectionTooltip:
         total_w = (cur_x - btn_gap if buttons else pad_x + status_w) + pad_x
         total_h = btn_h + pad_y * 2
 
-        self._present(total_w, total_h, activate=(mode != "toast"), view=view, snapshot=snapshot,
+        quiet = mode in ("toast", "notice")  # shown without taking focus
+        self._present(total_w, total_h, activate=not quiet, view=view, snapshot=snapshot,
                       old_progress=old_progress)
         if mode != "toast":
             self._refresh_hover()
+        self._sync_cursor(mode == "notice" or self._hover_idx >= 0)
 
     def _result_suffix(self, now: float) -> str:
         if self._streaming:
@@ -2930,16 +3546,25 @@ class FloatingSelectionTooltip:
         return ""
 
     def _show_result_on_ui_thread(
-        self, title: str, result: str, streaming: bool = False, elapsed: float | None = None
+        self,
+        title: str,
+        result: str,
+        streaming: bool = False,
+        elapsed: float | None = None,
+        pending: bool = False,
     ) -> None:
+        """The result card. `pending`: a run whose answer will land here has started and
+        nothing has come yet: placeholder lines stand in for the text (show_busy)."""
         import System.Drawing as Drawing  # type: ignore
         import System.Windows.Forms as WF  # type: ignore
 
         self._refresh_motion()
         self._ensure_form()
         view = ("result", bool(self._orig_expanded))
+        same_view = self._is_shown() and self._view == view
         snapshot = self._snapshot_for(view)  # before anything changes
         old_progress = self._needs_progress()
+        streaming = streaming or pending
         if view != self._view or self._mode != "result":
             self._hover_t = {}  # new buttons; a streamed re-layout keeps its hover fade
             self._press = None
@@ -2949,6 +3574,20 @@ class FloatingSelectionTooltip:
         self._status_text = title
         self._result_text = result
         self._streaming = streaming
+        self._pending = pending
+        box_text = result.replace("\r\n", "\n").replace("\n", "\r\n")
+        if pending or self._motion != "full":  # like the page: ink at full motion only
+            self._ink_runs = []
+            self._ink_text = ""
+        else:
+            if streaming or self._ink_text:
+                # New words settle into their colour (a plain re-layout adds none).
+                self._ink_runs = next_ink_runs(self._ink_runs, self._ink_text, box_text, _now())
+            self._ink_text = box_text
+        if streaming:
+            self._done = None
+        elif old_progress and same_view and self._motion != "off":
+            self._done = {"t0": _now()}  # the run's answer is complete: the beam finishes
         self._result_elapsed = elapsed
         self._paint_resources()
         scale = self._dpi_scale
@@ -2976,7 +3615,7 @@ class FloatingSelectionTooltip:
         show_orig = self._orig_expanded and bool(orig_text)
 
         tw = self._text_w
-        title_w = tw("label", title) + sc(22)
+        title_w = tw("label", title) + sc(RESULT_TITLE_DIP + 4)
         title_w += tw("label", "  生成中...")
         # Same anatomy as the Web UI .act-btn: 9px side padding, 12px icon, 5px gap.
         icon_w = sc(12) + sc(5)
@@ -2993,11 +3632,18 @@ class FloatingSelectionTooltip:
         cont_w = ghost_w("在主視窗繼續")
         header_w = pad + title_w + gap + copy_w + btn_gap + paste_w + btn_gap + close_w + pad
         footer_w = pad + retry_w + btn_gap + switch_w + btn_gap + orig_w + gap * 2 + cont_w + pad
-        # Past max_w the rest of a long answer cannot widen the card.
-        one_line_w = tw("label", result.replace("\n", " ")[:400], cache=False)
+        # Past max_w the rest of a long answer cannot widen the card. Waiting for one,
+        # the card takes the width and lines the selected text would.
+        one_line_w = tw("label", (orig_text if pending else result).replace("\n", " ")[:400], cache=False)
         total_w = max(min_w, min(max_w, max(header_w, footer_w, one_line_w + 2 * (pad + body_pad))))
         inner_w = total_w - 2 * (pad + body_pad)
-        text_h = self._text_h("label", result or " ", inner_w) + sc(4)
+        skeleton: list[float] = []
+        line_h = self._text_h("label", "國", inner_w)
+        if pending:
+            skeleton = skeleton_lines(float(one_line_w), float(inner_w))
+            text_h = line_h * len(skeleton) + sc(4)
+        else:
+            text_h = self._text_h("label", result or " ", inner_w) + sc(4)
         orig_h = self._text_h("label", orig_text, inner_w) + sc(4) if show_orig else 0
 
         overflow = text_h > max_body_h
@@ -3022,9 +3668,11 @@ class FloatingSelectionTooltip:
             (pad, header_y, max(sc(40), copy_x - gap - pad), btn_h,
              {"kind": "status", "label": title, "clickable": False, "ax": "s"}),
             (copy_x, header_y, copy_w, btn_h,
-             {"kind": "copy", "label": "複製", "icon": "copy", "clickable": True, "ax": "r"}),
+             {"kind": "copy", "label": "複製", "icon": "copy", "clickable": not pending, "disabled": pending,
+              "ax": "r"}),
             (paste_x, header_y, paste_w, btn_h,
-             {"kind": "paste", "label": "貼回", "icon": "paste", "clickable": True, "ax": "r"}),
+             {"kind": "paste", "label": "貼回", "icon": "paste", "clickable": not pending, "disabled": pending,
+              "ax": "r"}),
             (close_x, header_y, close_w, btn_h, {"kind": "close", "label": "×", "clickable": True, "ax": "r"}),
         ]
         # Keep the copied state across a streamed re-layout of the same card.
@@ -3054,8 +3702,8 @@ class FloatingSelectionTooltip:
         if self._on_continue_result is not None:
             rects.append(
                 (right - cont_w, footer_y, cont_w, btn_h,
-                 {"kind": "continue", "label": "在主視窗繼續", "icon": "continue", "clickable": True,
-                  "ax": "r", "ay": "b"})
+                 {"kind": "continue", "label": "在主視窗繼續", "icon": "continue", "clickable": not pending,
+                  "disabled": pending, "ax": "r", "ay": "b"})
             )
         self._rects = rects
 
@@ -3071,7 +3719,7 @@ class FloatingSelectionTooltip:
                 box.ScrollBars = bars  # re-creates the edit control
                 self._box_bounds.pop("body", None)
             self._edit_margins(box)
-            box.Text = result.replace("\r\n", "\n").replace("\n", "\r\n")
+            box.Text = box_text
         orig = self._orig_box
         if orig is not None and not orig.IsDisposed and show_orig:
             orig.BackColor = Drawing.ColorTranslator.FromHtml(pal["bg"])
@@ -3091,6 +3739,8 @@ class FloatingSelectionTooltip:
             "body_pad": body_pad,
             "orig_pad": orig_pad,
             "vscroll": _vscroll_width(self._dpi),
+            "skeleton": skeleton,
+            "line_h": line_h,
         }
 
         self._present(int(total_w), int(total_h), view=view, snapshot=snapshot, old_progress=old_progress)
@@ -3124,6 +3774,8 @@ class FloatingSelectionTooltip:
         old_progress = self._needs_progress()
         self._mode = "actions"
         self._streaming = False
+        self._pending = False
+        self._done = None
         self._text = text
         self._last_actions = [dict(a) for a in actions]
         self._skin_id = skin_id
@@ -3140,6 +3792,7 @@ class FloatingSelectionTooltip:
         def sc(v: float) -> int:
             return max(1, int(round(v * scale)))
 
+        fluent = self._font_icon_family == "Segoe Fluent Icons"
         items: list[dict[str, Any]] = []
         for idx, act in enumerate(actions[:9]):
             items.append(
@@ -3148,6 +3801,9 @@ class FloatingSelectionTooltip:
                     "id": str(act.get("id", "")),
                     "num": str(idx + 1),
                     "label": str(act.get("name", "")).strip() or f"動作 {idx + 1}",
+                    "glyph": action_glyph(act.get("icon"), fluent),
+                    # The first action stands out and Enter runs it.
+                    "primary": idx == 0,
                     "clickable": True,
                 }
             )
@@ -3166,14 +3822,17 @@ class FloatingSelectionTooltip:
         btn_h = sc(30)
         badge_w = sc(18)
 
+        has_icon = bool(self._res is not None and self._res.hfonts.get("icon"))
         widths: list[int] = []
         for it in items:
             if it["kind"] == "close":
                 widths.append(sc(26))
                 continue
             text_w = self._text_w("label", it["label"])
-            if it["num"]:
-                widths.append(sc(7) + badge_w + sc(6) + text_w + sc(10))
+            if it["kind"] == "action":
+                # icon, name, then its key (↵ / 1-9) on the right.
+                lead = sc(9) + (sc(13) + sc(6) if has_icon else 0)
+                widths.append(lead + text_w + sc(8) + badge_w + sc(6))
             else:
                 widths.append(sc(10) + text_w + sc(10))
 
@@ -3221,13 +3880,13 @@ class FloatingSelectionTooltip:
         snapshot: bool = False,
     ) -> None:
         """One frame of the window's content at w x h: the view live, scaled while it
-        pops in, or cross-faded with the old view during a morph; then the outline and
-        the progress comet (`overlay`)."""
+        pops in, or cross-faded with the old view during a morph; then (`overlay`) the
+        sheen of a finished run, the outline and the beam."""
         import System.Drawing.Drawing2D as Drawing2D  # type: ignore
 
         res = self._paint_resources()
         pop, xf = self._pop, self._xfade
-        comet = 1.0 if self._needs_progress() else 0.0
+        beam = 1.0 if self._needs_progress() else 0.0
         if pop is not None:
             lw, lh = self._layout_size
             surf = self._surface("view", lw, lh)
@@ -3260,20 +3919,25 @@ class FloatingSelectionTooltip:
                     self._blit(g, surf, w, h, (w - dw) / 2.0, (h - dh) / 2.0 + dy, dw, dh, alpha=a_new, smooth=True)
                 else:
                     self._blit(g, surf, w, h, 0.0, 0.0, float(w), float(h), alpha=a_new)
-            old_p, new_p = bool(xf["old_progress"]), comet > 0.0
-            comet = 1.0 if (old_p and new_p) else (a_new if new_p else (a_old if old_p else 0.0))
+            old_p, new_p = bool(xf["old_progress"]), beam > 0.0
+            beam = 1.0 if (old_p and new_p) else (a_new if new_p else (a_old if old_p else 0.0))
         else:
             self._draw_view(
                 g, w, h, now, clip=clip, pressed_pose=pressed_pose, box_text=snapshot or not self._boxes_live
             )
         if overlay:
             g.SmoothingMode = Drawing2D.SmoothingMode.AntiAlias
-            if comet > 0.0:
-                self._draw_comet(g, w, h, now, comet)
+            done = self._done
+            if done is not None and self._motion == "full":
+                left = sheen_left(now - done["t0"], float(w))
+                if left is not None:
+                    self._draw_sheen(g, w, h, left)
             pen = res.pen
             pen.Color = self._gcol(res.rgb["border"])
             pen.Width = float(max(1.0, self._dpi_scale))
             self._ov()["draw_rect"](g, pen, 0, 0, w - 1, h - 1)
+            if beam > 0.0 or done is not None:
+                self._draw_beam(g, w, h, now, beam)
 
     def _blit(
         self,
@@ -3360,7 +4024,7 @@ class FloatingSelectionTooltip:
         g.Clear(gcol(rgb["bg"]))
         c_bg, c_elev, c_hover, c_border = rgb["bg"], rgb["elev"], rgb["hover"], rgb["border"]
         c_text, c_muted, c_accent, c_accent_bg = rgb["text"], rgb["muted"], rgb["accent"], rgb["accent_bg"]
-        c_danger, c_success = rgb["danger"], rgb["success"]
+        c_danger, c_success, c_accent_fg = rgb["danger"], rgb["success"], rgb["accent_fg"]
         pen_w = float(max(1.0, s))
         r7 = 7.0 * s
         glide = self._glide_active()
@@ -3370,6 +4034,8 @@ class FloatingSelectionTooltip:
         texts: list[tuple[Any, ...]] = []
         badges: list[tuple[float, float, float, float, float, tuple[int, int, int], float]] = []
         dots: list[tuple[float, float, float, tuple[int, int, int], int]] = []
+        # The primary chip's fill goes over the gliding highlight (it has its own hover).
+        late: list[tuple[float, float, float, float, float, tuple[int, int, int]]] = []
         shimmer: tuple[Any, ...] | None = None
 
         for idx, (rx, ry, rw, rh, it) in enumerate(self._live_rects(w, h)):
@@ -3393,8 +4059,13 @@ class FloatingSelectionTooltip:
 
             if kind == "status":
                 mode = self._mode
-                x0 = int(rx + 2 * s)
-                if mode == "toast" and has_icon:
+                x0 = int(round(rx + (CHECK_INSET_DIP if mode == "result" else 2.0) * s))
+                answered = mode == "result" and not self._streaming
+                if answered:
+                    leaving = self._draw_check(g, x0, ry, rh, now, c_success, c_bg, c_accent)
+                    if leaving is not None:
+                        dots.append(leaving)
+                elif mode == "toast" and has_icon:
                     ok = self._toast_kind == "success"
                     ix = x0 - int(s)
                     texts.append(("icon", ICON_GLYPHS["check" if ok else "warn"], ix, int(ry),
@@ -3403,16 +4074,23 @@ class FloatingSelectionTooltip:
                 else:
                     dot_d = max(6, int(round(7 * s)))
                     dot_y = int(ry + (rh - dot_d) / 2)
-                    dot_c = c_danger if mode == "error" else (c_success if mode == "toast" else c_accent)
+                    if mode == "notice":
+                        dot_c = {"error": c_danger, "approval": rgb["warning"]}.get(self._notice_kind, c_success)
+                    else:
+                        dot_c = c_danger if mode == "error" else (c_success if mode == "toast" else c_accent)
                     alpha = 255
                     if progress:
                         # Breathing dot: between 35% and 100% opacity.
                         alpha = int(90 + 165 * (0.5 + 0.5 * math.sin(now * 2.0 * math.pi / BREATH_S)))
-                    dots.append((float(x0), float(dot_y), float(dot_d), dot_c, alpha))
-                tx = int(rx + 16 * s)
+                    dot_x = float(x0)
+                    if mode == "result":  # centred in the slot the check badge takes
+                        dot_x = x0 + CHECK_BADGE_DIP * s / 2.0 - dot_d / 2.0
+                    dots.append((dot_x, float(dot_y), float(dot_d), dot_c, alpha))
+                lead = RESULT_TITLE_DIP if mode == "result" else 16.0
+                tx = int(round(rx + lead * s))
                 main = self._status_text
                 main_w = self._text_w("label", main)
-                avail = int(rw - 14 * s)
+                avail = int(rw - (lead - 2.0) * s)
                 main_box = max(1, min(avail, main_w + int(2 * s)))
                 if mode == "busy":
                     shimmer = (main, tx, int(ry), main_box, int(rh), main_w)
@@ -3448,7 +4126,9 @@ class FloatingSelectionTooltip:
                 pen.Color = gcol(c_border)
                 pen.Width = pen_w
                 g.DrawPath(pen, path)
-                if box_text:
+                if self._pending:
+                    self._draw_skeleton(g, rx, ry, rw, rh, now)
+                elif box_text:
                     self._box_text_op(texts, "body", rx, ry, rw, rh)
                 continue
 
@@ -3459,7 +4139,10 @@ class FloatingSelectionTooltip:
                 ps = self._press_scale_of(it, PRESS_SCALE, now, pressed_pose)
                 pressed = (1.0 - ps) / (1.0 - PRESS_SCALE) if ps < 1.0 else 0.0
                 hf = max(hv, min(1.0, pressed))
-                fg = c_success if copied else mix_rgb(c_muted, c_accent, hv)
+                if it.get("disabled"):
+                    fg = mix_rgb(c_bg, c_muted, 0.45)  # nothing to copy or paste yet
+                else:
+                    fg = c_success if copied else mix_rgb(c_muted, c_accent, hv)
                 if hf > 0.0:
                     fx, fy, fw, fh = _scaled(float(rx), float(ry), float(rw), float(rh), ps)
                     brush.Color = gcol(mix_rgb(c_bg, c_accent_bg, hf))
@@ -3479,7 +4162,13 @@ class FloatingSelectionTooltip:
                 continue
 
             pill = it.get("style") == "pill"
-            if kind == "close" and not pill:
+            primary = bool(it.get("primary"))
+            icon_c: tuple[int, int, int] | None = None
+            if primary:
+                # The first action: filled with the accent, its own hover and press.
+                rest_fill, hover_fill = c_accent, rgb["accent_hover"]
+                txt = icon_c = c_accent_fg
+            elif kind == "close" and not pill:
                 rest_fill, hover_fill = c_bg, c_hover
                 txt = mix_rgb(c_muted, c_text, hv)
             elif kind in ("custom", "cancel") or pill:
@@ -3487,57 +4176,81 @@ class FloatingSelectionTooltip:
                 hover_fill = c_accent_bg
                 txt = mix_rgb(c_muted, c_accent, hv)
             else:
-                rest_fill, hover_fill = c_elev, c_accent_bg
+                # The other actions: outlined, their icon quiet until hovered.
+                rest_fill, hover_fill = c_bg, c_accent_bg
                 txt = mix_rgb(c_text, c_accent, hv)
-            rest_border = c_border if (kind == "action" or pill) else rest_fill
+                icon_c = mix_rgb(c_muted, c_accent, hv)
+            outlined = (kind == "action" and not primary) or pill
+            rest_border = c_border if outlined else rest_fill
             # At full motion the chips' hover fill is the gliding highlight (drawn over
             # them below); elsewhere each button fades its own fill.
-            on_glide = glide and kind in GLIDE_KINDS
+            on_glide = glide and kind in GLIDE_KINDS and not primary
             ps = 1.0 if on_glide else self._press_scale_of(it, PRESS_SCALE, now, pressed_pose)
             pressed = (1.0 - ps) / (1.0 - PRESS_SCALE) if ps < 1.0 else 0.0
             hf = 0.0 if on_glide else max(hv, min(1.0, pressed))
             fill = mix_rgb(rest_fill, hover_fill, hf)
             # Buttons with no border at rest grow one out of their own fill on hover.
-            has_border = kind == "action" or pill or hf > 0.0
+            has_border = outlined or (hf > 0.0 and not primary)
             border = mix_rgb(rest_border, c_accent, hf)
-            badge_bg = mix_rgb(c_bg, c_accent, hv)
-            # The digit switches colour halfway through the badge fill: blended, both
-            # would pass through the same mid colour and the digit would vanish.
-            num_c = c_bg if hv >= 0.5 else c_accent
+            if primary:
+                badge_bg = mix_rgb(fill, c_accent_fg, 0.2)
+                num_c = c_accent_fg
+            else:
+                badge_bg = mix_rgb(c_bg, c_accent, hv)
+                # The digit switches colour halfway through the badge fill: blended, both
+                # would pass through the same mid colour and the digit would vanish.
+                num_c = c_bg if hv >= 0.5 else c_accent
             if appear < 1.0:
                 fill = mix_rgb(c_bg, fill, appear)
                 txt = mix_rgb(fill, txt, appear)
+                if icon_c is not None:
+                    icon_c = mix_rgb(fill, icon_c, appear)
                 border = mix_rgb(c_bg, border, appear)
                 badge_bg = mix_rgb(fill, badge_bg, appear)
                 num_c = mix_rgb(badge_bg, num_c, appear)
 
             bx, by, bw, bh = _scaled(float(rx), float(ry), float(rw), float(rh), ps)
-            path = self._round_path(bx, by, bw, bh, r7 * ps)
-            brush.Color = gcol(fill)
-            g.FillPath(brush, path)
-            if has_border:
-                pen.Color = gcol(border)
-                pen.Width = pen_w
-                g.DrawPath(pen, path)
+            if primary:
+                late.append((bx, by, bw, bh, r7 * ps, fill))
+            else:
+                path = self._round_path(bx, by, bw, bh, r7 * ps)
+                brush.Color = gcol(fill)
+                g.FillPath(brush, path)
+                if has_border:
+                    pen.Color = gcol(border)
+                    pen.Width = pen_w
+                    g.DrawPath(pen, path)
 
             if kind == "close" and not pill:
                 texts.append(("close", "×", int(rx), int(ry), int(rx + rw), int(ry + rh), txt, DT_LABEL_CENTER, None))
-            elif it.get("num"):
-                nx = int(round(rx + 6 * s))
-                nw = int(round(18 * s))
-                ny = int(round(ry + (rh - nw) / 2.0))
-                badges.append((float(nx), float(ny), float(nw), float(nw), 4.5 * s, badge_bg,
+            elif kind == "action":
+                lx = int(round(rx + 9 * s))
+                if has_icon:
+                    isz = int(round(13 * s))
+                    texts.append(("icon", str(it.get("glyph") or ""), lx, int(ry), lx + isz, int(ry + rh),
+                                  icon_c or txt, DT_LABEL_CENTER, None))
+                    lx += isz + int(round(6 * s))
+                kw = int(round(18 * s))
+                kx = int(round(rx + rw - 6 * s)) - kw
+                ky = int(round(ry + (rh - kw) / 2.0))
+                badges.append((float(kx), float(ky), float(kw), float(kw), 4.5 * s, badge_bg,
                                self._press_scale_of(it, PRESS_BADGE_SCALE, now, pressed_pose)))
-                texts.append(("num", str(it["num"]), nx, ny, nx + nw, ny + nw, num_c, DT_LABEL_CENTER, None))
-                lx = nx + nw + int(round(6 * s))
-                texts.append(("label", str(it["label"]), lx, int(ry), lx + max(1, int(rx + rw - lx - 2 * s)),
-                              int(ry + rh), txt, DT_LABEL, None))
+                if primary and has_icon:
+                    texts.append(("icon", ICON_GLYPHS["enter"], kx, ky, kx + kw, ky + kw, num_c, DT_LABEL_CENTER, None))
+                else:
+                    texts.append(("num", "↵" if primary else str(it["num"]), kx, ky, kx + kw, ky + kw, num_c,
+                                  DT_LABEL_CENTER, None))
+                texts.append(("label", str(it["label"]), lx, int(ry), max(lx + 1, kx - int(round(6 * s))),
+                              int(ry + rh), txt, DT_LABEL | DT_END_ELLIPSIS, None))
             else:
                 texts.append(("label", str(it["label"]), int(rx), int(ry), int(rx + rw), int(ry + rh), txt,
                               DT_LABEL_CENTER, None))
 
         if glide and self._hl is not None:
             self._draw_highlight(g, now, pressed_pose)
+        for bx, by, bw, bh, br, colour in late:
+            brush.Color = gcol(colour)
+            g.FillPath(brush, self._round_path(bx, by, bw, bh, br))
         for bx, by, bw, bh, br, colour, bs in badges:
             bx, by, bw, bh = _scaled(bx, by, bw, bh, bs)
             brush.Color = gcol(colour)
@@ -3569,6 +4282,8 @@ class FloatingSelectionTooltip:
         x1, y1 = int(rx + rw - bp), int(ry + rh - inset)
         if x1 <= x0 or y1 <= y0:
             return
+        if which == "body" and self._ink_runs and self._ink_text_ops(texts, x0, y0, x1, y1, bottom):
+            return
         width = max(1, x1 - x0 - (int(info.get("vscroll", 0)) if overflow else 0))
         top = y0
         if bottom:
@@ -3578,6 +4293,124 @@ class FloatingSelectionTooltip:
                 info[f"{key}_w"] = width
             top = min(y0, y1 - int(info[key]))
         texts.append(("label", text, x0, top, x0 + width, top + 1_000_000, colour, DT_BODY, (x0, y0, x1, y1)))
+
+    def _ink_step(self, now: float) -> bool:
+        """Drop runs that have settled; True while some streamed text is still settling."""
+        if self._ink_runs:
+            self._ink_runs = [r for r in self._ink_runs if now - r[2] < INK_S]
+        return bool(self._ink_runs) and self._mode == "result"
+
+    def _ink_lines(self) -> list[tuple[int, int]] | None:
+        """The result text's lines exactly as the (hidden) result box wraps them."""
+        box = self._result_box
+        if box is None or box.IsDisposed or not self._ink_text:
+            return None
+        try:
+            hwnd = int(box.Handle.ToInt64())
+        except Exception:
+            return None
+        key = (hwnd, self._ink_text, self._box_bounds.get("body"))
+        lay = self._ink_layout
+        if lay is not None and lay["key"] == key:
+            return lay["lines"]
+        count = max(1, int(_user32.SendMessageW(hwnd, EM_GETLINECOUNT, 0, 0)))
+        starts = [int(_user32.SendMessageW(hwnd, EM_LINEINDEX, i, 0)) for i in range(count)]
+        lines = line_ranges(self._ink_text, starts)
+        self._ink_layout = {"key": key, "lines": lines, "x": {}}
+        return lines
+
+    def _ink_text_ops(
+        self, texts: list[tuple[Any, ...]], x0: int, y0: int, x1: int, y1: int, bottom: bool
+    ) -> bool:
+        """The result text drawn line by line where the box puts it, each new stretch in
+        its settling colour (False: no layout to follow)."""
+        lines = self._ink_lines()
+        lay = self._ink_layout
+        if not lines or lay is None:
+            return False
+        rgb = self._res.rgb
+        lh = int(self._box_info.get("line_h") or 0) or int(round(17 * self._dpi_scale))
+        text = self._ink_text
+        top = min(y0, y1 - lh * len(lines)) if bottom else y0
+        now = _now()
+        runs = [(s, e, ink_colour(now - at, rgb["elev"], rgb["text"], rgb["accent"])) for s, e, at in self._ink_runs]
+        xs: dict[tuple[int, int], int] = lay["x"]
+        clip = (x0, y0, x1, y1)
+        for i, (s, e) in enumerate(lines):
+            y = top + i * lh
+            if y + lh <= y0 or e <= s:
+                continue
+            if y >= y1:
+                break
+            cuts = {s, e}
+            for rs, re_, _c in runs:
+                if s < rs < e:
+                    cuts.add(rs)
+                if s < re_ < e:
+                    cuts.add(re_)
+            line_clip = clip if (y < y0 or y + lh > y1) else None
+            points = sorted(cuts)
+            for a, b in zip(points, points[1:]):
+                colour = rgb["text"]
+                for rs, re_, c in runs:
+                    if rs <= a < re_:
+                        colour = c
+                xa = 0
+                if a > s:
+                    xa = xs.get((s, a), -1)
+                    if xa < 0:
+                        xa = xs[(s, a)] = self._text_w("label", text[s:a], cache=False)
+                texts.append(("label", text[a:b], x0 + xa, y, x1, y + lh, colour, DT_RUN, line_clip))
+        return True
+
+    def _draw_check(
+        self, g: Any, x0: int, ry: float, rh: float, now: float, colour: tuple[int, int, int],
+        bg: tuple[int, int, int], dot_colour: tuple[int, int, int],
+    ) -> tuple[float, float, float, tuple[int, int, int], int] | None:
+        """The answer is complete: a check in a circle, in the success colour, centred in
+        the dot's slot (x0 is the slot's left edge). Just after (full motion) the dot
+        shrinks away, the circle is drawn round from the top and the check inside it;
+        reduced motion fades it in. Returns the leaving dot, if any, for the dot pass."""
+        res = self._res
+        s = self._dpi_scale
+        ov = self._ov()
+        dot_d = float(max(6, int(round(7 * s))))
+        cx, cy = x0 + CHECK_BADGE_DIP * s / 2.0, float(ry) + float(rh) / 2.0
+        dot_scale, ring, drawn, scale, fade = 0.0, 1.0, 1.0, 1.0, 1.0
+        done = self._done
+        if done is not None:
+            t = now - done["t0"]
+            if self._motion == "full":
+                dot_scale, ring, drawn, scale = check_frame(t)
+            elif self._motion == "reduced":
+                fade = cubic_bezier(*EASE_OUT, max(0.0, min(1.0, t / CHECK_FADE_S)))
+        col = mix_rgb(bg, colour, fade)
+        r = CHECK_BADGE_DIP * s * scale / 2.0 - 0.75 * s
+        if ring > 0.0:
+            # A faint fill comes up with the circle.
+            res.brush.Color = self._gcol(mix_rgb(bg, colour, CHECK_FILL * fade * ring))
+            ov["fill_ellipse"](g, res.brush, float(cx - r), float(cy - r), float(2 * r), float(2 * r))
+            pen = res.round_pen
+            pen.Width = float(max(1.2, 1.4 * s))
+            pen.Color = self._gcol(col)
+            sweep = 360.0 * ring
+            if sweep >= 359.5:
+                g.DrawEllipse(pen, float(cx - r), float(cy - r), float(2 * r), float(2 * r))
+            elif sweep >= 4.0:  # GDI+ refuses a very short arc (OutOfMemoryException)
+                try:
+                    ov["draw_arc"](g, pen, float(cx - r), float(cy - r), float(2 * r), float(2 * r), -90.0, float(sweep))
+                except Exception:
+                    pass
+        if drawn > 0.0:
+            pen = res.round_pen
+            pen.Width = float(max(1.3, 1.6 * s))
+            pen.Color = self._gcol(col)
+            for seg in polyline_part(check_points(cx, cy, 7.4 * s * scale), drawn):
+                ov["draw_line"](g, pen, *(float(v) for v in seg))
+        if dot_scale > 0.0:
+            d = dot_d * dot_scale
+            return (float(cx - d / 2.0), float(cy - d / 2.0), float(d), dot_colour, 255)
+        return None
 
     def _draw_highlight(self, g: Any, now: float, pressed_pose: bool) -> None:
         hl = self._hl
@@ -3674,95 +4507,111 @@ class FloatingSelectionTooltip:
         )
         g.TextRenderingHint = DrawingText.TextRenderingHint.SystemDefault
 
-    def _draw_comet(self, g: Any, w: int, h: int, now: float, alpha: float) -> None:
-        """Progress comet: a short bar with a soft glow crossing the bottom edge,
-        easing in and out, at every motion level."""
-        import System.Drawing as Drawing  # type: ignore
-        import System.Drawing.Drawing2D as Drawing2D  # type: ignore
-
-        s = self._dpi_scale
-        bar_h = max(2, int(round(2 * s)))
-        track = w - 2
-        if track < 8:
+    def _draw_beam(self, g: Any, w: int, h: int, now: float, strength: float) -> None:
+        """The light running round the window's rounded edge while a run is in flight,
+        swelling out of the background into the accent and back, drawn as short strokes
+        along the outline (no .NET arrays). A finished run (self._done): the light races
+        on until the ring is full, then the ring fades (full motion), or the beam just
+        fades out (reduced)."""
+        res = self._res
+        rgb = res.rgb
+        done = self._done
+        fill = 0.0
+        if done is not None:
+            t = now - done["t0"]
+            strength = done_strength(t, self._motion)
+            if self._motion == "full":
+                fill = done_fill(t)
+        if strength <= 0.0:
             return
-        length = max(4, int(round(max(8, self._layout_size[0] - 2) * COMET_LEN)))
-        sprite, pad = self._comet_sprite(length, bar_h)
-        left, _right = comet_span(now)
-        x = 1 + int(round(left * track))
-        strip = bar_h + pad
-        sw, sh = int(sprite.Width), int(sprite.Height)
-        unit = Drawing.GraphicsUnit.Pixel
-        dest = Drawing.Rectangle(x - pad, h - 1 - bar_h - pad, sw, sh)
-        state = g.Save()
-        try:
-            g.SetClip(Drawing.Rectangle(1, h - 1 - strip, track, strip), Drawing2D.CombineMode.Intersect)
-            if alpha >= 0.999:
-                g.DrawImage(sprite, dest, 0, 0, sw, sh, unit)
-            else:
-                res = self._res
-                res.matrix.Matrix33 = float(max(0.0, alpha))
-                res.attrs.SetColorMatrix(res.matrix)
-                g.DrawImage(sprite, dest, 0, 0, sw, sh, unit, res.attrs)
-        finally:
-            g.Restore(state)
+        border, pw = beam_line(self._dpi / 96.0, self._dpi_scale)
+        # GDI+ puts pixel centres on whole coordinates, hence the half pixel.
+        inset = border + pw / 2.0 - 0.5
+        bw, bh = float(w - 2 * border - pw), float(h - 2 * border - pw)
+        if bw < 4.0 or bh < 4.0:
+            return
+        radius = max(0.0, DWM_CORNER_DIP * self._dpi / 96.0 - border - pw / 2.0)
+        total = round_rect_perimeter(bw, bh, radius)
+        head = beam_phase(now) * total
+        length = BEAM_LEN * total
+        bg, accent = rgb["bg"], rgb["accent"]
+        ov = self._ov()
+        line, arc = ov["draw_line"], ov["draw_arc"]
+        pen = res.pen
+        pen.Width = float(pw)
 
-    def _comet_sprite(self, length: int, bar_h: int) -> tuple[Any, int]:
-        """The comet drawn once per size: glow layers, then the bar fading in from its
-        tail to a bright head."""
+        def stroke(s0: float, s1: float, colour: tuple[int, int, int]) -> None:
+            pen.Color = self._gcol(colour)
+            for p in outline_pieces(inset, inset, bw, bh, radius, s0, s1):
+                if p[0] == "line":
+                    line(g, pen, float(p[1]), float(p[2]), float(p[3]), float(p[4]))
+                elif piece_length(p) >= 1.0:
+                    arc(g, pen, float(p[1]), float(p[2]), float(p[3]), float(p[3]), float(p[4]), float(p[5]))
+                else:
+                    # GDI+ refuses an arc a few hundredths of a pixel long
+                    # (OutOfMemoryException): a short one is drawn as its chord.
+                    line(g, pen, *arc_chord(p))
+
+        tail = head - length
+        steps = beam_steps(length, self._dpi_scale)
+        for i in range(steps):
+            k = beam_strength((i + 0.5) / steps)
+            # Opaque colours over the background, each stroke reaching a little under the
+            # next: two antialiased ends meeting exactly would leave a notch.
+            s1 = tail + (i + 1) * length / steps + (1.0 if i + 1 < steps else 0.0)
+            stroke(tail + i * length / steps, s1, mix_rgb(bg, accent, k * strength))
+        if fill > 0.0:
+            # The ring fills ahead from the brightest point and eats the tail.
+            peak = tail + BEAM_PEAK_U * length
+            stroke(peak, peak + fill * total, mix_rgb(bg, accent, strength))
+
+    def _draw_sheen(self, g: Any, w: int, h: int, left: float) -> None:
+        """The soft band of light crossing a finished card once (full motion): one
+        two-colour gradient (transparent -> the head colour -> transparent), slid along."""
         import System.Drawing as Drawing  # type: ignore
         import System.Drawing.Drawing2D as Drawing2D  # type: ignore
-        import System.Drawing.Imaging as Imaging  # type: ignore
 
         res = self._res
-        key = (length, bar_h)
-        if res.comet is not None and res.comet_key == key:
-            return res.comet, res.comet_pad
-        s = self._dpi_scale
-        pad = int(round(9 * s)) + 1
-        sw, sh = length + 2 * pad, bar_h + 2 * pad
-        bmp = Drawing.Bitmap(sw, sh, Imaging.PixelFormat.Format32bppPArgb)
-        gg = Drawing.Graphics.FromImage(bmp)
-        try:
-            gg.SmoothingMode = Drawing2D.SmoothingMode.AntiAlias
-            gg.Clear(Drawing.Color.Transparent)
-            acc = res.rgb["accent"]
-            # The demo's box-shadow (9px blur): ~36% at the bar, gone 9px out; half that
-            # on light skins, where a glow reads as a smudge.
-            peak = 0.18 if res.light else 0.36
-            layers = 6
-            layer_a = 1.0 - (1.0 - peak) ** (1.0 / layers)
-            glow = Drawing.SolidBrush(self._gcol(acc, max(1, int(round(255 * layer_a)))))
-            try:
-                for i in range(layers, 0, -1):
-                    e = pad * (i / layers) ** 1.4
-                    path = _make_round_path(pad - e, pad - e, length + 2 * e, bar_h + 2 * e, e + bar_h / 2.0)
-                    gg.FillPath(glow, path)
-                    path.Dispose()
-            finally:
-                glow.Dispose()
-            # The bar fades in from its tail (transparent -> 55 % accent at 55 % of its
-            # length -> the bright head): two two-colour gradients, each clipped to its
-            # side of a pixel boundary (no ColorBlend: its .NET arrays cost ~20 ms on
-            # first use). Each brush reaches a pixel past its part, so neither shows
-            # LinearGradientBrush's wrapped first pixel.
-            x0, x1 = pad - 1, pad + length + 1
-            split = int(round(x0 + 0.55 * (x1 - x0)))
-            mid = self._gcol(acc, 140)
-            parts = (
-                (x0, split + 1, self._gcol(acc, 0), mid, Drawing.Rectangle(0, 0, split, sh)),
-                (split - 1, x1, mid, self._gcol(res.rgb["head"]), Drawing.Rectangle(split, 0, sw - split, sh)),
+        span = max(8.0, SHEEN_SPAN * w)
+        key = (round(span, 1),)
+        if res.sheen is None or res.sheen_key != key:
+            head = res.rgb["head"]
+            brush = Drawing2D.LinearGradientBrush(
+                Drawing.PointF(0.0, 0.0),
+                Drawing.PointF(float(span), 0.0),
+                self._gcol(head, 0),
+                self._gcol(head, max(1, int(round(255 * SHEEN_PEAK)))),
             )
-            for a, b, c0, c1, clip in parts:
-                bar = Drawing2D.LinearGradientBrush(Drawing.PointF(float(a), 0.0), Drawing.PointF(float(b), 0.0), c0, c1)
-                try:
-                    gg.SetClip(clip)
-                    self._ov()["fill_rect"](gg, bar, float(pad), float(pad), float(length), float(bar_h))
-                finally:
-                    bar.Dispose()
-            gg.ResetClip()
-        finally:
-            gg.Dispose()
-        if res.comet is not None:
-            res.comet.Dispose()
-        res.comet, res.comet_key, res.comet_pad = bmp, key, pad
-        return bmp, pad
+            brush.SetBlendTriangularShape(0.5)
+            if res.sheen is not None:
+                res.sheen.Dispose()
+            res.sheen, res.sheen_key = brush, key
+        x0, x1 = max(0.0, left), min(float(w), left + span)
+        if x1 <= x0:
+            return
+        brush = res.sheen
+        brush.ResetTransform()
+        brush.TranslateTransform(float(left), 0.0)
+        self._ov()["fill_rect"](g, brush, float(x0), 0.0, float(x1 - x0), float(h))
+
+    def _draw_skeleton(self, g: Any, rx: float, ry: float, rw: float, rh: float, now: float) -> None:
+        """Placeholder lines of a card waiting for its first words, pulsing together out
+        of the card's fill (a colour mix: no translucent fills)."""
+        info = self._box_info
+        res = self._res
+        bp = float(info.get("body_pad", 0))
+        line_h = float(info.get("line_h") or 0) or 17.0 * self._dpi_scale
+        inner = float(rw) - 2.0 * bp
+        if inner < 4.0:
+            return
+        bar_h = float(max(4, int(round(line_h * 0.5))))
+        res.brush.Color = self._gcol(mix_rgb(res.rgb["elev"], res.rgb["skeleton"], skeleton_pulse(now)))
+        bottom = float(ry + rh) - bp + 1.0
+        y = float(ry) + bp + (line_h - bar_h) / 2.0
+        for frac in info.get("skeleton", ()):
+            top = float(int(round(y)))
+            if top + bar_h > bottom:
+                break
+            width = float(max(int(bar_h), int(round(inner * frac))))
+            g.FillPath(res.brush, self._round_path(float(int(rx + bp)), top, width, bar_h, bar_h / 2.0))
+            y += line_h

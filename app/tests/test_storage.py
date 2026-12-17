@@ -30,6 +30,14 @@ def test_history_sidebar_is_off_only_when_saved_off(data_dir: Path) -> None:
     assert storage.load_settings()["historySidebar"] is True
 
 
+def test_completion_notices_are_on_unless_saved_off(data_dir: Path) -> None:
+    assert storage.load_settings()["notifyWhenDone"] is True
+    (data_dir / "settings.json").write_text(json.dumps({"notifyWhenDone": False}), encoding="utf-8")
+    assert storage.load_settings()["notifyWhenDone"] is False
+    (data_dir / "settings.json").write_text(json.dumps({"notifyWhenDone": 0}), encoding="utf-8")
+    assert storage.load_settings()["notifyWhenDone"] is True
+
+
 def test_normalize_repairs_bad_values(data_dir: Path) -> None:
     (data_dir / "settings.json").write_text(
         json.dumps({"historyRetentionDays": "abc", "idleReclaimMinutes": -5, "trustedPlugins": ["x"]}),

@@ -77,6 +77,7 @@ import { installTooltips, releaseTooltip } from './utils/tooltip'
 import { DEFAULT_SELECTION_ACTIONS, DEFAULT_WEB_SHORTCUTS } from './utils/webShortcuts'
 import { searchActivityFrom, webSearchAvailability, webSearchInertReason } from './utils/webSearch'
 import { placeStep } from './utils/replySteps'
+import { unreadAfterTurn, unreadAfterView } from './utils/unread'
 import {
   APPROVAL_ARM_MS,
   anyApprovalSending,
@@ -624,6 +625,15 @@ watch(
   { immediate: true }
 )
 const windowFocused = ref(typeof document.hasFocus === 'function' ? document.hasFocus() : true)
+// Presets with a reply that ended while the user was not looking at it: a still dot on
+// the rail until that chat is in view in the focused window (utils/unread.ts).
+const unreadPresets = ref<string[]>([])
+watch([() => activePreset.value.id, windowFocused], ([id, focused]) => {
+  if (unreadPresets.value.length) unreadPresets.value = unreadAfterView(unreadPresets.value, id, focused)
+})
+function noteTurnEnded(pid: string) {
+  unreadPresets.value = unreadAfterTurn(unreadPresets.value, pid, activePreset.value.id, windowFocused.value)
+}
 function handleWindowFocus() {
   windowFocused.value = true
 }
@@ -1173,6 +1183,17 @@ async function saveTableCsv(csv: string) {
   const two = (n: number) => String(n).padStart(2, '0')
   const stamp = `${d.getFullYear()}${two(d.getMonth() + 1)}${two(d.getDate())}-${two(d.getHours())}${two(d.getMinutes())}`
   const res = await callApi('save_text_file', `Flit-表格-${stamp}.csv`, `\ufeff${csv}`)
+  if (!res || res.cancelled) return
+  showToast(res.ok ? `已存成「${res.name}」` : res.error || '存檔失敗')
+}
+
+/** A reply's code block as a file (MessageBubble's 存檔), under its language's extension;
+ *  the text comes ready from utils/codeBlock.ts codeFileText. */
+async function saveCode(text: string, ext: string) {
+  const d = new Date()
+  const two = (n: number) => String(n).padStart(2, '0')
+  const stamp = `${d.getFullYear()}${two(d.getMonth() + 1)}${two(d.getDate())}-${two(d.getHours())}${two(d.getMinutes())}`
+  const res = await callApi('save_text_file', `Flit-程式碼-${stamp}.${ext}`, text)
   if (!res || res.cancelled) return
   showToast(res.ok ? `已存成「${res.name}」` : res.error || '存檔失敗')
 }
@@ -1791,6 +1812,7 @@ function handleStreamEvent(payload: StreamEventPayload) {
     return
   }
   if (payload.type === 'done' && target) {
+    noteTurnEnded(pid)
     // The turn must see its full text: it ends once the typed-out text has caught up.
     const finish = () => finishTurn(pid, target, payload)
     if (pendingDeltas.has(target) && smoothReveal()) {
@@ -1805,6 +1827,7 @@ function handleStreamEvent(payload: StreamEventPayload) {
   // An error replaces the text; land buffered deltas first all the same.
   flushDeltas()
   if (payload.type === 'error' && target) {
+    noteTurnEnded(pid)
     target.streaming = false
     target.activity = undefined
     target.tools = settleToolCalls(target.tools)
@@ -1879,6 +1902,16 @@ function handleHostAction(payload: HostActionPayload) {
   if (payload.type === 'openSettings') {
     historyOverlay.value = false
     showSettings.value = true
+    return
+  }
+  if (payload.type === 'openPreset') {
+    // A completion notice was clicked: its preset's chat, at its newest reply (or the
+    // approval card waiting there).
+    const id = payload.presetId || ''
+    if (settings.value.presets.some((p) => p.id === id)) {
+      historyOverlay.value = false
+      selectPreset(id)
+    }
     return
   }
   if (payload.type === 'runSelectionAction') {
@@ -2626,7 +2659,9 @@ onUnmounted(() => {
             :title="
               presetWaiting(preset.id)
                 ? `${preset.name}：等待允許 (Ctrl+${index + 1})`
-                : `${preset.name} (Ctrl+${index + 1})`
+                : unreadPresets.includes(preset.id) && !streamingByPreset[preset.id]
+                  ? `${preset.name}：有新回覆 (Ctrl+${index + 1})`
+                  : `${preset.name} (Ctrl+${index + 1})`
             "
             @click="selectPreset(preset.id)"
           >
@@ -2636,6 +2671,7 @@ onUnmounted(() => {
               class="tab-busy"
               :class="{ waiting: presetWaiting(preset.id) }"
             />
+            <span v-else-if="unreadPresets.includes(preset.id)" class="tab-unread" />
           </button>
         </div>
         <!-- Outside the list, which scrolls: when the presets do not fit it would clip this. -->
@@ -2912,6 +2948,7 @@ onUnmounted(() => {
           @edit="handleEditMessage"
           @open-url="openMarkdownLink"
           @save-table="saveTableCsv"
+          @save-code="saveCode"
           @stop="handleStop"
           :first-approval-id="firstApprovalId"
           @resolve-approval="resolveApproval"
@@ -3611,6 +3648,17 @@ html[data-motion='full'] .preset-tab.active {
 .tab-busy.waiting {
   background: var(--warning);
   animation: none;
+}
+
+/* A reply ended while this preset was not in view: still, where the busy dot was. */
+.tab-unread {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--skin-accent);
 }
 
 .topbar-actions {

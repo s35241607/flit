@@ -235,6 +235,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "alwaysOnTop": True,
     # 對話紀錄 sidebar beside the chat (the page lays it over the chat in a narrow window).
     "historySidebar": True,
+    # A card at the bottom right when a reply ends while Flit is not in front.
+    "notifyWhenDone": True,
     "hideOnBlur": True,
     "hideAfterCopy": False,
     "autoSpeakWord": True,
@@ -609,6 +611,7 @@ def _normalize(settings: dict[str, Any]) -> dict[str, Any]:
         settings["idleReclaimMinutes"] = 30
     settings["saveHistory"] = bool(settings.get("saveHistory", True))
     settings["historySidebar"] = settings.get("historySidebar", True) is not False
+    settings["notifyWhenDone"] = settings.get("notifyWhenDone", True) is not False
     try:
         settings["historyRetentionDays"] = min(3650, max(0, int(settings.get("historyRetentionDays", 30))))
     except (TypeError, ValueError):

@@ -25,7 +25,7 @@ export const OUTPUT_COMPONENTS: OutputComponent[] = [
     name: '表格',
     syntax: '| 日期 | 最高溫（°C） |\n| --- | --- |\n| 12/18 | 12 |',
     result:
-      '點表頭排序，6 列以上可篩選；上方可複製（貼到 Excel 會分成儲存格）、複製成 Markdown、存成 CSV。',
+      '點表頭排序，拖曳表頭移動欄位、拖曳邊緣調整欄寬，6 列以上可篩選；有數字欄時可畫成長條或折線圖；上方可複製（貼到 Excel 會分成儲存格）、複製成 Markdown、存成 CSV。',
     snippet:
       '比較、列舉或整理多筆資料時，用 Markdown 表格呈現：第一列寫欄位名稱，每格只放一個值，單位寫在欄位名稱裡，方便排序。',
     covered: /markdown\s*表格|\|\s*-{3,}\s*\|/i,
@@ -34,7 +34,7 @@ export const OUTPUT_COMPONENTS: OutputComponent[] = [
     id: 'code',
     name: '程式碼區塊',
     syntax: '```python\nprint("hi")\n```',
-    result: '依語言上色、標出語言，一鍵複製。',
+    result: '依語言上色、標出語言；5 行以上有行號，超過 20 行可摺疊；一鍵複製，或依語言存成檔案（.py、.ps1…）。',
     snippet: '程式碼、指令與設定檔一律放進標註語言的 ``` 區塊（例如 ```python），說明寫在區塊外。',
     covered: /```/,
   },

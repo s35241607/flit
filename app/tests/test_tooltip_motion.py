@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+import math
+import re
+from pathlib import Path
+
 import pytest
 
 import selection_tooltip as st
@@ -22,7 +26,7 @@ def test_system_reduced_motion_is_a_bool():
 
 
 def test_cubic_bezier_matches_css_curves():
-    for curve in (st.EASE_IN, st.EASE_OUT, st.COMET_EASE):
+    for curve in (st.EASE_IN, st.EASE_OUT, st.SHEEN_EASE):
         assert st.cubic_bezier(*curve, 0.0) == 0.0
         assert st.cubic_bezier(*curve, 1.0) == 1.0
         assert st.cubic_bezier(*curve, -1.0) == 0.0
@@ -32,7 +36,7 @@ def test_cubic_bezier_matches_css_curves():
     # CSS ease-out (0, 0, .58, 1) at .5, solved by hand from the curve's definition.
     assert st.cubic_bezier(*st.EASE_OUT, 0.5) == pytest.approx(0.6846, abs=1e-3)
     assert st.cubic_bezier(*st.EASE_IN, 0.5) < 0.5
-    values = [st.cubic_bezier(*st.COMET_EASE, i / 50) for i in range(51)]
+    values = [st.cubic_bezier(*st.SHEEN_EASE, i / 50) for i in range(51)]
     assert values == sorted(values)
 
 
@@ -151,14 +155,141 @@ def test_exit_shrinks_toward_the_selection_and_fades():
     assert st.exit_frame(st.EXIT_S / 2)[1] > 0.5
 
 
-def test_comet_crosses_the_track_every_period():
-    left, right = st.comet_span(0.0)
-    assert left == pytest.approx(-st.COMET_LEN) and right == pytest.approx(0.0)
-    assert st.comet_span(st.COMET_PERIOD_S * 0.999)[0] == pytest.approx(1.0, abs=1e-3)
-    assert st.comet_span(0.3) == pytest.approx(st.comet_span(0.3 + st.COMET_PERIOD_S))
-    for i in range(20):
-        left, right = st.comet_span(i * 0.07)
-        assert right - left == pytest.approx(st.COMET_LEN)
+def test_beam_goes_round_once_a_period():
+    assert st.beam_phase(0.0) == 0.0
+    assert st.beam_phase(st.BEAM_PERIOD_S / 4) == pytest.approx(0.25)
+    assert st.beam_phase(0.3) == pytest.approx(st.beam_phase(0.3 + st.BEAM_PERIOD_S))
+    phases = [st.beam_phase(i * st.BEAM_PERIOD_S / 20) for i in range(20)]
+    assert phases == sorted(phases)
+
+
+def test_beam_swells_and_sinks_back_without_a_visible_step():
+    assert st.beam_strength(0.0) == 0.0 and st.beam_strength(1.0) == 0.0
+    assert st.beam_strength(st.BEAM_PEAK_U) == pytest.approx(1.0)
+    values = [st.beam_strength(i / 200) for i in range(201)]
+    peak = values.index(max(values))
+    assert values[: peak + 1] == sorted(values[: peak + 1])
+    assert values[peak:] == sorted(values[peak:], reverse=True)
+    # A long tail, a short nose; neighbouring strokes of a result card stay close.
+    assert st.BEAM_PEAK_U > 0.6
+    steps = st.beam_steps(0.42 * 1800.0, 1.5)
+    k = [0.0] + [st.beam_strength((i + 0.5) / steps) for i in range(steps)] + [0.0]
+    assert max(abs(b - a) for a, b in zip(k, k[1:])) < 0.16
+    assert steps <= st.BEAM_STEPS_MAX and st.beam_steps(10.0, 1.0) == 12
+
+
+def test_beam_line_is_whole_pixels_inside_the_windows_border():
+    assert st.beam_line(1.0, 1.0) == (1, 2)
+    assert st.beam_line(1.5, 1.5) == (2, 2)
+    assert st.beam_line(2.0, 2.0) == (2, 3)
+    for scale in (0.7, 1.0, 1.25, 1.5, 2.0, 2.25):
+        border, width = st.beam_line(scale, scale)
+        assert border + width < round(8 * scale)  # inside every view's padding
+
+
+def test_rounded_outline_pieces_follow_the_edge_clockwise():
+    w, h, r = 100.0, 40.0, 8.0
+    total = st.round_rect_perimeter(w, h, r)
+    assert total == pytest.approx(2 * 84 + 2 * 24 + 2 * math.pi * 8)
+    # The whole lap: four edges and four corners, as long as the perimeter.
+    lap = st.outline_pieces(0.0, 0.0, w, h, r, 0.0, total)
+    assert [p[0] for p in lap] == ["line", "arc"] * 4
+    assert sum(st.piece_length(p) for p in lap) == pytest.approx(total)
+    assert lap[0][1:] == pytest.approx((8.0, 0.0, 92.0, 0.0))  # top edge, left to right
+    assert lap[1][4:] == pytest.approx((270.0, 90.0))  # top right corner
+    # A corner's two ends (what a sliver too short for GDI+'s DrawArc is drawn as).
+    assert st.arc_chord(lap[1]) == pytest.approx((92.0, 0.0, 100.0, 8.0))
+    assert st.arc_chord(lap[7]) == pytest.approx((0.0, 8.0, 8.0, 0.0))
+    assert lap[4][1:] == pytest.approx((92.0, 40.0, 8.0, 40.0))  # bottom edge, right to left
+    # A stretch across the top right corner: the end of the top edge, the corner, the
+    # start of the right edge.
+    arc = math.pi * r / 2
+    across = st.outline_pieces(0.0, 0.0, w, h, r, 84.0 - 5.0, 84.0 + arc + 5.0)
+    assert [p[0] for p in across] == ["line", "arc", "line"]
+    assert across[0][1:] == pytest.approx((87.0, 0.0, 92.0, 0.0))
+    assert across[2][1:] == pytest.approx((100.0, 8.0, 100.0, 13.0))
+    # Past the end of a lap it carries on from the start; before the start it wraps back.
+    wrapped = st.outline_pieces(0.0, 0.0, w, h, r, total - 3.0, total + 3.0)
+    assert [p[0] for p in wrapped] == ["arc", "line"]
+    assert sum(st.piece_length(p) for p in wrapped) == pytest.approx(6.0)
+    back = st.outline_pieces(0.0, 0.0, w, h, r, -3.0, 3.0)
+    assert [p[0] for p in back] == ["arc", "line"]
+    for a, b in zip(back, wrapped):
+        assert a[1:] == pytest.approx(b[1:])
+    # At most one lap, and nothing for an empty stretch.
+    assert sum(st.piece_length(p) for p in st.outline_pieces(0, 0, w, h, r, 10.0, 10.0 + 3 * total)) == (
+        pytest.approx(total)
+    )
+    assert st.outline_pieces(0.0, 0.0, w, h, r, 5.0, 5.0) == []
+    # Square corners: no arcs.
+    assert {p[0] for p in st.outline_pieces(0.0, 0.0, w, h, 0.0, 0.0, 280.0)} == {"line"}
+
+
+def test_a_finished_run_fills_the_ring_then_fades_it():
+    assert st.done_fill(0.0) == 0.0
+    assert st.done_fill(st.BEAM_FILL_S) == 1.0
+    assert 0.5 < st.done_fill(st.BEAM_FILL_S / 2) < 1.0  # ease-out: races ahead first
+    # Full: the ring holds while it fills, then fades out by the end.
+    assert st.done_strength(0.0, "full") == 1.0
+    assert st.done_strength(st.BEAM_FILL_S, "full") == 1.0
+    assert 0.0 < st.done_strength(st.BEAM_FILL_S + st.BEAM_FADE_S / 2, "full") < 1.0
+    assert st.done_strength(st.done_duration("full"), "full") == pytest.approx(0.0)
+    # Reduced: the beam only fades; off: gone at once.
+    assert st.done_strength(0.0, "reduced") == 1.0
+    assert st.done_strength(st.done_duration("reduced"), "reduced") == pytest.approx(0.0)
+    assert st.done_strength(0.0, "off") == 0.0 and st.done_duration("off") == 0.0
+
+
+def test_sheen_crosses_the_card_once():
+    w = 400.0
+    span = st.SHEEN_SPAN * w
+    assert st.sheen_left(0.0, w) is None  # waits a moment
+    assert st.sheen_left(st.SHEEN_DELAY_S, w) == pytest.approx(st.SHEEN_FROM * span)
+    assert st.sheen_left(st.SHEEN_DELAY_S, w) + span < 0.0  # starts off the card
+    end = st.sheen_left(st.SHEEN_DELAY_S + st.SHEEN_S, w)
+    assert end == pytest.approx(st.SHEEN_TO * span) and end > w  # leaves it
+    assert st.sheen_left(st.SHEEN_DELAY_S + st.SHEEN_S + 0.01, w) is None
+    xs = [st.sheen_left(st.SHEEN_DELAY_S + st.SHEEN_S * i / 20, w) for i in range(21)]
+    assert xs == sorted(xs)
+    # Over before the ring has faded.
+    assert st.SHEEN_DELAY_S + st.SHEEN_S <= st.done_duration("full")
+
+
+def test_placeholder_lines_follow_the_selected_text():
+    # A word: one short line; a sentence on one line: as long as it.
+    assert st.skeleton_lines(20.0, 300.0) == [st.SKELETON_MIN]
+    assert st.skeleton_lines(240.0, 300.0) == [pytest.approx(0.8)]
+    assert st.skeleton_lines(300.0, 300.0) == [st.SKELETON_FULL]
+    # Longer: full lines, then what is left.
+    assert st.skeleton_lines(450.0, 300.0) == [st.SKELETON_FULL, pytest.approx(0.5)]
+    assert st.skeleton_lines(610.0, 300.0) == [st.SKELETON_FULL, st.SKELETON_FULL, st.SKELETON_MIN]
+    # Never more than the cap, the last one shorter.
+    assert st.skeleton_lines(5000.0, 300.0) == [st.SKELETON_FULL, st.SKELETON_FULL, st.SKELETON_LAST]
+    assert len(st.skeleton_lines(5000.0, 300.0, max_lines=2)) == 2
+    assert st.skeleton_lines(0.0, 300.0) == [st.SKELETON_MIN]
+    assert st.skeleton_lines(100.0, 0.0) == [st.SKELETON_MIN]
+
+
+def test_placeholder_lines_pulse_between_dim_and_full():
+    assert st.skeleton_pulse(0.0) == pytest.approx(0.45)
+    assert st.skeleton_pulse(st.SKELETON_PULSE_S / 2) == pytest.approx(1.0)
+    assert st.skeleton_pulse(0.3) == pytest.approx(st.skeleton_pulse(0.3 + st.SKELETON_PULSE_S))
+
+
+def test_action_icons_map_to_glyphs():
+    assert st.action_glyph("languages") == st.ACTION_GLYPHS["languages"]
+    assert st.action_glyph(" Feather ") == st.ACTION_GLYPHS["feather"]
+    assert st.action_glyph("no-such-icon") == st.ACTION_GLYPHS["sparkles"]
+    assert st.action_glyph(None) == st.ACTION_GLYPHS["sparkles"]
+    # Windows 10's icon font has no sparkle.
+    assert st.action_glyph("sparkles", fluent=False) == "\ue734"
+    assert st.action_glyph("languages", fluent=False) == st.ACTION_GLYPHS["languages"]
+    # Every icon the settings offer (PresetsPane.vue iconOptions) has its own glyph.
+    pane = Path(__file__).resolve().parents[1] / "ui_src" / "src" / "components" / "settings" / "PresetsPane.vue"
+    block = re.search(r"const iconOptions = \[(.*?)\]", pane.read_text(encoding="utf-8"), re.S)
+    assert block is not None
+    offered = re.findall(r"'([a-z0-9-]+)'", block.group(1))
+    assert offered and set(offered) <= set(st.ACTION_GLYPHS)
 
 
 def test_shimmer_light_moves_right_without_a_jump():
@@ -188,10 +319,22 @@ def test_mix_rgb_ends_middle_and_clamp():
 
 def test_palettes_have_every_colour_the_toolbar_paints():
     for skin, pal in st.SKIN_PALETTES.items():
-        for key in ("bg", "elevated", "hover", "border", "text", "muted", "accent", "accent_bg"):
+        for key in ("bg", "elevated", "hover", "border", "text", "muted", "accent", "accent_bg", "accent_fg"):
             assert len(st.hex_rgb(pal[key])) == 3, (skin, key)
         assert isinstance(pal["light"], bool), skin
     assert st.hex_rgb("#1C1420") == (0x1C, 0x14, 0x20)
+
+
+def test_text_on_the_accent_matches_the_page():
+    # The primary chip's text is the page's --skin-accent-fg of the same theme.
+    css = (Path(__file__).resolve().parents[1] / "ui_src" / "src" / "styles" / "main.css").read_text(encoding="utf-8")
+    page: dict[str, str] = {}
+    for block in re.finditer(r"([^{}]+)\{([^{}]*--skin-accent-fg:[^{}]*)\}", css):
+        fg = re.search(r"--skin-accent-fg:\s*(#[0-9a-fA-F]{6})", block.group(2))
+        for theme in re.findall(r"data-theme='([a-z-]+)'", block.group(1)):
+            page[theme] = fg.group(1).upper()
+    for skin, pal in st.SKIN_PALETTES.items():
+        assert pal["accent_fg"].upper() == page[skin], skin
 
 
 def test_window_edges_round_on_their_own():
@@ -223,3 +366,67 @@ def test_chips_duration_covers_the_last_chip():
     # The whole row is in within 0.7 s (the spring's own 0.41 s plus the stagger),
     # however many actions there are.
     assert st.chips_duration(11) < 0.7
+
+
+def test_window_edges_settle_without_overshoot():
+    peak = max(1.0 - st.spring_step(1.0, 0.0, i / 1000, *st.MORPH)[0] for i in range(1000))
+    assert peak <= 1.001
+    assert abs(st.spring_step(1.0, 0.0, st.MORPH_S, *st.MORPH)[0]) < 0.005
+    assert st.view_in_rise(st.XFADE_S + 0.001) == pytest.approx(0.0, abs=0.005)
+
+
+def test_the_circled_check_replaces_the_dot_circle_first():
+    dot, ring, drawn, scale = st.check_frame(0.0)
+    assert dot == 1.0 and ring == 0.0 and drawn == 0.0 and scale == st.CHECK_FROM_SCALE
+    assert st.check_frame(st.CHECK_DOT_OUT_S)[0] == 0.0
+    # The circle is well on its way before the check starts.
+    _dot, ring, drawn, _scale = st.check_frame(st.CHECK_DELAY_S)
+    assert ring > 0.6 and drawn == 0.0
+    dot, ring, drawn, scale = st.check_frame(1.0)
+    assert dot == 0.0 and ring == 1.0 and drawn == 1.0 and scale == pytest.approx(1.0, abs=0.01)
+    # Room between the badge and the title.
+    assert st.RESULT_TITLE_DIP - st.CHECK_INSET_DIP - st.CHECK_BADGE_DIP >= 6.0
+    # Drawn in order: the short stroke first, then the long one.
+    pts = st.check_points(0.0, 0.0, 10.0)
+    first = st.polyline_part(pts, 0.2)
+    assert len(first) == 1 and first[0][:2] == pts[0]
+    whole = st.polyline_part(pts, 1.0)
+    assert len(whole) == 2 and whole[1][2:] == pytest.approx(pts[2])
+    assert st.polyline_part(pts, 0.0) == []
+
+
+def test_ink_comes_out_of_the_background_into_the_text_colour():
+    bg, text, accent = (0, 0, 0), (200, 200, 200), (100, 150, 255)
+    assert st.ink_colour(0.0, bg, text, accent) == bg
+    tint = st.mix_rgb(text, accent, st.INK_TINT)
+    assert st.ink_colour(st.INK_S * st.INK_TINT_AT, bg, text, accent) == tint
+    assert st.ink_colour(st.INK_S, bg, text, accent) == text
+
+
+def test_ink_runs_follow_the_streamed_text():
+    runs = st.next_ink_runs([], "", "Hello", 1.0)
+    assert runs == [(0, 5, 1.0)]
+    runs = st.next_ink_runs(runs, "Hello", "Hello world", 1.1)
+    assert runs == [(0, 5, 1.0), (5, 11, 1.1)]
+    # An earlier part changed shape: runs are cut back to the common prefix.
+    runs = st.next_ink_runs(runs, "Hello world", "Hello there", 1.2)
+    assert runs == [(0, 5, 1.0), (5, 6, 1.1), (6, 11, 1.2)]
+    # Settled runs are dropped; the same text adds none.
+    assert st.next_ink_runs(runs, "Hello there", "Hello there", 1.0 + st.INK_S + 0.3) == []
+
+
+def test_line_ranges_follow_the_edit_control():
+    text = "ab\r\ncd ef\r\n"
+    # "cd ef" wrapped after the space: the space stays on the first line.
+    assert st.line_ranges(text, [0, 4, 7, 11]) == [(0, 2), (4, 7), (7, 9), (11, 11)]
+    # UTF-16 indexes past an emoji (two units) map back to Python indexes.
+    emoji = "a\U0001F600b\r\nc"
+    assert st.line_ranges(emoji, [0, 6]) == [(0, 3), (5, 6)]
+
+
+def test_a_moved_toolbar_stays_inside_the_work_area():
+    work = (0, 0, 1000, 800)
+    assert st.clamp_to_work(100, 100, 300, 120, work, 8) == (100, 100)
+    assert st.clamp_to_work(900, 790, 300, 120, work, 8) == (692, 672)
+    assert st.clamp_to_work(-50, -50, 300, 120, work, 8) == (8, 8)
+
