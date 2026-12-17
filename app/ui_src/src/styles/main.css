@@ -1913,6 +1913,428 @@ html[data-motion='full'] .submit-btn:not(.stop):hover:not(:disabled)::after {
   box-shadow: inset -2px 0 0 var(--skin-accent);
 }
 
+/* A chart is only offered in a finished reply (utils/replyChart.ts). */
+.msg-block[data-streaming] .md-table-btn[data-table-act='chart'] {
+  display: none;
+}
+
+.md-table-btn[aria-pressed='true'] {
+  color: var(--skin-accent);
+}
+
+/* ---- Table charts (utils/replyChart.ts, DESIGN.md "Reply Tables") ----
+   The series colours in fixed order, a column keeping its own: the dataviz reference
+   palette, its dark steps here (validated on the dark surfaces, every check passes) and
+   its light steps on the light skins (four sit under 3:1 there: the value labels and
+   the table under the chart carry every number). */
+.md-chart {
+  --series-1: #338ced;
+  --series-2: #e76624;
+  --series-3: #00a888;
+  --series-4: #d28e05;
+  --series-5: #e24d8b;
+  --series-6: #0aac23;
+  --series-7: #9887ef;
+  --series-8: #eb6263;
+  padding: 8px 12px 10px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+[data-theme='sakura-light'] .md-chart,
+[data-theme='nordic'] .md-chart,
+[data-theme='cream'] .md-chart,
+[data-theme='mint-breeze'] .md-chart,
+[data-theme='lavender-mist'] .md-chart,
+[data-theme='sunset-peach'] .md-chart,
+[data-theme='paper'] .md-chart,
+[data-theme='contrast'] .md-chart,
+[data-theme='morandi'] .md-chart {
+  --series-1: #257de0;
+  --series-2: #f47230;
+  --series-3: #00b894;
+  --series-4: #f2a600;
+  --series-5: #ee7fac;
+  --series-6: #008a17;
+  --series-7: #6a4ce2;
+  --series-8: #ec4647;
+}
+
+.md-chart-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  margin-bottom: 8px;
+}
+
+.md-chart-kinds {
+  display: inline-flex;
+  flex-shrink: 0;
+  padding: 2px;
+  border-radius: 7px;
+  background: var(--bg-hover);
+}
+
+.md-chart-kind {
+  height: 22px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 11.5px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.md-chart-kind:hover {
+  color: var(--text-primary);
+}
+
+.md-chart-kind[aria-pressed='true'] {
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.14);
+}
+
+.md-chart-series {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+}
+
+/* A column's chip: the series key (a swatch for bars, a stroke for a line) and its name;
+   pressed, it is drawn. The chips are the chart's legend. */
+.md-chart-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  max-width: 100%;
+  height: 24px;
+  padding: 0 9px 0 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 11.5px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    color var(--dur-fast) ease-out,
+    border-color var(--dur-fast) ease-out;
+}
+
+.md-chart-chip:hover {
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.md-chart-chip[aria-pressed='true'] {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.md-chart-chip-name {
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.md-chart-key {
+  flex-shrink: 0;
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+  background: var(--text-muted);
+  opacity: 0.4;
+}
+
+.md-chart-key.line {
+  width: 12px;
+  height: 2px;
+  border-radius: 1px;
+}
+
+.md-chart-chip[aria-pressed='true'] .md-chart-key {
+  background: var(--c);
+  opacity: 1;
+}
+
+.md-chart-kind:focus-visible,
+.md-chart-chip:focus-visible {
+  outline: 2px solid var(--skin-accent);
+  outline-offset: 1px;
+}
+
+.md-chart-note {
+  margin: 6px 0 0;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+/* Bars: a row per label (its name, then a lane per column), value at the tip, a
+   4px round end and a square baseline; the row is the hover target. */
+.md-bars {
+  display: grid;
+  grid-template-columns: fit-content(34%) 1fr;
+  column-gap: 10px;
+  row-gap: 1px;
+  font-size: 11.5px;
+}
+
+.md-bar-row {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  align-items: center;
+  padding: 3px 4px;
+  border-radius: 6px;
+}
+
+.md-bar-row:hover {
+  background: var(--bg-hover);
+}
+
+.md-bar-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-secondary);
+}
+
+.md-bar-track {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  margin-right: var(--tip-room, 60px);
+}
+
+.md-bars.has-negative .md-bar-track {
+  margin-left: var(--tip-room, 60px);
+}
+
+.md-bars.has-negative .md-bar-track::before {
+  content: '';
+  position: absolute;
+  top: -3px;
+  bottom: -3px;
+  left: var(--zero);
+  width: 1px;
+  background: var(--border-strong);
+}
+
+.md-bar-lane {
+  position: relative;
+  height: 14px;
+}
+
+.md-bars.multi .md-bar-lane {
+  height: 10px;
+}
+
+.md-bar {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-radius: 0 4px 4px 0;
+  background: var(--c);
+  transform-origin: left center;
+}
+
+.md-bar.neg {
+  border-radius: 4px 0 0 4px;
+  transform-origin: right center;
+}
+
+.md-bar-row:hover .md-bar {
+  filter: brightness(1.12);
+}
+
+.md-bar-value {
+  position: absolute;
+  top: 50%;
+  transform: translate(6px, -50%);
+  font-size: 11px;
+  line-height: 1;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+}
+
+.md-bar-value.neg {
+  transform: translate(-6px, -50%);
+}
+
+.md-bars.multi .md-bar-value {
+  font-size: 10.5px;
+  color: var(--text-secondary);
+}
+
+/* Line: y ticks, the plot and the x labels in percent of one inset box each, so it
+   stretches with the reply; the SVG marks keep 2px strokes (vector-effect). */
+.md-line {
+  display: grid;
+  grid-template-columns: 46px 1fr;
+  grid-template-rows: 180px 22px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+}
+
+.md-line-y,
+.md-line-plot,
+.md-line-x {
+  position: relative;
+  min-width: 0;
+}
+
+.md-line-in {
+  position: absolute;
+  inset: 8px var(--end-room, 16px) 8px 8px;
+}
+
+.md-line-y > .md-line-in {
+  inset: 8px 8px 8px 0;
+}
+
+.md-line-x > .md-line-in {
+  inset: 5px var(--end-room, 16px) 0 8px;
+}
+
+.md-line-tick {
+  position: absolute;
+  right: 0;
+  transform: translateY(-50%);
+  white-space: nowrap;
+}
+
+.md-line-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.md-line-grid {
+  stroke: var(--border-subtle);
+  stroke-width: 1;
+}
+
+.md-line-path {
+  fill: none;
+  stroke: var(--c);
+  stroke-width: 2;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+.md-line-dot {
+  position: absolute;
+  width: 8px;
+  height: 8px;
+  margin: -4px 0 0 -4px;
+  border-radius: 50%;
+  background: var(--c);
+  box-shadow: 0 0 0 2px var(--bg-surface);
+  pointer-events: none;
+}
+
+.md-line-dot.hover {
+  left: var(--x);
+  opacity: 0;
+}
+
+.md-line-end {
+  position: absolute;
+  transform: translate(8px, -50%);
+  white-space: nowrap;
+  color: var(--text-primary);
+  pointer-events: none;
+}
+
+/* One column per label: the crosshair and each line's dot there on hover. */
+.md-line-hit {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+}
+
+.md-line-hit::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: var(--x);
+  width: 1px;
+  background: var(--border-strong);
+  opacity: 0;
+}
+
+.md-line-hit:hover::before,
+.md-line-hit:hover .md-line-dot.hover {
+  opacity: 1;
+}
+
+.md-line-label {
+  position: absolute;
+  top: 0;
+  max-width: 76px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transform: translateX(-50%);
+}
+
+.md-line-label.first {
+  transform: none;
+}
+
+.md-line-label.last {
+  transform: translateX(-100%);
+}
+
+/* Opening (full motion only): bars grow from the baseline, a line draws left to right. */
+html[data-motion='full'] .md-chart.entering .md-bar {
+  animation: md-bar-grow 420ms var(--ease-out) both;
+}
+
+html[data-motion='full'] .md-chart.entering .md-line-svg {
+  animation: md-line-draw 560ms var(--ease-out) both;
+}
+
+html[data-motion='full'] .md-chart.entering :is(.md-bar-value, .md-line-end, .md-line-dot.end, .md-line-dot.solo) {
+  animation: md-chart-fade 260ms 280ms ease-out both;
+}
+
+@keyframes md-bar-grow {
+  from {
+    transform: scaleX(0);
+  }
+}
+
+@keyframes md-line-draw {
+  from {
+    clip-path: inset(0 100% 0 0);
+  }
+  to {
+    clip-path: inset(0);
+  }
+}
+
+@keyframes md-chart-fade {
+  from {
+    opacity: 0;
+  }
+}
+
 .md-table tbody tr:hover td {
   background: var(--bg-hover);
 }
@@ -1966,6 +2388,98 @@ html[data-motion='full'] .submit-btn:not(.stop):hover:not(:disabled)::after {
   font-family: var(--font-mono);
   font-size: 12.5px;
   line-height: 1.58;
+}
+
+.code-acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+/* Line numbers (DESIGN.md "Code Blocks"): drawn from data-ln, so they are no text of the
+   reply (copy, selection and the ink skip them); they scroll with the code. */
+.code-block pre[data-ln] {
+  display: flex;
+  padding-left: 0;
+}
+
+.code-block pre[data-ln]::before {
+  content: attr(data-ln);
+  flex: none;
+  min-width: 2ch;
+  padding: 0 12px 0 10px;
+  white-space: pre;
+  text-align: right;
+  color: var(--text-muted);
+  opacity: 0.55;
+  user-select: none;
+  pointer-events: none;
+}
+
+.code-block pre[data-ln] > code {
+  flex: none;
+}
+
+/* A long block folds to its first 12 lines, faded out above the fold button. */
+:is(.reply-settled .code-block.long:not(.unfolded), .code-block.long.folded) pre {
+  max-height: calc(12 * 1.58em + 11px);
+  overflow-y: hidden;
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 56px), transparent);
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 56px), transparent);
+}
+
+.code-fold-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  width: 100%;
+  height: 28px;
+  padding: 0 10px;
+  border: 0;
+  border-top: 1px solid var(--border-subtle);
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 11.5px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    color var(--dur-fast) ease-out,
+    background var(--dur-fast) ease-out;
+}
+
+.code-fold-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.code-fold-btn:focus-visible {
+  outline: 2px solid var(--skin-accent);
+  outline-offset: -2px;
+}
+
+.code-fold-btn svg {
+  flex-shrink: 0;
+  transform: rotate(180deg);
+  transition: transform var(--dur-fast) ease-out;
+}
+
+.code-fold-btn .when-folded {
+  display: none;
+}
+
+:is(.reply-settled .code-block.long:not(.unfolded), .code-block.long.folded) .code-fold-btn .when-folded {
+  display: inline;
+}
+
+:is(.reply-settled .code-block.long:not(.unfolded), .code-block.long.folded) .code-fold-btn .when-open {
+  display: none;
+}
+
+:is(.reply-settled .code-block.long:not(.unfolded), .code-block.long.folded) .code-fold-btn svg {
+  transform: none;
 }
 
 .hljs-keyword,

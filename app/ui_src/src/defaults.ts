@@ -16,6 +16,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   computerIntroSeen: false,
   alwaysOnTop: true,
   historySidebar: true,
+  notifyWhenDone: true,
   hideOnBlur: true,
   hideAfterCopy: false,
   autoSpeakWord: true,

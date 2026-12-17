@@ -83,7 +83,10 @@ from hotkey import (
     begin_caption_drag,
     load_icon,
     set_window_rect,
+    notice_anchor,
+    user_is_busy,
 )
+from notices import NoticeTracker
 from plugin_loader import PluginManager
 from tool_policy import validate_work_folder
 from selection_tooltip import FloatingSelectionTooltip, resolve_motion, system_reduced_motion
@@ -190,10 +193,60 @@ def _pythonw_path() -> Path:
 
 MAX_EXPORT_BYTES = 20 * 1024 * 1024
 MAX_IMPORT_BYTES = 1024 * 1024
+# A reply's code block saved as a file (utils/codeBlock.ts lists the same extensions;
+# tests/test_export_types.py checks both). Text only, and none of the types Windows runs
+# or merges on a double click without an editor in between (.vbs, .wsf, .hta, .reg,
+# .exe...): a code block in such a language is saved as .txt. Flit never opens or runs a
+# saved file; .bat / .cmd / .js / .ps1 run only when the user starts them.
+CODE_FILE_TYPES: dict[str, str] = {
+    ".txt": "Text",
+    ".py": "Python",
+    ".js": "JavaScript",
+    ".mjs": "JavaScript module",
+    ".cjs": "CommonJS",
+    ".ts": "TypeScript",
+    ".tsx": "TSX",
+    ".jsx": "JSX",
+    ".html": "HTML",
+    ".xml": "XML",
+    ".svg": "SVG",
+    ".css": "CSS",
+    ".scss": "SCSS",
+    ".less": "Less",
+    ".vue": "Vue",
+    ".sh": "Shell",
+    ".ps1": "PowerShell",
+    ".bat": "Batch",
+    ".cmd": "Batch",
+    ".sql": "SQL",
+    ".yaml": "YAML",
+    ".toml": "TOML",
+    ".ini": "INI",
+    ".java": "Java",
+    ".kt": "Kotlin",
+    ".c": "C",
+    ".h": "C header",
+    ".cpp": "C++",
+    ".hpp": "C++ header",
+    ".cs": "C#",
+    ".go": "Go",
+    ".rs": "Rust",
+    ".rb": "Ruby",
+    ".php": "PHP",
+    ".swift": "Swift",
+    ".r": "R",
+    ".lua": "Lua",
+    ".pl": "Perl",
+    ".dart": "Dart",
+    ".scala": "Scala",
+    ".diff": "Diff",
+    ".graphql": "GraphQL",
+}
 EXPORT_FILE_TYPES: dict[str, tuple[str, ...]] = {
     ".md": ("Markdown (*.md)",),
     ".json": ("JSON (*.json)",),
     ".csv": ("CSV (*.csv)",),  # a reply table (the page adds a BOM for Excel)
+    **{ext: (f"{name} (*{ext})",) for ext, name in CODE_FILE_TYPES.items()},
 }
 
 
@@ -502,6 +555,8 @@ class FlitApp:
         # monotonic deadline while a native file picker is open (0 = none)
         self._file_dialog_until: float = 0.0
 
+        # Chat turns that may end with a completion notice (notices.py).
+        self._notices = NoticeTracker()
         self.bridge = AgyBridge(emit_event=self._emit_to_js)
         self.bridge.configure(
             idle_reclaim_minutes=int(self.settings.get("idleReclaimMinutes", 30)),
@@ -546,7 +601,59 @@ class FlitApp:
         )
 
     def _emit_to_js(self, payload: dict[str, Any]) -> None:
+        if payload.get("type") in ("done", "error", "interrupt"):
+            self._maybe_notice(payload)
         self._call_page("__flitEvent", payload)
+
+    def _maybe_notice(self, payload: dict[str, Any]) -> None:
+        """A chat turn ended (or waits on an approval) while the user is in another
+        program: a card at the bottom right of their screen, without focus (DESIGN.md
+        "Completion Notices"). Runs on the bridge's thread, outside its lock: it only
+        decides and posts to the UI thread."""
+        try:
+            fg, fg_pid = get_foreground_info()
+            in_front = fg_pid == os.getpid()  # the window, a dialog of it, or the toolbar
+            enabled = self.settings.get("notifyWhenDone", True) is not False
+            quiet = enabled and not in_front and user_is_busy()
+            preset_id = str(payload.get("presetId") or "")
+            name = next(
+                (str(p.get("name") or "") for p in self.settings.get("presets", []) if p.get("id") == preset_id),
+                "",
+            )
+            notice = self._notices.decide(
+                payload, time.perf_counter(),
+                flit_in_front=in_front, enabled=enabled, quiet=quiet, preset_name=name,
+            )
+            if notice is None:
+                return
+            skin = str(self.settings.get("theme") or "midnight")
+            zoom = clamp_ui_zoom(self.settings.get("uiZoom", 100))
+            if self.selection_tooltip.show_notice(
+                notice.text,
+                notice.kind,
+                notice_anchor(fg),
+                on_open=lambda: self._on_notice_open(notice.preset_id, fg),
+                skin_id=skin,
+                ui_zoom=zoom,
+            ):
+                # The kind only: the preset's name is the user's own text.
+                log.info("notice shown kind=%s", notice.kind)
+        except Exception:
+            log.exception("completion notice failed")
+
+    def _on_notice_open(self, preset_id: str, fg_at_notice: int) -> None:
+        """The notice was clicked: Flit comes up on that preset. The program the user
+        was in stays the paste-back target, even if the click activated the card."""
+
+        def _run() -> None:
+            fg, fg_pid = get_foreground_info()
+            if (not fg or fg_pid == os.getpid()) and fg_at_notice:
+                self._prev_hwnd = fg_at_notice
+            self._suppress_blur(2.0)
+            self.show_window(record_previous=True)
+            self._emit_action_to_js({"type": "openPreset", "presetId": preset_id})
+
+        threading.Thread(target=_run, daemon=True, name="NoticeOpen").start()
 
     def _emit_action_to_js(self, payload: dict[str, Any]) -> None:
         self._call_page("__flitAction", payload)
@@ -1105,6 +1212,7 @@ class FlitApp:
         system_prompt = preset.get("systemPrompt", "")
         auto_clean = bool(self.settings.get("autoCleanConversations", True))
         api_key = str(self.settings.get("geminiApiKey") or "")
+        self._notices.turn_started(preset_id, message_id, time.perf_counter())
         try:
             self.bridge.send_message(
                 preset_id=preset_id,
@@ -1122,11 +1230,13 @@ class FlitApp:
             return {"ok": False, "error": str(exc)}
 
     def stop_generation(self, preset_id: str) -> dict[str, Any]:
+        self._notices.turn_stopped(preset_id)
         auto_clean = bool(self.settings.get("autoCleanConversations", True))
         self.bridge.stop_generation(preset_id, auto_clean=auto_clean)
         return {"ok": True}
 
     def clear_session(self, preset_id: str) -> dict[str, Any]:
+        self._notices.turn_stopped(preset_id)
         auto_clean = bool(self.settings.get("autoCleanConversations", True))
         self.bridge.clear_session(preset_id, auto_clean=auto_clean)
         self.prewarm_preset(preset_id, self._model_overrides.get(preset_id, ""))
@@ -1181,7 +1291,7 @@ class FlitApp:
     def save_text_file(self, suggested_name: str, text: str) -> dict[str, Any]:
         ext = Path(suggested_name).suffix.lower()
         if ext not in EXPORT_FILE_TYPES:
-            return {"ok": False, "error": "只能匯出 .md、.json 或 .csv"}
+            return {"ok": False, "error": "不能存成這種檔案類型"}
         data = text.encode("utf-8")
         if len(data) > MAX_EXPORT_BYTES:
             return {"ok": False, "error": "內容太大，無法匯出"}
@@ -1927,7 +2037,8 @@ class FlitApp:
             cancel_ev = threading.Event()
             self._inline_cancel = cancel_ev
 
-            self.selection_tooltip.show_busy(action_name)
+            # Shown in the toolbar: the result card itself waits for the answer.
+            self.selection_tooltip.show_busy(action_name, card=not in_place)
             t_action = time.perf_counter()
             timing: dict[str, float] = {}
             streamed: list[str] = []

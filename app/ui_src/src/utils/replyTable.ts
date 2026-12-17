@@ -159,6 +159,12 @@ export function sortTable(th: HTMLTableCellElement): void {
           next
         )
   body.append(...order.map((i) => rows[i]))
+  changed(table)
+}
+
+/** The rows or columns shown changed: an open chart draws them again (utils/replyChart.ts). */
+function changed(el: Element): void {
+  el.closest('.md-table')?.dispatchEvent(new Event('md-table-change'))
 }
 
 /** The filter box changed: hide the rows without its words, count the rest. */
@@ -181,6 +187,7 @@ export function filterTable(input: HTMLInputElement): void {
   wrap.querySelector('.md-table-count')?.setAttribute('data-count', filtering ? tableCount(shown, total) : '')
   wrap.classList.toggle('filtering', filtering)
   wrap.classList.toggle('no-match', total > 0 && shown === 0)
+  changed(wrap)
 }
 
 /** The filter's count while it filters. */
@@ -223,6 +230,7 @@ export function moveColumn(table: HTMLTableElement, from: number, to: number): v
   for (const row of table.rows) shift(row, row.cells)
   const group = table.querySelector(':scope > colgroup')
   if (group) shift(group, group.children)
+  changed(table)
 }
 
 /** The final place of a column dragged to clientX: how many of the other headers have

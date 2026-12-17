@@ -165,6 +165,16 @@ const idleOptions: SelectOption[] = [
           </button>
         </div>
 
+        <div class="toggle-row" @click="draft.notifyWhenDone = !draft.notifyWhenDone">
+          <div>
+            <div class="toggle-title">回覆完成時通知</div>
+            <div class="toggle-desc">Flit 不在前景時，回覆好了、失敗或等待你允許，會在右下角提示一下，不含回覆內容</div>
+          </div>
+          <button type="button" class="switch" :class="{ on: draft.notifyWhenDone }" role="switch" :aria-checked="draft.notifyWhenDone">
+            <span class="switch-thumb" />
+          </button>
+        </div>
+
         <div class="toggle-row" @click="draft.autoSpeakWord = !draft.autoSpeakWord">
           <div>
             <div class="toggle-title">單字翻譯自動發音</div>

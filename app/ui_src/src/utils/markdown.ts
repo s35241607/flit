@@ -1,5 +1,7 @@
 import { Marked, type Token, type Tokens } from 'marked'
 import { TABLE_FILTER_MIN_ROWS } from './replyTable'
+import { chartable } from './replyChart'
+import { FOLD_MIN_LINES, LINE_NUMBERS_MIN, codeExtension, lineCount, lineNumbers } from './codeBlock'
 // highlight.js core with the languages registered below, instead of its "common" build
 // (37) or the full import (190): a smaller single-file bundle. A block that names no
 // language is detected among AUTO_LANGUAGES only (detection tries every grammar it is
@@ -89,6 +91,8 @@ export const CHECK_ICON = `<svg ${SVG_ATTRS}><path d="M20 6 9 17l-5-5"/></svg>`
 const SEARCH_ICON = `<svg ${SVG_ATTRS}><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>`
 const DOWNLOAD_ICON = `<svg ${SVG_ATTRS}><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/></svg>`
 const X_ICON = `<svg ${SVG_ATTRS}><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>`
+const CHART_ICON = `<svg ${SVG_ATTRS}><path d="M3 3v16a2 2 0 0 0 2 2h16"/><path d="M18 17V9"/><path d="M13 17V5"/><path d="M8 17v-3"/></svg>`
+const CHEVRON_ICON = `<svg ${SVG_ATTRS}><path d="m6 9 6 6 6-6"/></svg>`
 const TABLE_ALIGN = new Set(['left', 'center', 'right'])
 
 /** A Map kept to its newest `max` entries (a read counts as use). */
@@ -173,7 +177,7 @@ const DROP_WITH_BODY = new Set(['script', 'style', 'iframe', 'object', 'embed', 
 const SAFE_ATTRS = new Set([
   'class', 'title', 'href', 'target', 'rel', 'align', 'start', 'type', 'disabled', 'checked',
   'tabindex', 'aria-sort', 'aria-hidden', 'aria-label', 'placeholder', 'spellcheck', 'autocomplete',
-  'data-code', 'data-table-act', 'data-count',
+  'aria-pressed', 'data-code', 'data-table-act', 'data-count', 'data-col', 'data-ext', 'data-ln',
   'xmlns', 'width', 'height', 'viewbox', 'fill', 'stroke', 'stroke-width', 'stroke-linecap', 'stroke-linejoin',
   'd', 'x', 'y', 'rx', 'ry', 'cx', 'cy', 'r', 'x1', 'y1', 'x2', 'y2', 'points',
 ])
@@ -275,18 +279,31 @@ marked.use({
     image({ text }: { href: string; title?: string | null; text: string }) {
       return escapeHtml(text || '[image]')
     },
+    // A code block (DESIGN.md "Code Blocks"): line numbers from LINE_NUMBERS_MIN lines,
+    // drawn by CSS from an attribute; once its fence closes, a save button and, past
+    // FOLD_MIN_LINES, a fold (utils/codeBlock.ts).
     code({ text, lang }: { text: string; lang?: string }) {
       const language = (lang || '').trim().split(/\s+/)[0]
       const highlighted = plainCode ? escapeHtml(text) : highlight(text, language)
       const displayLang = escapeHtml(language || 'text')
       const encodedRaw = encodeURIComponent(text)
+      const lines = lineCount(text)
+      const gutter = lines >= LINE_NUMBERS_MIN ? ` data-ln="${lineNumbers(lines)}"` : ''
+      const long = !plainCode && lines > FOLD_MIN_LINES
+      const ext = codeExtension(language)
+      const save = plainCode
+        ? ''
+        : `<button type="button" class="code-save-btn act-btn ghost" title="存成 .${ext} 檔" data-ext="${ext}">${DOWNLOAD_ICON}<span class="act-label">存檔</span></button>`
+      const fold = long
+        ? `<button type="button" class="code-fold-btn">${CHEVRON_ICON}<span class="when-folded">展開全部 ${lines} 行</span><span class="when-open">收合</span></button>`
+        : ''
       return `
-        <div class="code-block">
+        <div class="code-block${long ? ' long' : ''}">
           <div class="code-block-header">
             <span class="code-lang">${displayLang}</span>
-            <button type="button" class="code-copy-btn act-btn ghost" title="複製程式碼" data-code="${encodedRaw}">${COPY_ICON}<span class="act-label">複製</span></button>
+            <span class="code-acts">${save}<button type="button" class="code-copy-btn act-btn ghost" title="複製程式碼" data-code="${encodedRaw}">${COPY_ICON}<span class="act-label">複製</span></button></span>
           </div>
-          <pre><code class="hljs">${highlighted}</code></pre>
+          <pre${gutter}><code class="hljs">${highlighted}</code></pre>${fold}
         </div>
       `
     },
@@ -298,14 +315,16 @@ marked.use({
         const align = c.align && TABLE_ALIGN.has(c.align) ? ` align="${c.align}"` : ''
         return `<${tag}${attrs}${align}>${this.parser.parseInline(c.tokens)}${end}</${tag}>`
       }
+      // data-col: the column's place in the reply, which stays with it when it moves
+      // (a chart keeps each column's colour by it).
       const head = token.header
-        .map((c) =>
+        .map((c, i) =>
           writingBlock
             ? cell(c, 'th')
             : cell(
                 c,
                 'th',
-                ' tabindex="0" aria-sort="none" title="點一下排序，左右拖曳移動欄位"',
+                ` data-col="${i}" tabindex="0" aria-sort="none" title="點一下排序，左右拖曳移動欄位"`,
                 '<span class="md-col-resize" title="拖曳調整欄寬，連按兩下還原"></span>'
               )
         )
@@ -318,7 +337,14 @@ marked.use({
         rows >= TABLE_FILTER_MIN_ROWS
           ? `<label class="md-table-filter">${SEARCH_ICON}<input class="md-table-q" type="text" placeholder="篩選 ${rows} 列" aria-label="篩選表格" spellcheck="false" autocomplete="off"><span class="md-table-count" data-count=""></span><button type="button" class="md-table-clear" data-table-act="clear" title="清除篩選 (Esc)">${X_ICON}</button></label>`
           : ''
-      return `<div class="md-table"><div class="md-table-bar">${filter}<span class="md-table-acts"><button type="button" class="md-table-btn act-btn ghost" data-table-act="copy" title="複製表格：貼到 Excel 或試算表會分成儲存格">${COPY_ICON}<span class="act-label">複製</span></button><button type="button" class="md-table-btn act-btn ghost" data-table-act="markdown" title="複製為 Markdown 表格"><span class="act-label">MD</span></button><button type="button" class="md-table-btn act-btn ghost" data-table-act="csv" title="存成 CSV 檔（Excel 可開啟）">${DOWNLOAD_ICON}<span class="act-label">CSV</span></button></span></div><div class="md-table-scroll">${table}</div></div>`
+      // Its numbers can be drawn: decided from the cells' source text (never shown).
+      const chart = chartable(
+        token.header.map((c) => c.text),
+        token.rows.map((row) => row.map((c) => c.text))
+      )
+        ? `<button type="button" class="md-table-btn act-btn ghost" data-table-act="chart" aria-pressed="false" title="畫成圖表（長條或折線）">${CHART_ICON}<span class="act-label">圖表</span></button>`
+        : ''
+      return `<div class="md-table"><div class="md-table-bar">${filter}<span class="md-table-acts">${chart}<button type="button" class="md-table-btn act-btn ghost" data-table-act="copy" title="複製表格：貼到 Excel 或試算表會分成儲存格">${COPY_ICON}<span class="act-label">複製</span></button><button type="button" class="md-table-btn act-btn ghost" data-table-act="markdown" title="複製為 Markdown 表格"><span class="act-label">MD</span></button><button type="button" class="md-table-btn act-btn ghost" data-table-act="csv" title="存成 CSV 檔（Excel 可開啟）">${DOWNLOAD_ICON}<span class="act-label">CSV</span></button></span></div><div class="md-table-scroll">${table}</div></div>`
     },
     // `tokens` are rendered through this same hardened renderer; the raw `text` field is
     // unescaped markdown source and must never be interpolated (XSS via link labels).

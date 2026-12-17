@@ -26,6 +26,8 @@ import ReplySteps from './ReplySteps.vue'
 import ApprovalCard from './ApprovalCard.vue'
 import type { ChatMessage } from '../types'
 import { renderMarkdown, COPY_ICON, CHECK_ICON } from '../utils/markdown'
+import { chartControl, toggleChart } from '../utils/replyChart'
+import { codeExtension, codeFileText, toggleFold } from '../utils/codeBlock'
 import {
   beginColumnDrag,
   beginColumnResize,
@@ -71,6 +73,7 @@ const emit = defineEmits<{
   (e: 'edit', messageId: string): void
   (e: 'open-url', url: string): void
   (e: 'save-table', csv: string): void
+  (e: 'save-code', text: string, ext: string): void
   (e: 'stop'): void
   (e: 'resolve-approval', interruptId: string, approved: boolean): void
   (e: 'approval-remember', interruptId: string, checked: boolean): void
@@ -253,12 +256,23 @@ function moveEdgeLight(e: PointerEvent) {
 }
 onUnmounted(() => cancelAnimationFrame(edgeFrame))
 
+// A reply already finished when this bubble was shown (reopened from 對話紀錄, switched
+// back to): its long code blocks start folded. One streamed in front of the user stays
+// open (DESIGN.md "Code Blocks").
+const settledAtMount = !props.message.streaming
+
 // The bar's buttons are static HTML from the renderer: their own markup goes back after
 // the "copied" check. Timers are tracked per button so rapid clicks never revert early.
 const tableActLabels = new WeakMap<HTMLButtonElement, string>()
 const btnResetTimers = new WeakMap<HTMLButtonElement, number>()
 
 function tableAction(btn: HTMLButtonElement) {
+  // A chart only in a finished reply: its text would shift the ink offsets of one still
+  // streaming (the button is hidden then too).
+  if (btn.dataset.tableAct === 'chart') {
+    if (!props.message.streaming) toggleChart(btn)
+    return
+  }
   if (btn.dataset.tableAct === 'clear') {
     const wrap = btn.closest('.md-table')
     if (wrap) clearFilter(wrap)
@@ -415,6 +429,29 @@ function handleMarkdownClick(event: MouseEvent) {
   const act = target.closest('[data-table-act]') as HTMLButtonElement | null
   if (act) {
     tableAction(act)
+    return
+  }
+  const chartBtn = target.closest('[data-chart-kind], [data-chart-series]') as HTMLElement | null
+  if (chartBtn) {
+    chartControl(chartBtn)
+    return
+  }
+  // A code block (utils/codeBlock.ts): fold or unfold it, or save it as a file.
+  const foldBtn = target.closest('.code-fold-btn')
+  if (foldBtn) {
+    const block = foldBtn.closest<HTMLElement>('.code-block')
+    if (block) toggleFold(block)
+    return
+  }
+  const saveBtn = target.closest('.code-save-btn') as HTMLButtonElement | null
+  if (saveBtn) {
+    const encoded = saveBtn.closest('.code-block')?.querySelector('.code-copy-btn')?.getAttribute('data-code') ?? ''
+    try {
+      const ext = codeExtension(saveBtn.dataset.ext ?? '')
+      emit('save-code', codeFileText(decodeURIComponent(encoded), ext), ext)
+    } catch {
+      // ignore
+    }
     return
   }
   const btn = target.closest('.code-copy-btn') as HTMLButtonElement | null
@@ -801,6 +838,7 @@ function handleMarkdownClick(event: MouseEvent) {
             <div
               v-if="renderedNotesHtml"
               class="trans-notes markdown-body"
+              :class="{ 'reply-settled': settledAtMount }"
               v-html="renderedNotesHtml"
               @click="handleMarkdownClick"
               @input="handleMarkdownInput"
@@ -816,6 +854,7 @@ function handleMarkdownClick(event: MouseEvent) {
             <div
               v-if="parts.length"
               class="reply-flow"
+              :class="{ 'reply-settled': settledAtMount }"
               @click="handleMarkdownClick"
               @input="handleMarkdownInput"
               @keydown="handleMarkdownKeydown"

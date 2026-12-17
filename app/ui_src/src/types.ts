@@ -541,6 +541,8 @@ export interface AppSettings {
   alwaysOnTop: boolean
   /** 對話紀錄 sidebar open beside the chat. */
   historySidebar: boolean
+  /** A card at the bottom right when a reply ends while Flit is not in front. */
+  notifyWhenDone: boolean
   hideOnBlur: boolean
   hideAfterCopy: boolean
   autoSpeakWord: boolean
@@ -633,7 +635,10 @@ export interface HostActionPayload {
     | 'continueSelectionResult'
     | 'openWindowSwitcher'
     | 'openSettings'
+    | 'openPreset'
   text?: string
+  /** openPreset: a completion notice was clicked */
+  presetId?: string
   actionId?: string
   /** continueSelectionResult: the tooltip result and the action that produced it */
   result?: string

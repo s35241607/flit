@@ -851,6 +851,65 @@ def get_foreground_info() -> tuple[int, int]:
     return int(root), int(pid.value)
 
 
+# SHQueryUserNotificationState (shell32), on a private instance: the shared
+# ctypes.windll.shell32 above is also pywebview's.
+QUNS_BUSY = 2
+QUNS_RUNNING_D3D_FULL_SCREEN = 3
+QUNS_PRESENTATION_MODE = 4
+try:
+    _shell32_private = ctypes.WinDLL("shell32", use_last_error=True)
+    _shell32_private.SHQueryUserNotificationState.argtypes = [ctypes.POINTER(ctypes.c_int)]
+    _shell32_private.SHQueryUserNotificationState.restype = ctypes.c_long
+except (OSError, AttributeError):
+    _shell32_private = None
+
+
+def user_is_busy() -> bool:
+    """A full-screen program or presentation mode: Windows holds back its own
+    notifications then, and Flit's completion notices stay away too."""
+    if _shell32_private is None:
+        return False
+    state = ctypes.c_int(0)
+    try:
+        if _shell32_private.SHQueryUserNotificationState(ctypes.byref(state)) != 0:
+            return False
+    except OSError:
+        return False
+    return state.value in (QUNS_BUSY, QUNS_RUNNING_D3D_FULL_SCREEN, QUNS_PRESENTATION_MODE)
+
+
+def notice_anchor(fg_hwnd: int = 0) -> dict[str, int]:
+    """Where a completion notice goes: the bottom right of the work area of the monitor
+    the user works on (the foreground window's, else the cursor's), in the toolbar's
+    anchor shape; its placement clamps the card into that corner."""
+    hmon = 0
+    if fg_hwnd:
+        hmon = int(user32.MonitorFromWindow(wintypes.HWND(fg_hwnd), MONITOR_DEFAULTTONEAREST) or 0)
+    if not hmon:
+        hmon = _monitor_from_point(None)
+    left, top, right, bottom = 0, 0, int(user32.GetSystemMetrics(0)), int(user32.GetSystemMetrics(1))
+    if hmon:
+        mi = MONITORINFO()
+        mi.cbSize = ctypes.sizeof(MONITORINFO)
+        if user32.GetMonitorInfoW(hmon, ctypes.byref(mi)):
+            mon = (int(mi.rcMonitor.left), int(mi.rcMonitor.top), int(mi.rcMonitor.right), int(mi.rcMonitor.bottom))
+            work = (int(mi.rcWork.left), int(mi.rcWork.top), int(mi.rcWork.right), int(mi.rcWork.bottom))
+            left, top, right, bottom = clear_autohide_taskbars(mon, work)
+    return {
+        "x": right,
+        "top": bottom,
+        "bottom": bottom,
+        "workLeft": left,
+        "workTop": top,
+        "workRight": right,
+        "workBottom": bottom,
+        "dpi": get_monitor_dpi(hmon),
+        "caret": 0,
+        "monX": (left + right) // 2,
+        "monY": (top + bottom) // 2,
+    }
+
+
 def get_idle_ms() -> int:
     """Milliseconds since the last keyboard/mouse input anywhere on the desktop."""
     info = LASTINPUTINFO()
