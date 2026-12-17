@@ -92,21 +92,46 @@ def _newest(paths: list[str]) -> str | None:
     return max(existing, key=lambda p: os.path.getmtime(p))
 
 
+_EXE_CACHE_TTL_S = 10.0
+_claude_exe_cache: tuple[str, float, str | None] | None = None
+_codex_exe_cache: tuple[str, float, str | None] | None = None
+_exe_cache_lock = threading.Lock()
+
+
+def _exe_env_key() -> str:
+    return "\x00".join(
+        os.environ.get(k, "") for k in ("APPDATA", "LOCALAPPDATA", "USERPROFILE", "PATH")
+    )
+
+
 def find_claude_executable() -> str | None:
     """Prefer the native claude.exe over npm's .cmd shim (no cmd.exe hop)."""
-    appdata = os.environ.get("APPDATA", "")
-    candidates = [
-        os.path.join(appdata, "npm", "node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe"),
-        str(Path.home() / ".local" / "bin" / "claude.exe"),
-    ]
+    global _claude_exe_cache
+    env_key = _exe_env_key()
+    now = time.monotonic()
+    with _exe_cache_lock:
+        cached = _claude_exe_cache
+        if cached and cached[0] == env_key:
+            # Kept for a short while only: a CLI installed or updated meanwhile is found
+            # without restarting Flit.
+            if now - cached[1] < _EXE_CACHE_TTL_S and (cached[2] is None or os.path.isfile(cached[2])):
+                return cached[2]
+
+    appdata = os.environ.get("APPDATA", "").strip()
+    candidates = [str(Path.home() / ".local" / "bin" / "claude.exe")]
+    if appdata:
+        candidates.insert(
+            0, os.path.join(appdata, "npm", "node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe")
+        )
     found = _newest(candidates)
-    if found:
-        return found
-    which = shutil.which("claude")
-    if which:
-        return which
-    # Claude desktop app's bundled CLI (version folders; pick the newest build).
-    return _newest(glob.glob(os.path.join(appdata, "Claude", "claude-code", "*", "**", "claude.exe"), recursive=True))
+    if not found:
+        found = shutil.which("claude")
+    if not found and appdata:
+        # Claude desktop app's bundled CLI (version folders; pick the newest build).
+        found = _newest(glob.glob(os.path.join(appdata, "Claude", "claude-code", "*", "**", "claude.exe"), recursive=True))
+    with _exe_cache_lock:
+        _claude_exe_cache = (env_key, time.monotonic(), found)
+    return found
 
 
 _APPX_REPO = r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages"
@@ -181,18 +206,19 @@ def engine_icons() -> dict[str, str]:
         return dict(_engine_icons_cache)
 
     out: dict[str, str] = {}
-    local_app = Path(os.environ.get("LOCALAPPDATA", ""))
-
-    # 1. Antigravity installed icon
-    agy_candidates = [
-        local_app / "Programs" / "Antigravity" / "resources" / "app.asar.unpacked" / "icon.ico",
-        local_app / "Programs" / "Antigravity" / "resources" / "app" / "resources" / "win32" / "code.ico",
-    ]
-    agy_icon = _find_first_existing(agy_candidates)
-    if agy_icon:
-        url = _encode_icon_data_url(agy_icon)
-        if url:
-            out["agy"] = url
+    local_raw = os.environ.get("LOCALAPPDATA", "").strip()
+    if local_raw:
+        local_app = Path(local_raw)
+        # 1. Antigravity installed icon
+        agy_candidates = [
+            local_app / "Programs" / "Antigravity" / "resources" / "app.asar.unpacked" / "icon.ico",
+            local_app / "Programs" / "Antigravity" / "resources" / "app" / "resources" / "win32" / "code.ico",
+        ]
+        agy_icon = _find_first_existing(agy_candidates)
+        if agy_icon:
+            url = _encode_icon_data_url(agy_icon)
+            if url:
+                out["agy"] = url
 
     # 2. Claude Desktop installed Store app icon
     claude_candidates: list[Path] = []
@@ -236,14 +262,34 @@ def engine_icons() -> dict[str, str]:
 def find_codex_executable() -> str | None:
     """The Codex desktop app ships a current codex.exe; the npm one is often stale
     and can't parse a config.toml written by newer clients."""
+    global _codex_exe_cache
+    env_key = _exe_env_key()
+    now = time.monotonic()
+    with _exe_cache_lock:
+        cached = _codex_exe_cache
+        if cached and cached[0] == env_key:
+            # Kept for a short while only: a CLI installed or updated meanwhile is found
+            # without restarting Flit.
+            if now - cached[1] < _EXE_CACHE_TTL_S and (cached[2] is None or os.path.isfile(cached[2])):
+                return cached[2]
+
+    found: str | None = None
     for root in _codex_app_roots():
         exe = os.path.join(root, "app", "resources", "codex.exe")
         if os.path.isfile(exe):
-            return exe
-    local = os.path.join(os.environ.get("LOCALAPPDATA", ""), "OpenAI", "Codex", "bin", "codex.exe")
-    if os.path.isfile(local):
-        return local
-    return shutil.which("codex")
+            found = exe
+            break
+    if not found:
+        local_app = os.environ.get("LOCALAPPDATA", "").strip()
+        if local_app:
+            local = os.path.join(local_app, "OpenAI", "Codex", "bin", "codex.exe")
+            if os.path.isfile(local):
+                found = local
+    if not found:
+        found = shutil.which("codex")
+    with _exe_cache_lock:
+        _codex_exe_cache = (env_key, time.monotonic(), found)
+    return found
 
 
 # --------------------------------------------------------------------------- #
@@ -266,7 +312,22 @@ CLAUDE_CODE_LEGACY_ALIASES = {
     "fable": "claude-fable-5-2",
 }
 
-_claude_code_models_cache: tuple[str, list[dict[str, Any]]] | None = None
+_claude_code_models_cache: tuple[str, float, float, list[dict[str, Any]]] | None = None
+_claude_models_lock = threading.Lock()
+_claude_version_lock = threading.Lock()
+_claude_rate_lock = threading.Lock()
+
+
+def _atomic_write_json(path: Path, data: Any) -> None:
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 CLAUDE_MODELS_CACHE_TTL_S = 24 * 3600
@@ -303,11 +364,8 @@ def _load_claude_models_cache(exe: str) -> list[dict[str, Any]] | None:
 
 
 def _save_claude_models_cache(exe: str, models: list[dict[str, Any]]) -> None:
-    try:
-        payload = {"exe": exe, "stamp": _exe_stamp(exe), "saved": time.time(), "models": models}
-        _claude_models_cache_file().write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
-    except OSError:
-        pass
+    payload = {"exe": exe, "stamp": _exe_stamp(exe), "saved": time.time(), "models": models}
+    _atomic_write_json(_claude_models_cache_file(), payload)
 
 
 # Web search sessions pass --permission-prompts none (added in 2.1.259), so a search can
@@ -334,37 +392,37 @@ def claude_code_version(exe: str) -> tuple[int, int, int] | None:
     update replaces the executable, so a new mtime means a new version. A failed check
     is not remembered, so the next one tries again."""
     stamp = _exe_stamp(exe)
-    key = (exe, stamp)
-    if key in _claude_versions:
-        return _claude_versions[key]
-    try:
-        data = json.loads(_claude_version_cache_file().read_text(encoding="utf-8"))
-        if data.get("exe") == exe and data.get("stamp") == stamp:
-            cached = parse_cli_version(str(data.get("version") or ""))
-            if cached:
-                _claude_versions[key] = cached
-                return cached
-    except (OSError, ValueError, TypeError, AttributeError):
-        pass
-    try:
-        res = subprocess.run(
-            [exe, "--version"], capture_output=True, text=True, encoding="utf-8",
-            errors="replace", timeout=15, **_no_window_kwargs(),
-        )
-        version = parse_cli_version(res.stdout)
-    except (OSError, subprocess.SubprocessError):
-        version = None
-    if version is None:
+    if stamp == 0.0:
         return None
-    _claude_versions[key] = version
-    try:
-        _claude_version_cache_file().write_text(
-            json.dumps({"exe": exe, "stamp": stamp, "version": ".".join(map(str, version))}),
-            encoding="utf-8",
+    key = (exe, stamp)
+    with _claude_version_lock:
+        if key in _claude_versions:
+            return _claude_versions[key]
+        try:
+            data = json.loads(_claude_version_cache_file().read_text(encoding="utf-8"))
+            if isinstance(data, dict) and data.get("exe") == exe and data.get("stamp") == stamp:
+                cached = parse_cli_version(str(data.get("version") or ""))
+                if cached:
+                    _claude_versions[key] = cached
+                    return cached
+        except (OSError, ValueError, TypeError, AttributeError):
+            pass
+        try:
+            res = subprocess.run(
+                [exe, "--version"], capture_output=True, text=True, encoding="utf-8",
+                errors="replace", timeout=15, **_no_window_kwargs(),
+            )
+            version = parse_cli_version(res.stdout)
+        except (OSError, subprocess.SubprocessError):
+            version = None
+        if version is None:
+            return None
+        _claude_versions[key] = version
+        _atomic_write_json(
+            _claude_version_cache_file(),
+            {"exe": exe, "stamp": stamp, "version": ".".join(map(str, version))},
         )
-    except OSError:
-        pass
-    return version
+        return version
 
 
 def claude_code_supports_web_search(exe: str | None) -> bool:
@@ -392,15 +450,26 @@ def _claude_code_models(exe: str) -> list[dict[str, Any]]:
     """Query the installed Claude Code CLI via stream-json `initialize` for its exact
     curated models, display names, descriptions, and supported effort levels."""
     global _claude_code_models_cache
-    if _claude_code_models_cache and _claude_code_models_cache[0] == exe:
-        return _claude_code_models_cache[1]
+    stamp = _exe_stamp(exe)
+    now = time.time()
+    with _claude_models_lock:
+        if (
+            _claude_code_models_cache
+            and _claude_code_models_cache[0] == exe
+            and _claude_code_models_cache[1] == stamp
+            and now - _claude_code_models_cache[2] < CLAUDE_MODELS_CACHE_TTL_S
+        ):
+            return list(_claude_code_models_cache[3])
     cached = _load_claude_models_cache(exe)
     if cached:
-        _claude_code_models_cache = (exe, cached)
-        return cached
+        with _claude_models_lock:
+            _claude_code_models_cache = (exe, stamp, now, cached)
+        return list(cached)
 
     discovered: list[dict[str, Any]] = []
     proc: subprocess.Popen[str] | None = None
+    raw_models: list[dict[str, Any]] = []
+    reader_thread: threading.Thread | None = None
     try:
         proc = subprocess.Popen(
             [
@@ -430,8 +499,8 @@ def _claude_code_models(exe: str) -> list[dict[str, Any]]:
         proc.stdin.write(req + "\n")
         proc.stdin.flush()
 
-        raw_models: list[dict[str, Any]] = []
         done = threading.Event()
+        raw_lock = threading.Lock()
 
         def _read() -> None:
             try:
@@ -444,54 +513,72 @@ def _claude_code_models(exe: str) -> list[dict[str, Any]]:
                     except json.JSONDecodeError:
                         continue
                     if isinstance(obj, dict) and obj.get("type") == "control_response":
-                        resp = (obj.get("response") or {}).get("response") or {}
-                        items = resp.get("models")
+                        outer = obj.get("response")
+                        resp = outer.get("response") if isinstance(outer, dict) else None
+                        items = resp.get("models") if isinstance(resp, dict) else None
                         if isinstance(items, list):
-                            raw_models.extend(m for m in items if isinstance(m, dict))
+                            with raw_lock:
+                                raw_models.extend(m for m in items if isinstance(m, dict))
                         break
+            except Exception:
+                pass
             finally:
                 done.set()
 
-        threading.Thread(target=_read, daemon=True, name="ClaudeModelsProbe").start()
+        reader_thread = threading.Thread(target=_read, daemon=True, name="ClaudeModelsProbe")
+        reader_thread.start()
         done.wait(timeout=8.0)
-
-        seen: set[str] = set()
-        for m in raw_models:
-            val = str(m.get("value") or "").strip()
-            if not val or val == "default" or m.get("overflow"):
-                continue
-            model_id = str(m.get("resolvedModel") or val).strip()
-            if not model_id or model_id in seen:
-                continue
-            seen.add(model_id)
-            display = str(m.get("displayName") or model_id).strip()
-            desc = str(m.get("description") or "").strip()
-            supports_effort = bool(m.get("supportsEffort"))
-            raw_levels = m.get("supportedEffortLevels") or []
-            efforts = [str(e).strip().lower() for e in raw_levels if str(e).strip()] if supports_effort else []
-            entry: dict[str, Any] = {
-                "slug": f"cc:{model_id}",
-                "label": f"Claude · {display}",
-                "engine": ENGINE_CLAUDE_CODE,
-                "description": desc,
-            }
-            if efforts:
-                entry["efforts"] = efforts
-                entry["defaultEffort"] = QUICK_EFFORT if QUICK_EFFORT in efforts else efforts[0]
-            discovered.append(entry)
     except Exception:
-        discovered = []
+        pass
     finally:
         if proc is not None:
             try:
                 proc.kill()
             except Exception:
                 pass
+            try:
+                proc.wait(timeout=2)
+            except Exception:
+                pass
+            for pipe in (proc.stdin, proc.stdout):
+                if pipe is not None:
+                    try:
+                        pipe.close()
+                    except Exception:
+                        pass
+        if reader_thread is not None:
+            reader_thread.join(timeout=1.0)
+
+    seen: set[str] = set()
+    for m in raw_models:
+        val = str(m.get("value") or "").strip()
+        if not val or val == "default" or m.get("overflow"):
+            continue
+        model_id = str(m.get("resolvedModel") or val).strip()
+        if not model_id or model_id in seen:
+            continue
+        seen.add(model_id)
+        display = str(m.get("displayName") or model_id).strip()
+        desc = str(m.get("description") or "").strip()
+        supports_effort = bool(m.get("supportsEffort"))
+        raw_levels = m.get("supportedEffortLevels") or []
+        efforts = [str(e).strip().lower() for e in raw_levels if str(e).strip()] if supports_effort else []
+        entry: dict[str, Any] = {
+            "slug": f"cc:{model_id}",
+            "label": f"Claude · {display}",
+            "engine": ENGINE_CLAUDE_CODE,
+            "description": desc,
+        }
+        if efforts:
+            entry["efforts"] = efforts
+            entry["defaultEffort"] = QUICK_EFFORT if QUICK_EFFORT in efforts else efforts[0]
+        discovered.append(entry)
 
     if discovered:
-        _claude_code_models_cache = (exe, discovered)
+        with _claude_models_lock:
+            _claude_code_models_cache = (exe, stamp, time.time(), discovered)
         _save_claude_models_cache(exe, discovered)
-        return discovered
+        return list(discovered)
 
     return [
         {
@@ -731,13 +818,33 @@ def claude_code_tools(caps: SessionCaps) -> tuple[str, ...]:
     return TOOLS_WEB_SEARCH if caps.web_search else TOOLS_PLAIN
 
 
+_CMD_SPECIAL = frozenset("&|<>^%!")
+
+
+def _deny_reads(settings: dict[str, Any], exe: str) -> None:
+    """Add the read-only deny rules (credential stores, Flit's own files) to a plain or
+    search session's settings. They hold paths under the user's profile, and npm's
+    claude.cmd passes the command line through cmd.exe: when a path has a character
+    cmd.exe reads its own way (a profile named "R&D"), the shim gets no rules. They are
+    a tripwire on top of --restricted, which already keeps Read inside the folder."""
+    rules = deny_rules(read_only=True)
+    if not exe.lower().endswith(".exe") and any(ch in _CMD_SPECIAL for rule in rules for ch in rule):
+        return
+    settings["permissions"] = {"deny": rules}
+
+
 def claude_code_command(
-    exe: str, alias: str, effort: str = QUICK_EFFORT, caps: SessionCaps = NO_CAPS
+    exe: str,
+    alias: str,
+    effort: str = QUICK_EFFORT,
+    caps: SessionCaps = NO_CAPS,
+    restrict_plain: bool = False,
 ) -> list[str]:
     # The slug comes from settings / the UI; when `exe` is npm's .cmd shim the command
     # line passes through cmd.exe, where & | > in an argument would be executed.
+    # Also reject a leading "-" so a slug can never turn into a CLI flag.
     for value in (alias, effort):
-        if not re.fullmatch(r"[\w.\-\[\]]+", value or ""):
+        if not re.fullmatch(r"[A-Za-z0-9_][\w.\-\[\]]*", value or ""):
             raise ValueError(f"不支援的模型或 effort 名稱：{value!r}")
     settings: dict[str, Any] = {"disableAllHooks": True}
     if caps.computer:
@@ -769,7 +876,22 @@ def claude_code_command(
             # no CLAUDE.md, settings or MCP servers found there are loaded.
             "--restricted",
         ]
+        _deny_reads(settings, exe)
         system_prompt = SEARCH_SYSTEM_PROMPT
+    elif restrict_plain:
+        # Read only, and only inside the working folder (Flit's attachment scratch
+        # folder): no user settings, CLAUDE.md or MCP servers are loaded, and a call that
+        # would need approval is refused on the spot. For a CLI that knows these flags
+        # (WEB_SEARCH_MIN_VERSION, the caller checks); verified on 2.1.337: `system/init`
+        # reports Read and dontAsk, and an attached file is still read.
+        tools = [
+            "--tools", "Read",
+            "--permission-mode", "dontAsk",
+            "--permission-prompts", "none",
+            "--restricted",
+        ]
+        _deny_reads(settings, exe)
+        system_prompt = QUICK_SYSTEM_PROMPT
     else:
         # Read only, for attached files; no shell / edit / web tools.
         tools = ["--tools", "Read"]
@@ -847,6 +969,12 @@ def web_search_links(result: Any, limit: int = WEB_SEARCH_LINKS_MAX) -> list[dic
 
 
 def codex_command(exe: str, model: str, workdir: str, images: list[str], effort: str = QUICK_EFFORT) -> list[str]:
+    # Validate model & effort: npm's codex.cmd passes arguments through cmd.exe, and
+    # effort is interpolated into a -c TOML key=value flag.
+    if not re.fullmatch(r"[A-Za-z0-9_][\w.\-]*", effort or ""):
+        raise ValueError(f"不支援的 effort 名稱：{effort!r}")
+    if model and not re.fullmatch(r"[A-Za-z0-9_][\w.\-/:]*", model):
+        raise ValueError(f"不支援的模型名稱：{model!r}")
     cmd = [
         exe,
         "exec",
@@ -941,17 +1069,29 @@ def codex_quota() -> dict[str, Any]:
     except Exception as exc:
         return _group(ENGINE_CODEX, "Codex", "disconnected", [], str(exc))
     results: dict[int, Any] = {}
+    results_lock = threading.Lock()
+    done_ev = threading.Event()
 
     def _reader() -> None:
-        for line in proc.stdout or []:
-            try:
-                msg = json.loads(line)
-            except Exception:
-                continue
-            if isinstance(msg, dict) and msg.get("id") in (2, 3):
-                results[msg["id"]] = msg.get("result") or {"error": msg.get("error")}
+        try:
+            for line in proc.stdout or []:
+                try:
+                    msg = json.loads(line)
+                except Exception:
+                    continue
+                if isinstance(msg, dict) and msg.get("id") in (2, 3):
+                    with results_lock:
+                        results[msg["id"]] = msg.get("result") or {"error": msg.get("error")}
+                        if 2 in results and 3 in results:
+                            done_ev.set()
+        except Exception:
+            pass
+        finally:
+            # Unblock immediately on EOF / crash instead of waiting the full 12 s.
+            done_ev.set()
 
-    threading.Thread(target=_reader, daemon=True, name="CodexQuota").start()
+    reader_thread = threading.Thread(target=_reader, daemon=True, name="CodexQuota")
+    reader_thread.start()
     try:
         assert proc.stdin
         def send(obj: dict[str, Any]) -> None:
@@ -962,9 +1102,7 @@ def codex_quota() -> dict[str, Any]:
         send({"jsonrpc": "2.0", "method": "initialized", "params": {}})
         send({"jsonrpc": "2.0", "id": 2, "method": "account/rateLimits/read", "params": {}})
         send({"jsonrpc": "2.0", "id": 3, "method": "account/read", "params": {}})
-        deadline = time.monotonic() + 12
-        while time.monotonic() < deadline and not (2 in results and 3 in results):
-            time.sleep(0.1)
+        done_ev.wait(timeout=12.0)
     except Exception:
         pass
     finally:
@@ -972,23 +1110,43 @@ def codex_quota() -> dict[str, Any]:
             proc.kill()
         except Exception:
             pass
+        try:
+            proc.wait(timeout=2)
+        except Exception:
+            pass
+        for pipe in (proc.stdin, proc.stdout):
+            if pipe is not None:
+                try:
+                    pipe.close()
+                except Exception:
+                    pass
+        reader_thread.join(timeout=1.0)
 
-    account = (results.get(3) or {}).get("account") if isinstance(results.get(3), dict) else None
-    if not account:
+    with results_lock:
+        res2 = results.get(2)
+        res3 = results.get(3)
+    account = res3.get("account") if isinstance(res3, dict) else None
+    if not isinstance(account, dict) or not account:
         return _group(ENGINE_CODEX, "Codex", "disconnected", [], "尚未登入 Codex")
     plan = str(account.get("planType") or "")
-    limits = (results.get(2) or {}).get("rateLimits") or {}
+    limits = (res2.get("rateLimits") if isinstance(res2, dict) else None) or {}
+    if not isinstance(limits, dict):
+        limits = {}
     buckets = []
     for key in ("primary", "secondary"):
         win = limits.get(key)
         if not isinstance(win, dict) or win.get("usedPercent") is None:
+            continue
+        try:
+            used_pct = float(win["usedPercent"])
+        except (TypeError, ValueError):
             continue
         window = _window_of(win.get("windowDurationMins"))
         buckets.append({
             "id": f"codex-{key}",
             "name": {"5h": "5 小時額度", "weekly": "每週額度", "monthly": "每月額度"}.get(window, "額度"),
             "window": window,
-            "percent": max(0, 100 - int(round(float(win["usedPercent"])))),
+            "percent": max(0, min(100, 100 - int(round(used_pct)))),
             "resetTime": _iso(win.get("resetsAt")),
             "description": "",
         })
@@ -1008,24 +1166,23 @@ def record_claude_rate_limit(info: dict[str, Any]) -> None:
     if not isinstance(info, dict):
         return
     path = _claude_rate_file()
-    try:
-        data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-    except Exception:
-        data = {}
-    now = time.time()
-    windows = info.get("unifiedWindows")
-    if isinstance(windows, dict) and windows:
-        # Newer CLIs report every window (five_hour, seven_day, ...) at once.
-        for kind, win in windows.items():
-            if isinstance(win, dict):
-                data[str(kind)] = {**win, "_seenAt": now}
-    else:
-        kind = str(info.get("rateLimitType") or "five_hour")
-        data[kind] = {**info, "_seenAt": now}
-    try:
-        path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-    except Exception:
-        pass
+    with _claude_rate_lock:
+        try:
+            loaded = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+            data = loaded if isinstance(loaded, dict) else {}
+        except Exception:
+            data = {}
+        now = time.time()
+        windows = info.get("unifiedWindows")
+        if isinstance(windows, dict) and windows:
+            # Newer CLIs report every window (five_hour, seven_day, ...) at once.
+            for kind, win in windows.items():
+                if isinstance(win, dict):
+                    data[str(kind)] = {**win, "_seenAt": now}
+        else:
+            kind = str(info.get("rateLimitType") or "five_hour")
+            data[kind] = {**info, "_seenAt": now}
+        _atomic_write_json(path, data)
 
 
 def claude_code_quota() -> dict[str, Any]:
@@ -1037,25 +1194,29 @@ def claude_code_quota() -> dict[str, Any]:
             [exe, "auth", "status", "--json"], capture_output=True, text=True,
             encoding="utf-8", errors="replace", timeout=15, **_no_window_kwargs(),
         )
-        status = json.loads(res.stdout or "{}")
+        parsed = json.loads(res.stdout or "{}")
+        status = parsed if isinstance(parsed, dict) else {}
     except Exception:
         status = {}
     if not status.get("loggedIn"):
         return _group(ENGINE_CLAUDE_CODE, "Claude", "disconnected", [], "未登入：在終端機執行 claude 後輸入 /login")
     plan = str(status.get("subscriptionType") or status.get("authMethod") or "")
     try:
-        data = json.loads(_claude_rate_file().read_text(encoding="utf-8"))
+        loaded = json.loads(_claude_rate_file().read_text(encoding="utf-8"))
+        data = loaded if isinstance(loaded, dict) else {}
     except Exception:
         data = {}
     labels = {"five_hour": ("5h", "5 小時額度"), "seven_day": ("weekly", "每週額度")}
     buckets = []
     for kind, info in data.items():
+        if not isinstance(info, dict):
+            continue
         window, name = labels.get(kind, ("weekly" if "seven_day" in kind else "5h", kind.replace("_", " ")))
         util = info.get("utilization")
         pct = None
         if isinstance(util, (int, float)):
             used = util * 100 if util <= 1 else util
-            pct = max(0, 100 - int(round(used)))
+            pct = max(0, min(100, 100 - int(round(used))))
         elif info.get("status") == "rejected":
             pct = 0
         buckets.append({
@@ -1068,7 +1229,7 @@ def claude_code_quota() -> dict[str, Any]:
         })
     buckets.sort(key=lambda b: 0 if b["window"] == "5h" else 1)
     name = f"Claude（{plan.capitalize()} 方案）" if plan else "Claude"
-    seen = max((float(v.get("_seenAt") or 0) for v in data.values()), default=0)
+    seen = max((float(v.get("_seenAt") or 0) for v in data.values() if isinstance(v, dict)), default=0.0)
     if buckets and seen:
         note = "用量更新於 " + time.strftime("%m/%d %H:%M", time.localtime(seen))
     else:

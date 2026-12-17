@@ -414,7 +414,7 @@ def _text_turns(turns: list[dict[str, Any]]) -> list[tuple[str, str]]:
 
 def _codex_transcript(history: list[tuple[str, str]]) -> str:
     lines = []
-    for role, body in history[-20:]:
+    for role, body in history[-(HISTORY_MAX_TURNS * 2) :]:
         who = "User" if role == "user" else "Assistant"
         lines.append(f"{who}: {body}")
     return "\n\n".join(lines)
@@ -506,6 +506,9 @@ class PresetSession:
     # Set once the session is refused (system/init reported more than it was started
     # with): nothing it prints afterwards is handled.
     refused: bool = False
+    # True when a plain (NO_CAPS) Claude Code session was started with --restricted
+    # (CLI >= 2.1.259) so _check_claude_init still validates its tools and mode.
+    restricted_plain: bool = False
     # The running turn, as streamed: its text (tool calls split it into segments) and
     # its tool calls by id ({"name", "query"}; with computer access also kind, summary,
     # status and whether Flit approved it).
@@ -523,6 +526,8 @@ class PresetSession:
     approvals: dict[str, PendingApproval] = field(default_factory=dict)
     approvals_lock: threading.Lock = field(default_factory=threading.Lock)
     stdin_lock: threading.Lock = field(default_factory=threading.Lock)
+    state_lock: threading.Lock = field(default_factory=threading.Lock)
+    stderr_thread: threading.Thread | None = None
 
     def reset_turn(self) -> None:
         self.turn_text = []
@@ -537,6 +542,34 @@ class PresetSession:
 # process start-up, and the finished run is discarded.
 INLINE_STANDBY = "__inline__"
 INLINE_RUN = "__inline_run__"
+
+
+def _close_pipes(proc: Any, stderr_thread: threading.Thread | None = None) -> None:
+    """Close a finished process's pipes from the thread that read its stdout. stderr is
+    left to its own reader while that one is still reading: closing a pipe under a
+    blocked read waits for it, and a program the CLI started can keep the pipe open."""
+    names = ["stdin", "stdout"]
+    if stderr_thread is None or not stderr_thread.is_alive() or stderr_thread is threading.current_thread():
+        names.append("stderr")
+    for name in names:
+        pipe = getattr(proc, name, None)
+        if pipe is not None:
+            try:
+                pipe.close()
+            except Exception:
+                pass
+
+
+def _run_detached(fn: Callable[[], Any], name: str) -> None:
+    """Run `fn` on a thread of its own, errors ignored (closing a network stream)."""
+
+    def _run() -> None:
+        try:
+            fn()
+        except Exception:
+            pass
+
+    threading.Thread(target=_run, daemon=True, name=name).start()
 
 
 def _one_line(text: str, limit: int = 300) -> str:
@@ -669,10 +702,13 @@ class AgyBridge:
         self._sessions: dict[str, PresetSession] = {}
         self._api_histories: dict[str, list[dict[str, Any]]] = {}
         self._api_cancel: dict[str, threading.Event] = {}
-        self._api_busy: set[str] = set()
-        self._dispatching: set[str] = set()
+        self._api_busy: dict[str, threading.Event] = {}
+        self._api_closers: dict[str, Callable[[], None]] = {}
+        self._dispatch_counts: dict[str, int] = {}
         self._claude_histories: dict[str, list[dict[str, Any]]] = {}
         self._anthropic_api_key = ""
+        self._anthropic_clients: dict[str, Any] = {}
+        self._anthropic_client_lock = threading.Lock()
         self._codex_histories: dict[str, list[tuple[str, str]]] = {}
         self._codex_procs: dict[str, subprocess.Popen[str]] = {}
         # agy / Claude Code turns as plain text, replayed into the first message of a new
@@ -681,6 +717,14 @@ class AgyBridge:
         self._transcripts: dict[str, list[tuple[str, str]]] = {}
         # Engine of each preset's latest chat turn: decides which history drop_last_turn edits.
         self._last_engine: dict[str, str] = {}
+        # Engine that answered the newest turn in _transcripts (absent after a restore:
+        # every history then holds the same turns). An API / Codex engine whose own
+        # history is older than that is rebuilt from the transcript before its next turn.
+        self._transcript_engine: dict[str, str] = {}
+        # Counts stop / clear / restore per preset. A turn still on its way to a process
+        # (waiting for it to start) compares the count it was sent at: the process now
+        # starts outside self._lock, so stop_generation finds no session to end then.
+        self._stop_marks: dict[str, int] = {}
         # Computer access: what the user allowed for the rest of a conversation
         # (tool_policy.remember_key values; memory only, cleared with the conversation),
         # kept with the powers and folder they were given for: a session started with
@@ -690,6 +734,9 @@ class AgyBridge:
         self._finished_tools: dict[str, list[dict[str, str]]] = {}
         self._inline_callbacks: dict[str, Callable[[str, str | None], None]] = {}
         self._inline_delta_callbacks: dict[str, Callable[[str], None]] = {}
+        self._inline_gen = 0
+        self._preset_locks: dict[str, threading.Lock] = {}
+        self._history_lock = threading.Lock()
         self._lock = threading.Lock()
         # monotonic time of the most recent agy.exe spawn; used by the hide-on-blur
         # guard to ignore console-host focus flashes during CLI start-up.
@@ -698,13 +745,17 @@ class AgyBridge:
         threading.Thread(target=self._reaper_loop, daemon=True, name="FlitReaper").start()
         threading.Thread(target=_purge_stale_attachments, daemon=True, name="ScratchPurge").start()
 
+    def _preset_lock(self, preset_id: str) -> threading.Lock:
+        with self._lock:
+            lock = self._preset_locks.get(preset_id)
+            if lock is None:
+                lock = self._preset_locks[preset_id] = threading.Lock()
+            return lock
+
     def has_active_streams(self) -> bool:
-        # Without the lock: the UI thread asks (hide on blur), and the lock is held while
-        # a session's process starts (_start_session: a PATH search and a 300 MB
-        # executable, long on a hard disk or under a virus scan), which froze the window.
-        # Each read is atomic under the GIL and list() copies the dict in one step; a
-        # read a moment stale is fine for deciding whether to hide.
-        if self._api_busy or self._dispatching:
+        # Without the lock: the UI thread asks (hide on blur). Each read is atomic under
+        # the GIL and list() copies the dict in one step; a read a moment stale is fine.
+        if self._api_busy or self._dispatch_counts:
             return True
         return any(sess.busy for sess in list(self._sessions.values()))
 
@@ -817,13 +868,17 @@ class AgyBridge:
             if not work_dir:
                 raise RuntimeError(f"操作電腦無法開始：{reason}。請到 設定 → 主題 重新選擇工作資料夾。")
             cwd = work_dir
+        restricted_plain = False
         if engine == ENGINE_CLAUDE_CODE:
             exe = find_claude_executable()
             if not exe:
                 raise RuntimeError("找不到 Claude Code（claude）。請先安裝：npm i -g @anthropic-ai/claude-code")
             alias, effort = split_effort(raw_model or "claude-sonnet-5-5")
             run_caps = replace(caps, work_folder=work_dir) if caps.computer else caps
-            cmd = claude_code_command(exe, alias or "claude-sonnet-5-5", effort, run_caps)
+            restricted_plain = run_caps == NO_CAPS and claude_code_supports_web_search(exe)
+            cmd = claude_code_command(
+                exe, alias or "claude-sonnet-5-5", effort, run_caps, restrict_plain=restricted_plain
+            )
         elif engine == ENGINE_AGY:
             agy = find_agy_executable()
             if not agy:
@@ -848,6 +903,8 @@ class AgyBridge:
                 "plan",
             ]
             if raw_model:
+                if raw_model.startswith("-") or re.search(r"[\x00-\x1f&|><%;`^\"']", raw_model):
+                    raise ValueError(f"不支援的模型名稱：{raw_model!r}")
                 cmd.extend(["--model", raw_model])
                 if raw_model.endswith("-low"):
                     cmd.extend(["--effort", "low"])
@@ -896,20 +953,30 @@ class AgyBridge:
             proc = subprocess.Popen(cmd, creationflags=CREATE_NO_WINDOW, **popen_args)
 
         session = PresetSession(
-            preset_id=preset_id, model=model, proc=proc, engine=engine, caps=caps, job=job, work_dir=work_dir
+            preset_id=preset_id,
+            model=model,
+            proc=proc,
+            engine=engine,
+            caps=caps,
+            job=job,
+            work_dir=work_dir,
+            restricted_plain=restricted_plain,
         )
-        # (Callers hold self._lock.) "Allow for this conversation" holds for the powers
-        # and folder it was given in: a session started with others, also after a stop,
-        # an idle reclaim or a crash left no live session to compare with, drops it.
-        entry = self._grants.get(preset_id)
-        if entry is not None and entry[0] != self._grant_scope(session):
-            del self._grants[preset_id]
-        threading.Thread(
+        # "Allow for this conversation" holds for the powers and folder it was given in:
+        # a session started with others, also after a stop, an idle reclaim or a crash left
+        # no live session to compare with, drops it.
+        with self._lock:
+            entry = self._grants.get(preset_id)
+            if entry is not None and entry[0] != self._grant_scope(session):
+                del self._grants[preset_id]
+        stderr_thread = threading.Thread(
             target=self._read_stderr,
             args=(session,),
             daemon=True,
             name=f"AgyStderr-{preset_id}",
-        ).start()
+        )
+        session.stderr_thread = stderr_thread
+        stderr_thread.start()
         threading.Thread(
             target=self._read_stdout,
             args=(session,),
@@ -960,39 +1027,51 @@ class AgyBridge:
         total_tokens: Any = None,
         fallback_elapsed: Any = None,
     ) -> None:
-        session.last_activity = time.monotonic()
-        msg_id = session.current_message_id
-        elapsed = (
-            round(time.perf_counter() - session.turn_start_time, 2)
-            if session.turn_start_time > 0
-            else fallback_elapsed
-        )
-        session.busy = False
-        session.current_message_id = None
-        session.turn_start_time = 0.0
+        with session.state_lock:
+            msg_id = session.current_message_id
+            if not session.busy and not msg_id:
+                return
+            session.last_activity = time.monotonic()
+            elapsed = (
+                round(time.perf_counter() - session.turn_start_time, 2)
+                if session.turn_start_time > 0
+                else fallback_elapsed
+            )
+            session.busy = False
+            session.current_message_id = None
+            session.turn_start_time = 0.0
+            user_text, session.current_user_text = session.current_user_text, ""
+            # The turn's calls, taken before reset_turn() starts an empty map: a request
+            # still open is cancelled in these (looked up in the new map it was not
+            # found, and its record stayed "asking").
+            turn_calls = session.turn_tool_calls
+            session.reset_turn()
+
         if session.caps.computer:
             # A request still waiting is moot once its turn is over.
             for pending in self._take_approvals(session):
-                self._settle(session, pending, "cancelled")
-            self._keep_tool_records(msg_id, session.turn_tool_calls)
-        session.reset_turn()
+                self._settle(session, pending, "cancelled", calls=turn_calls)
+            self._keep_tool_records(msg_id, turn_calls)
 
-        self._inline_delta_callbacks.pop(msg_id or "", None)
-        cb = self._inline_callbacks.pop(msg_id or "", None)
+        with self._lock:
+            self._inline_delta_callbacks.pop(msg_id or "", None)
+            cb = self._inline_callbacks.pop(msg_id or "", None)
         if cb is not None:
             try:
                 cb(text if ok else "", None if ok else err)
             except Exception:
                 pass
             return
+        if session.preset_id in (INLINE_STANDBY, INLINE_RUN):
+            return
         if ok:
-            user_text, session.current_user_text = session.current_user_text, ""
-            if session.preset_id not in (INLINE_STANDBY, INLINE_RUN) and text.strip():
+            if text.strip():
                 with self._lock:
                     transcript = self._transcripts.setdefault(session.preset_id, [])
                     transcript.append(("user", user_text or "（附件）"))
                     transcript.append(("assistant", text))
                     _trim_history(transcript)
+                    self._transcript_engine[session.preset_id] = session.engine
             self._emit(
                 {
                     "type": "done",
@@ -1033,15 +1112,17 @@ class AgyBridge:
             cid = res.get("conversation_id")
             if cid:
                 session.conversation_id = cid
+            if not session.busy:
+                return
             status = res.get("status")
             if status == "SUCCESS":
                 usage = res.get("usage") or {}
                 self._turn_finished(
-                    session, True, res.get("response", ""), "",
+                    session, True, str(res.get("response") or ""), "",
                     usage.get("total_tokens"), res.get("duration_seconds"),
                 )
             else:
-                err_msg = res.get("error") or f"執行未成功（狀態：{status}）"
+                err_msg = str(res.get("error") or "") or f"執行未成功（狀態：{status}）"
                 self._turn_finished(session, False, "", err_msg)
 
     def _claude_text(self, session: PresetSession, text: str) -> None:
@@ -1128,12 +1209,12 @@ class AgyBridge:
             self._emit_activity(session, tool_id, content)
 
     def _check_claude_init(self, session: PresetSession, event: dict[str, Any]) -> None:
-        """A session with capabilities must report exactly what it was started with: no
-        tool beyond its list; for web search alone the dontAsk permission mode; with
-        computer access the default mode (every change asks), the work folder as its
-        directory and no MCP server. Anything else (a CLI that ignores a flag, say) ends
-        the session before the model acts."""
-        if session.caps == NO_CAPS or session.refused:
+        """A session with capabilities (or a --restricted plain session) must report
+        exactly what it was started with: no tool beyond its list; for web search /
+        restricted plain the dontAsk permission mode; with computer access the default
+        mode (every change asks), the work folder as its directory and no MCP server.
+        Anything else (a CLI that ignores a flag, say) ends the session before it acts."""
+        if (session.caps == NO_CAPS and not session.restricted_plain) or session.refused:
             return
         caps = session.caps
         expected = set(claude_code_tools(caps))
@@ -1146,7 +1227,7 @@ class AgyBridge:
             mode_ok = mode == "default"
             place_ok = bool(cwd) and tool_policy.same_path(cwd, session.work_dir) and not servers
         else:
-            mode_ok = not caps.web_search or mode == "dontAsk"
+            mode_ok = (not caps.web_search and not session.restricted_plain) or mode == "dontAsk"
             place_ok = True
         if reported is not None and reported <= expected and mode_ok and place_ok:
             return
@@ -1156,6 +1237,11 @@ class AgyBridge:
             ",".join(extra) or "-", mode or "?", session.preset_id,
         )
         session.refused = True
+        # Remove from _sessions BEFORE _turn_finished re-enables sending so an immediate
+        # retry cannot reuse this refused session while _terminate_session is closing it.
+        with self._lock:
+            if self._sessions.get(session.preset_id) is session:
+                self._sessions.pop(session.preset_id, None)
         self._forget_grants(session)
         if session.busy and session.current_message_id:
             self._turn_finished(
@@ -1163,7 +1249,6 @@ class AgyBridge:
                 "Claude Code 回報的工具或權限和 Flit 啟動它時指定的不同，為了安全已停止這次回覆。"
                 "請更新 Flit，或先關閉這個主題的網路搜尋與操作電腦。",
             )
-        # The stdout reader then ends and drops the session (see _read_stdout).
         self._terminate_session(session, auto_clean=self._auto_clean)
 
     # ------------------------------------------------------------------ #
@@ -1189,10 +1274,11 @@ class AgyBridge:
             call["summary"] = tool_policy.summary(name, tool_input, session.work_dir)
             if name == "WebSearch":
                 call["query"] = call["summary"]
-            if name == "PowerShell":
-                # Kept to catch a command Flit would block that the CLI ran without
-                # asking (see _computer_tool_result).
-                call["policyBlocked"] = tool_policy.command_verdict(str(tool_input.get("command") or "")).blocked
+            # Evaluate every tool (including Read / Glob / Grep or unexpected tools) so an
+            # unasked-for blocked action is caught in _computer_tool_result.
+            call["policyBlocked"] = tool_policy.evaluate(
+                name, tool_input, session.work_dir, "", claude_code_tools(session.caps)
+            ).blocked
             call["described"] = True
         return call
 
@@ -1232,6 +1318,9 @@ class AgyBridge:
                 "claude code ran %s without Flit's approval; session ended (%s)", call["name"], session.preset_id
             )
             session.refused = True
+            with self._lock:
+                if self._sessions.get(session.preset_id) is session:
+                    self._sessions.pop(session.preset_id, None)
             self._forget_grants(session)
             call["status"] = "blocked"
             call["block"] = "unapproved"
@@ -1244,8 +1333,12 @@ class AgyBridge:
                 )
             self._terminate_session(session, auto_clean=self._auto_clean)
             return False
-        if call["status"] in ("running", "asking"):
-            call["status"] = "failed" if failed else "done"
+        emit_update = False
+        with session.approvals_lock:
+            if call["status"] in ("running", "asking"):
+                call["status"] = "failed" if failed else "done"
+                emit_update = True
+        if emit_update:
             self._emit_tool_call(session, tool_id, call)
         return True
 
@@ -1405,18 +1498,29 @@ class AgyBridge:
     def _settle(
         self, session: PresetSession, pending: PendingApproval, outcome: str,
         remember: bool = False, answer: bool = True,
+        calls: dict[str, dict[str, Any]] | None = None,
     ) -> None:
         """Answer the CLI for a request taken out of session.approvals, and tell the page.
-        outcome: approved, denied, expired or cancelled."""
-        call = session.turn_tool_calls.get(pending.tool_use_id)
+        outcome: approved, denied, expired or cancelled. `calls`: the tool calls of a
+        turn that has already ended (the session's map is the next turn's by then)."""
+        call = (session.turn_tool_calls if calls is None else calls).get(pending.tool_use_id)
+        next_status = {"approved": "running", "denied": "denied", "expired": "expired"}.get(outcome, "cancelled")
+        should_emit_call = False
+        # Transition call state BEFORE writing to CLI stdin so a fast tool_result on
+        # stdout can never see stale "asking" (or beat us and get overwritten back to "running").
+        with session.approvals_lock:
+            if call is not None:
+                if answer and outcome == "approved":
+                    call["approved"] = True
+                if call["status"] == "asking":
+                    call["status"] = next_status
+                    should_emit_call = True
         if answer:
             if outcome == "approved":
                 if pending.tool_name in tool_policy.FILE_WRITE_TOOLS:
                     self._forget_commands(session)
                 if remember and pending.remember:
                     self._grant(session, pending.remember)
-                if call is not None:
-                    call["approved"] = True  # before the CLI can report a result
                 self._answer_permission(session, pending.request_id, True, tool_input=pending.tool_input)
             else:
                 message = {"denied": DECLINED_FOR_MODEL, "expired": EXPIRED_FOR_MODEL}.get(outcome, CANCELLED_FOR_MODEL)
@@ -1432,9 +1536,13 @@ class AgyBridge:
                 "outcome": outcome,
             }
         )
-        if call is not None and call["status"] == "asking":
-            call["status"] = {"approved": "running", "denied": "denied", "expired": "expired"}.get(outcome, "cancelled")
-            self._emit_tool_call(session, pending.tool_use_id, call)
+        if should_emit_call and call is not None:
+            with session.approvals_lock:
+                # If the CLI already finished and advanced status to done/failed/blocked,
+                # skip emitting an outdated "running" snapshot.
+                still_matches = call["status"] == next_status
+            if still_matches:
+                self._emit_tool_call(session, pending.tool_use_id, call)
 
     def _expire_approvals(self, session: PresetSession, now: float) -> None:
         with session.approvals_lock:
@@ -1581,37 +1689,60 @@ class AgyBridge:
                 # The CLI is gone: nothing it started may outlive it.
                 session.job.terminate()
                 session.job.close()
+            if session.stderr_thread is not None and session.stderr_thread is not threading.current_thread():
+                session.stderr_thread.join(timeout=0.3)
+            with self._lock:
+                is_current = self._sessions.get(session.preset_id) is session
+                if is_current:
+                    self._sessions.pop(session.preset_id, None)
+            with session.lock:
+                for tmp_file in session.temp_files:
+                    try:
+                        if tmp_file.exists():
+                            tmp_file.unlink()
+                    except Exception:
+                        pass
+                session.temp_files.clear()
+            # The page hears about the turn first: nothing below may delay that.
             if session.busy and session.current_message_id:
                 err_tail = "\n".join(session.stderr_lines[-5:]).strip()
                 err_final = err_tail or "背景 AI 程序意外中斷，請再試一次。"
                 if session.engine == ENGINE_CLAUDE_CODE:
                     err_final = friendly_claude_code_error(err_final)
                 self._turn_finished(session, False, "", err_final)
-            else:
-                with self._lock:
-                    is_current = self._sessions.get(session.preset_id) is session
-                    if is_current:
-                        self._sessions.pop(session.preset_id, None)
-                if is_current:
-                    self._emit(
-                        {
-                            "type": "status",
-                            "presetId": session.preset_id,
-                            "statusText": "idle",
-                        }
-                    )
+            elif is_current and session.preset_id not in (INLINE_STANDBY, INLINE_RUN):
+                self._emit(
+                    {
+                        "type": "status",
+                        "presetId": session.preset_id,
+                        "statusText": "idle",
+                    }
+                )
+            try:
+                session.proc.wait(timeout=1.0)
+            except Exception:
+                pass
+            _close_pipes(session.proc, session.stderr_thread)
 
     def _write_user(self, session: PresetSession, payload_text: str) -> None:
         if not session.proc.stdin:
-            session.busy = False
+            with session.state_lock:
+                session.busy = False
+                session.current_message_id = None
             raise RuntimeError("無法寫入背景 AI 程序的串流管道。")
         if session.engine == ENGINE_CLAUDE_CODE:
             line = claude_code_user_envelope(payload_text)
         else:
             line = json.dumps({"event": "user", "message": {"content": payload_text}}, ensure_ascii=False)
-        with session.stdin_lock:  # a permission answer may be written from another thread
-            session.proc.stdin.write(line + "\n")
-            session.proc.stdin.flush()
+        try:
+            with session.stdin_lock:  # a permission answer may be written from another thread
+                session.proc.stdin.write(line + "\n")
+                session.proc.stdin.flush()
+        except Exception:
+            with session.state_lock:
+                session.busy = False
+                session.current_message_id = None
+            raise
 
     def _build_initial_instructions(
         self, system_prompt: str, engine: str = ENGINE_AGY, caps: SessionCaps = NO_CAPS
@@ -1666,34 +1797,45 @@ class AgyBridge:
 
         def _worker() -> None:
             caps_now = self._resolve_caps(model, caps)
-            # _emit and _terminate_session block (UI-thread Invoke / proc.wait), so
-            # they must run after the lock is released: the UI thread takes the same
-            # lock in has_active_streams() and would deadlock against them.
             stale: PresetSession | None = None
+            extra: PresetSession | None = None
             started = True
-            with self._lock:
-                existing = self._sessions.get(preset_id)
-                already_warm = False
-                if existing and existing.proc.poll() is None:
-                    if existing.busy:
-                        return
-                    if existing.model == model and existing.caps == caps_now:
-                        existing.last_activity = time.monotonic()
-                        already_warm = True
-                    else:
+            # Serialize per preset without holding the global self._lock during slow
+            # subprocess spawns (0.5-3 s), so other presets and Alt+E stay unblocked.
+            with self._preset_lock(preset_id):
+                with self._lock:
+                    existing = self._sessions.get(preset_id)
+                    already_warm = False
+                    if existing and not existing.refused and existing.proc.poll() is None:
+                        if existing.busy:
+                            return
+                        if existing.model == model and existing.caps == caps_now:
+                            existing.last_activity = time.monotonic()
+                            already_warm = True
+                        else:
+                            stale = self._sessions.pop(preset_id, None)
+                            if existing.caps != caps_now:
+                                self._grants.pop(preset_id, None)
+                    elif existing is not None:
                         stale = self._sessions.pop(preset_id, None)
-                        if existing.caps != caps_now:
-                            # "Allow for this conversation" was given for other powers
-                            # or another folder.
-                            self._grants.pop(preset_id, None)
                 if not already_warm:
                     try:
-                        self._sessions[preset_id] = self._start_session(preset_id, model, caps_now)
+                        new_sess = self._start_session(preset_id, model, caps_now)
                     except Exception:
                         started = False
+                        new_sess = None
+                    if new_sess is not None:
+                        with self._lock:
+                            cur = self._sessions.get(preset_id)
+                            if cur is None or cur.refused or cur.proc.poll() is not None:
+                                self._sessions[preset_id] = new_sess
+                            else:
+                                extra = new_sess
 
             if stale is not None:
                 self._terminate_session(stale, auto_clean=self._auto_clean)
+            if extra is not None:
+                self._terminate_session(extra, auto_clean=self._auto_clean)
             if not started:
                 return
 
@@ -1706,6 +1848,71 @@ class AgyBridge:
             )
 
         threading.Thread(target=_worker, daemon=True, name=f"AgyPrewarm-{preset_id}").start()
+
+    def _seed_external_from_transcript(self, preset_id: str, engine: str) -> None:
+        """Bring this engine's own history up to the conversation on screen before its
+        turn: when it is empty, or when another engine answered the newest turn (a model
+        change in between), it is rebuilt from `_transcripts[preset_id]` as text. Without
+        the second case, Claude API -> agy -> Claude API lost the agy turn."""
+        with self._lock:
+            transcript = list(self._transcripts.get(preset_id) or [])
+            answered_by = self._transcript_engine.get(preset_id)
+        if not transcript:
+            return
+        store: dict[str, list[Any]] | None = {
+            ENGINE_GEMINI_API: self._api_histories,
+            ENGINE_CLAUDE_API: self._claude_histories,
+            ENGINE_CODEX: self._codex_histories,
+        }.get(engine)
+        if store is None:
+            return
+        if engine == ENGINE_GEMINI_API:
+            rebuilt: list[Any] = [
+                {"role": "user" if role == "user" else "model", "parts": [{"text": body}]}
+                for role, body in transcript
+            ]
+        elif engine == ENGINE_CLAUDE_API:
+            rebuilt = [{"role": role, "content": [{"type": "text", "text": body}]} for role, body in transcript]
+        else:
+            rebuilt = list(transcript)
+        with self._history_lock:
+            hist = store.setdefault(preset_id, [])
+            if hist and answered_by in (None, engine):
+                return  # already holds every turn
+            hist[:] = rebuilt  # in place: a caller may already hold this list
+            _trim_history(hist)
+
+    def _record_transcript(self, preset_id: str, user_text: str, answer: str, engine: str = "") -> None:
+        if not answer.strip():
+            return
+        with self._lock:
+            transcript = self._transcripts.setdefault(preset_id, [])
+            transcript.append(("user", user_text or "（附件）"))
+            transcript.append(("assistant", answer))
+            _trim_history(transcript)
+            if engine:
+                self._transcript_engine[preset_id] = engine
+
+    def _get_anthropic_client(self, key: str) -> Any:
+        import anthropic
+
+        if not key:
+            # No key in Settings: the SDK reads the Console login (`ant auth login`) when
+            # the client is built. Never kept, so a login made after a failed turn works
+            # on the next one (a kept client went on failing until Flit restarted).
+            return anthropic.Anthropic()
+        with self._anthropic_client_lock:
+            client = self._anthropic_clients.get(key)
+            if client is None:
+                client = anthropic.Anthropic(api_key=key)
+                if len(self._anthropic_clients) >= 4:
+                    old = self._anthropic_clients.pop(next(iter(self._anthropic_clients)))
+                    try:
+                        old.close()
+                    except Exception:
+                        pass
+                self._anthropic_clients[key] = client
+            return client
 
     def _send_via_gemini_api(
         self,
@@ -1720,7 +1927,10 @@ class AgyBridge:
         cancel_ev = self._begin_external(preset_id, message_id)
         if cancel_ev is None:
             return
-        history = self._api_histories.setdefault(preset_id, [])
+        self._seed_external_from_transcript(preset_id, ENGINE_GEMINI_API)
+        with self._history_lock:
+            history = self._api_histories.setdefault(preset_id, [])
+            history_snapshot = list(history)
 
         user_parts: list[dict[str, Any]] = []
         for att in images:
@@ -1739,7 +1949,6 @@ class AgyBridge:
         if text.strip():
             user_parts.append({"text": text})
         user_turn: dict[str, Any] = {"role": "user", "parts": user_parts}
-        history.append(user_turn)
 
         def _stream() -> None:
             t0 = time.perf_counter()
@@ -1748,7 +1957,7 @@ class AgyBridge:
                 f"{urllib.parse.quote(model or 'gemini-2.5-flash', safe='')}:streamGenerateContent?alt=sse"
             )
             body: dict[str, Any] = {
-                "contents": history,
+                "contents": [*history_snapshot, user_turn],
                 "generationConfig": {"temperature": 0.7},
                 "systemInstruction": {
                     "parts": [{"text": self._build_initial_instructions(system_prompt, ENGINE_GEMINI_API)}]
@@ -1766,8 +1975,14 @@ class AgyBridge:
             )
             acc = []
             total_tokens: int | None = None
+            block_reason = ""
             try:
                 with urllib.request.urlopen(req, timeout=45) as resp:
+                    with self._lock:
+                        if self._api_busy.get(preset_id) is cancel_ev:
+                            self._api_closers[preset_id] = resp.close
+                    if cancel_ev.is_set():
+                        return
                     for raw_line in resp:
                         if cancel_ev.is_set():
                             break
@@ -1784,11 +1999,19 @@ class AgyBridge:
                         usage = chunk.get("usageMetadata") or {}
                         if isinstance(usage.get("totalTokenCount"), int):
                             total_tokens = usage["totalTokenCount"]
+                        feedback = chunk.get("promptFeedback") or {}
+                        if feedback.get("blockReason"):
+                            block_reason = str(feedback["blockReason"])
                         candidates = chunk.get("candidates") or []
                         if not candidates:
                             continue
+                        finish_reason = str(candidates[0].get("finishReason") or "")
+                        if finish_reason in ("SAFETY", "RECITATION", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII"):
+                            block_reason = finish_reason
                         parts = (candidates[0].get("content") or {}).get("parts") or []
                         for part in parts:
+                            if part.get("thought") is True:
+                                continue
                             delta = part.get("text")
                             if delta:
                                 acc.append(delta)
@@ -1801,17 +2024,24 @@ class AgyBridge:
                                     }
                                 )
                 if cancel_ev.is_set():
-                    # Stopped: the page already closed the bubble; a partial answer
-                    # must not become context (or history) for the next turn.
-                    if history and history[-1] is user_turn:
-                        history.pop()
                     return
                 full_text = "".join(acc)
+                if not full_text and block_reason:
+                    self._emit(
+                        {
+                            "type": "error",
+                            "presetId": preset_id,
+                            "messageId": message_id,
+                            "error": f"Gemini API 未回傳內容（原因：{block_reason}）。",
+                        }
+                    )
+                    return
                 if full_text:
-                    history.append({"role": "model", "parts": [{"text": full_text}]})
-                    _trim_history(history)
-                elif history and history[-1] is user_turn:
-                    history.pop()
+                    with self._history_lock:
+                        history.append(user_turn)
+                        history.append({"role": "model", "parts": [{"text": full_text}]})
+                        _trim_history(history)
+                    self._record_transcript(preset_id, text, full_text, ENGINE_GEMINI_API)
                 self._emit(
                     {
                         "type": "done",
@@ -1823,9 +2053,15 @@ class AgyBridge:
                     }
                 )
             except urllib.error.HTTPError as err:
-                err_body = err.read().decode("utf-8", errors="replace")[:300]
-                if history and history[-1] is user_turn:
-                    history.pop()
+                try:
+                    err_body = err.read().decode("utf-8", errors="replace")[:300]
+                finally:
+                    try:
+                        err.close()
+                    except Exception:
+                        pass
+                if cancel_ev.is_set():
+                    return
                 self._emit(
                     {
                         "type": "error",
@@ -1835,8 +2071,8 @@ class AgyBridge:
                     }
                 )
             except Exception as exc:
-                if history and history[-1] is user_turn:
-                    history.pop()
+                if cancel_ev.is_set():
+                    return
                 self._emit(
                     {
                         "type": "error",
@@ -1846,7 +2082,7 @@ class AgyBridge:
                     }
                 )
             finally:
-                self._end_external(preset_id)
+                self._end_external(preset_id, cancel_ev)
 
         threading.Thread(target=_stream, daemon=True, name=f"GeminiApi-{preset_id}").start()
 
@@ -1864,6 +2100,7 @@ class AgyBridge:
         on_delta: Callable[[str], None],
         on_done: Callable[[str, float, Any], None],
         on_error: Callable[[str], None],
+        preset_id: str = "",
     ) -> None:
         """One streamed Messages API turn. Appends the turn to `history` on success."""
         try:
@@ -1876,16 +2113,18 @@ class AgyBridge:
         model, effort = split_effort(model)
         t0 = time.perf_counter()
         user_turn = {"role": "user", "content": user_content}
+        with self._history_lock:
+            history_snapshot = list(history)
         params: dict[str, Any] = {
             "model": model,
             "max_tokens": 64000,
             "system": system,
-            "messages": [*history, user_turn],
+            "messages": [*history_snapshot, user_turn],
             "output_config": {"effort": effort},
             "cache_control": {"type": "ephemeral"},
         }
         try:
-            client = anthropic.Anthropic(api_key=key) if key else anthropic.Anthropic()
+            client = self._get_anthropic_client(key)
             if model in CLAUDE_API_FALLBACK_MODELS:
                 # Server-side refusal fallback, routed by refusal category.
                 stream_cm = client.beta.messages.stream(
@@ -1894,38 +2133,53 @@ class AgyBridge:
             else:
                 stream_cm = client.messages.stream(**params)
             with stream_cm as stream:
+                if preset_id:
+                    with self._lock:
+                        if self._api_busy.get(preset_id) is cancel_ev:
+                            self._api_closers[preset_id] = stream.close
                 for chunk in stream.text_stream:
                     if cancel_ev.is_set():
                         return
                     on_delta(chunk)
+                if cancel_ev.is_set():
+                    return
                 final = stream.get_final_message()
         except anthropic.AuthenticationError:
-            on_error(
-                "Claude API 驗證失敗：請在「設定 → 一般」填入 Anthropic API Key，"
-                "或在終端機執行 `ant auth login` 登入 Claude Console。"
-            )
+            if not cancel_ev.is_set():
+                on_error(
+                    "Claude API 驗證失敗：請在「設定 → 一般」填入 Anthropic API Key，"
+                    "或在終端機執行 `ant auth login` 登入 Claude Console。"
+                )
             return
         except anthropic.PermissionDeniedError as exc:
-            on_error(f"Claude API 權限不足：{exc.message}")
+            if not cancel_ev.is_set():
+                on_error(f"Claude API 權限不足：{exc.message}")
             return
         except anthropic.NotFoundError:
-            on_error(f"這個 API 帳號無法使用模型 {model}。")
+            if not cancel_ev.is_set():
+                on_error(f"這個 API 帳號無法使用模型 {model}。")
             return
         except anthropic.RateLimitError:
-            on_error("Claude API 已達速率上限，請稍後再試。")
+            if not cancel_ev.is_set():
+                on_error("Claude API 已達速率上限，請稍後再試。")
             return
         except anthropic.APIStatusError as exc:
-            on_error(f"Claude API 錯誤（{exc.status_code}）：{exc.message}")
+            if not cancel_ev.is_set():
+                on_error(f"Claude API 錯誤（{exc.status_code}）：{exc.message}")
             return
         except anthropic.APIConnectionError:
-            on_error("無法連線到 Claude API，請檢查網路或 Proxy 設定。")
+            if not cancel_ev.is_set():
+                on_error("無法連線到 Claude API，請檢查網路或 Proxy 設定。")
             return
         except anthropic.AnthropicError as exc:
-            on_error(
-                f"Claude API 無法使用：{exc}\n請在「設定 → 一般」填入 Anthropic API Key，或執行 `ant auth login`。"
-            )
+            if not cancel_ev.is_set():
+                on_error(
+                    f"Claude API 無法使用：{exc}\n請在「設定 → 一般」填入 Anthropic API Key，或執行 `ant auth login`。"
+                )
             return
         except TypeError as exc:
+            if cancel_ev.is_set():
+                return
             if "authentication" in str(exc).lower():
                 on_error(
                     "尚未設定 Claude API 金鑰：請在「設定 → 一般」填入 Anthropic API Key，"
@@ -1936,6 +2190,8 @@ class AgyBridge:
             on_error(f"Claude API 呼叫失敗：{exc}")
             return
         except Exception as exc:  # unexpected SDK / parameter error
+            if cancel_ev.is_set():
+                return
             log.exception("claude api turn failed")
             on_error(f"Claude API 呼叫失敗：{exc}")
             return
@@ -1949,11 +2205,12 @@ class AgyBridge:
             return
         text = "".join(getattr(b, "text", "") for b in final.content if getattr(b, "type", "") == "text")
         # Keep the assistant turn exactly as returned (thinking / fallback blocks included).
-        history.append(user_turn)
-        history.append(
-            {"role": "assistant", "content": [b.model_dump(mode="json", exclude_none=True) for b in final.content]}
-        )
-        _trim_history(history)
+        with self._history_lock:
+            history.append(user_turn)
+            history.append(
+                {"role": "assistant", "content": [b.model_dump(mode="json", exclude_none=True) for b in final.content]}
+            )
+            _trim_history(history)
         usage = getattr(final, "usage", None)
         tokens = None
         if usage is not None:
@@ -2013,7 +2270,23 @@ class AgyBridge:
             except Exception:
                 pass
 
-        threading.Thread(target=_drain_stderr, daemon=True, name="CodexStderr").start()
+        stderr_thread = threading.Thread(target=_drain_stderr, daemon=True, name="CodexStderr")
+        stderr_thread.start()
+        last_activity = [time.monotonic()]
+        stalled = [False]
+        done_watch = threading.Event()
+
+        def _stall_watchdog() -> None:
+            while not done_watch.wait(timeout=15.0):
+                if cancel_ev.is_set():
+                    _kill_quietly(proc)
+                    return
+                if time.monotonic() - last_activity[0] > STALL_TIMEOUT_S:
+                    stalled[0] = True
+                    _kill_quietly(proc)
+                    return
+
+        threading.Thread(target=_stall_watchdog, daemon=True, name="CodexWatchdog").start()
         texts: list[str] = []
         err: str | None = None
         tokens = None
@@ -2022,6 +2295,7 @@ class AgyBridge:
                 proc.stdin.write(prompt)
                 proc.stdin.close()
             for raw in proc.stdout or []:
+                last_activity[0] = time.monotonic()
                 if cancel_ev.is_set():
                     break
                 ev = parse_codex_line(raw.strip())
@@ -2045,17 +2319,29 @@ class AgyBridge:
                 proc.wait(timeout=10)
             except subprocess.TimeoutExpired:
                 _kill_quietly(proc)
+                try:
+                    proc.wait(timeout=2)
+                except Exception:
+                    pass
         except Exception as exc:
             err = str(exc)
         finally:
+            done_watch.set()
             with self._lock:
                 if self._codex_procs.get(run_key) is proc:
                     self._codex_procs.pop(run_key, None)
+            stderr_thread.join(timeout=0.3)
+            _close_pipes(proc, stderr_thread)
 
         if cancel_ev.is_set():
             return
+        if stalled[0]:
+            on_error("回覆逾時（超過 5 分鐘沒有任何進度），已中止。請再試一次。")
+            return
         full = "\n\n".join(texts)
         if not full:
+            # An `error` event alone is not a failed turn (Codex reports a reconnect that
+            # way and then answers): it is the reason only when no answer came.
             tail = "\n".join(stderr_lines[-4:])
             on_error(friendly_codex_error(err or tail or "Codex 沒有回傳內容"))
             return
@@ -2088,22 +2374,26 @@ class AgyBridge:
         """Mark an API / Codex turn as running. Returns None (after reporting the error)
         when this preset already has one: two overlapping turns would share and corrupt
         the same history, and the first to end would clear the busy flag early."""
+        cancel_ev = threading.Event()
         with self._lock:
             if preset_id in self._api_busy:
                 busy = True
             else:
                 busy = False
-                self._api_busy.add(preset_id)
+                self._api_busy[preset_id] = cancel_ev
+                self._api_cancel[preset_id] = cancel_ev
         if busy:
             self._emit({"type": "error", "presetId": preset_id, "messageId": message_id, "error": _BUSY_ERROR})
             return None
-        cancel_ev = threading.Event()
-        self._api_cancel[preset_id] = cancel_ev
         return cancel_ev
 
-    def _end_external(self, preset_id: str) -> None:
+    def _end_external(self, preset_id: str, cancel_ev: threading.Event | None = None) -> None:
         with self._lock:
-            self._api_busy.discard(preset_id)
+            if cancel_ev is None or self._api_busy.get(preset_id) is cancel_ev:
+                self._api_busy.pop(preset_id, None)
+                self._api_closers.pop(preset_id, None)
+            if cancel_ev is None or self._api_cancel.get(preset_id) is cancel_ev:
+                self._api_cancel.pop(preset_id, None)
 
     def _send_via_claude_api(
         self,
@@ -2117,17 +2407,23 @@ class AgyBridge:
         cancel_ev = self._begin_external(preset_id, message_id)
         if cancel_ev is None:
             return
-        history = self._claude_histories.setdefault(preset_id, [])
+        self._seed_external_from_transcript(preset_id, ENGINE_CLAUDE_API)
+        with self._history_lock:
+            history = self._claude_histories.setdefault(preset_id, [])
         raw_model = split_engine(model)[1]
         system = self._build_initial_instructions(system_prompt, ENGINE_CLAUDE_API)
         content = _claude_api_user_content(text, attachments)
-        on_delta, on_done, on_error = self._chat_callbacks(preset_id, message_id)
+        on_delta, on_done, on_error = self._chat_callbacks(
+            preset_id, message_id, lambda ans: self._record_transcript(preset_id, text, ans, ENGINE_CLAUDE_API)
+        )
 
         def _run() -> None:
             try:
-                self._run_claude_api(raw_model, system, history, content, cancel_ev, on_delta, on_done, on_error)
+                self._run_claude_api(
+                    raw_model, system, history, content, cancel_ev, on_delta, on_done, on_error, preset_id=preset_id
+                )
             finally:
-                self._end_external(preset_id)
+                self._end_external(preset_id, cancel_ev)
 
         threading.Thread(target=_run, daemon=True, name=f"ClaudeApi-{preset_id}").start()
 
@@ -2143,7 +2439,10 @@ class AgyBridge:
         cancel_ev = self._begin_external(preset_id, message_id)
         if cancel_ev is None:
             return
-        history = self._codex_histories.setdefault(preset_id, [])
+        self._seed_external_from_transcript(preset_id, ENGINE_CODEX)
+        with self._history_lock:
+            history = self._codex_histories.setdefault(preset_id, [])
+            history_snapshot = list(history)
         raw_model = split_engine(model)[1]
 
         def _run() -> None:
@@ -2156,14 +2455,16 @@ class AgyBridge:
                 if images:
                     user_block = f"（已附上 {len(images)} 張圖片）\n{user_block}"
                 prompt = self._build_initial_instructions(system_prompt, ENGINE_CODEX)
-                if history:
-                    prompt += f"\n\n[Conversation so far]\n{_codex_transcript(history)}"
+                if history_snapshot:
+                    prompt += f"\n\n[Conversation so far]\n{_codex_transcript(history_snapshot)}"
                 prompt += f"\n\n[User Message]\n{user_block}"
 
                 def _remember(answer: str) -> None:
-                    history.append(("user", text))
-                    history.append(("assistant", answer))
-                    _trim_history(history)
+                    with self._history_lock:
+                        history.append(("user", text or "（附件）"))
+                        history.append(("assistant", answer))
+                        _trim_history(history)
+                    self._record_transcript(preset_id, text, answer, ENGINE_CODEX)
 
                 on_delta, on_done, on_error = self._chat_callbacks(preset_id, message_id, _remember)
                 self._run_codex(preset_id, raw_model, prompt, images, cancel_ev, on_delta, on_done, on_error)
@@ -2173,7 +2474,7 @@ class AgyBridge:
                         path.unlink()
                     except Exception:
                         pass
-                self._end_external(preset_id)
+                self._end_external(preset_id, cancel_ev)
 
         threading.Thread(target=_run, daemon=True, name=f"Codex-{preset_id}").start()
 
@@ -2189,6 +2490,7 @@ class AgyBridge:
     ) -> None:
         """Selection-action turn on the Claude API or Codex (fresh, history-free)."""
         raw_model = split_engine(model)[1]
+        codex_key = f"__inline_codex__:{secrets.token_hex(4)}"
 
         def _delta(d: str) -> None:
             if on_delta is not None and not cancel_event.is_set():
@@ -2212,7 +2514,7 @@ class AgyBridge:
                     self._build_initial_instructions(system_prompt, ENGINE_CODEX)
                     + f"\n\n[Inline Replacement Task]\n{prompt_text}"
                 )
-                self._run_codex("__inline_codex__", raw_model, prompt, [], cancel_event, _delta, _done, _error)
+                self._run_codex(codex_key, raw_model, prompt, [], cancel_event, _delta, _done, _error)
 
         threading.Thread(target=_run, daemon=True, name=f"Inline-{engine}").start()
 
@@ -2231,15 +2533,16 @@ class AgyBridge:
         img_list = images or []
         engine = split_engine(model)[0]
         self._turn_log.start(message_id, preset_id, model, private=caps != NO_CAPS)
-        self._last_engine[preset_id] = engine
+        if engine == ENGINE_GEMINI_API and not (gemini_api_key or "").strip():
+            self._emit({"type": "error", "presetId": preset_id, "messageId": message_id, "error": "尚未設定 Gemini API 金鑰：請到 設定 → 一般 → Gemini API Key 填入，或改用其他模型。"})
+            return
+        with self._lock:
+            self._last_engine[preset_id] = engine
         if engine == ENGINE_CLAUDE_API:
             self._send_via_claude_api(preset_id, message_id, text, system_prompt, model, img_list)
             return
         if engine == ENGINE_CODEX:
             self._send_via_codex(preset_id, message_id, text, system_prompt, model, img_list)
-            return
-        if engine == ENGINE_GEMINI_API and not (gemini_api_key or "").strip():
-            self._emit({"type": "error", "presetId": preset_id, "messageId": message_id, "error": "尚未設定 Gemini API 金鑰：請到 設定 → 一般 → Gemini API Key 填入，或改用其他模型。"})
             return
         if engine == ENGINE_GEMINI_API:
             self._send_via_gemini_api(
@@ -2249,38 +2552,71 @@ class AgyBridge:
             return
 
         with self._lock:
-            self._dispatching.add(preset_id)
+            self._dispatch_counts[preset_id] = self._dispatch_counts.get(preset_id, 0) + 1
+            stop_mark = self._stop_marks.get(preset_id, 0)
+
+        def _stopped() -> bool:
+            """Stop, clear or restore came after this turn was sent (hold self._lock)."""
+            return self._stop_marks.get(preset_id, 0) != stop_mark
 
         def _dispatch() -> None:
+            saved_files: list[tuple[Path, str, str]] = []
             try:
                 caps_now = self._resolve_caps(model, caps)
                 stale: PresetSession | None = None
+                session: PresetSession | None = None
                 start_error: Exception | None = None
-                with self._lock:
-                    session = self._sessions.get(preset_id)
-                    need_new = (
-                        session is None
-                        or session.proc.poll() is not None
-                        or session.model != model
-                        or session.caps != caps_now
-                    )
+                busy_elsewhere = False
+                need_new = False
+                with self._preset_lock(preset_id):
+                    with self._lock:
+                        if _stopped():
+                            return
+                        existing = self._sessions.get(preset_id)
+                        if existing is not None and existing.busy and not existing.refused and existing.proc.poll() is None:
+                            # Never kill a busy session just because model/caps changed mid-turn.
+                            busy_elsewhere = True
+                        else:
+                            need_new = (
+                                existing is None
+                                or existing.refused
+                                or existing.proc.poll() is not None
+                                or existing.model != model
+                                or existing.caps != caps_now
+                            )
+                            if need_new:
+                                stale = self._sessions.pop(preset_id, None)
+                                if stale is not None and stale.caps != caps_now:
+                                    self._grants.pop(preset_id, None)
+                            else:
+                                session = existing
                     if need_new:
-                        stale = self._sessions.pop(preset_id, None)
-                        if stale is not None and stale.caps != caps_now:
-                            self._grants.pop(preset_id, None)
+                        # Spawn outside self._lock so other presets & Alt+E never block.
                         try:
                             session = self._start_session(preset_id, model, caps_now)
-                            self._sessions[preset_id] = session
                         except Exception as exc:
-                            start_error = exc
+                            start_error = exc  # raised below, once the old process is ended
+                        else:
+                            with self._lock:
+                                self._sessions[preset_id] = session
                 if stale is not None:
                     # Outside the lock: proc.wait() can take seconds.
                     self._terminate_session(stale, auto_clean=auto_clean)
+                if busy_elsewhere:
+                    # Outside every lock: _emit waits for the UI thread, which may itself
+                    # be waiting for self._lock (a toolbar action) and would never answer.
+                    self._emit(
+                        {
+                            "type": "error",
+                            "presetId": preset_id,
+                            "messageId": message_id,
+                            "error": _BUSY_ERROR,
+                        }
+                    )
+                    return
                 if start_error is not None:
                     raise start_error
                 assert session is not None
-
-                saved_files = _save_temp_attachments(img_list)
 
                 with session.lock:
                     if session.busy:
@@ -2289,36 +2625,50 @@ class AgyBridge:
                                 "type": "error",
                                 "presetId": preset_id,
                                 "messageId": message_id,
-                                "error": "目前這個主題仍在回覆中，請稍候或先點擊停止。",
+                                "error": _BUSY_ERROR,
                             }
                         )
                         return
 
+                    with self._lock:
+                        if _stopped():
+                            return  # (the process stays, idle: it has been sent nothing)
+                        earlier = list(self._transcripts.get(preset_id) or [])
+                    saved_files = _save_temp_attachments(img_list)
                     session.temp_files.extend(path for path, _kind, _name in saved_files)
                     tool = "Read 工具" if session.engine == ENGINE_CLAUDE_CODE else "view_file"
                     user_block = _attachment_prompt(saved_files, text, tool)
 
-                    if not session.first_turn_sent:
-                        with self._lock:
-                            earlier = list(self._transcripts.get(preset_id) or [])
+                    first_turn = not session.first_turn_sent
+                    if first_turn:
                         payload_text = self._build_initial_instructions(
                             system_prompt, session.engine, session.caps
                         )
                         if earlier:
                             payload_text += f"\n\n[Conversation so far]\n{_codex_transcript(earlier)}"
                         payload_text += f"\n\n[User Message]\n{user_block}"
-                        session.first_turn_sent = True
                     else:
                         payload_text = user_block
 
-                    session.reset_turn()
-                    session.busy = True
-                    session.current_message_id = message_id
-                    session.current_user_text = text
-                    session.turn_start_time = time.perf_counter()
-                    session.last_activity = time.monotonic()
+                    # Checked and marked busy in one step under self._lock: a stop either
+                    # came before (the turn is dropped) or finds a busy session to end.
+                    with self._lock:
+                        if _stopped():
+                            return
+                        with session.state_lock:
+                            session.reset_turn()
+                            session.busy = True
+                            session.current_message_id = message_id
+                            session.current_user_text = text
+                            session.turn_start_time = time.perf_counter()
+                            session.last_activity = time.monotonic()
+                        session.first_turn_sent = True
                     self._write_user(session, payload_text)
             except Exception as exc:
+                with self._lock:
+                    stopped = _stopped()
+                if stopped:
+                    return  # the user stopped it: a write to the ended process is no error
                 self._emit(
                     {
                         "type": "error",
@@ -2329,7 +2679,11 @@ class AgyBridge:
                 )
             finally:
                 with self._lock:
-                    self._dispatching.discard(preset_id)
+                    rem = self._dispatch_counts.get(preset_id, 1) - 1
+                    if rem <= 0:
+                        self._dispatch_counts.pop(preset_id, None)
+                    else:
+                        self._dispatch_counts[preset_id] = rem
 
         threading.Thread(target=_dispatch, daemon=True, name=f"AgySend-{preset_id}").start()
 
@@ -2396,7 +2750,7 @@ class AgyBridge:
             threading.Thread(target=_run_api, daemon=True, name="InlineGeminiApi").start()
             return
 
-        msg_id = f"inline-{int(time.time() * 1000)}"
+        msg_id = f"inline-{int(time.time() * 1000)}-{secrets.token_hex(3)}"
 
         served: dict[str, PresetSession] = {}
 
@@ -2408,39 +2762,23 @@ class AgyBridge:
             if not cancel_event.is_set():
                 on_complete(resp_text, err)
 
-        self._inline_callbacks[msg_id] = _cb
-        if on_delta is not None:
-            def _dcb(delta: str) -> None:
-                if not cancel_event.is_set():
-                    on_delta(delta)
+        with self._lock:
+            self._inline_gen += 1
+            run_gen = self._inline_gen
+            self._inline_callbacks[msg_id] = _cb
+            if on_delta is not None:
+                def _dcb(delta: str) -> None:
+                    if not cancel_event.is_set():
+                        on_delta(delta)
 
-            self._inline_delta_callbacks[msg_id] = _dcb
+                self._inline_delta_callbacks[msg_id] = _dcb
 
         def _dispatch_inline() -> None:
             source = "standby"
-            try:
-                stale: list[PresetSession] = []
-                with self._lock:
-                    session = self._sessions.pop(INLINE_STANDBY, None)
-                    usable = (
-                        session is not None
-                        and session.proc.poll() is None
-                        and session.model == model
-                        and session.caps == NO_CAPS  # the selection toolbar never searches
-                        and not session.busy
-                    )
-                    if not usable:
-                        if session is not None:
-                            stale.append(session)
-                        session = self._start_session(INLINE_RUN, model)
-                        source = "cold-spawn"
-                    session.preset_id = INLINE_RUN
-                    previous_run = self._sessions.get(INLINE_RUN)
-                    if previous_run is not None and previous_run is not session:
-                        stale.append(previous_run)
-                    self._sessions[INLINE_RUN] = session
-                    served["session"] = session
-                log.info("inline dispatch: session=%s model=%s", source, model)
+            session: PresetSession | None = None
+            stale: list[PresetSession] = []
+
+            def _retire_stale() -> None:
                 for old in stale:
                     threading.Thread(
                         target=self._terminate_session,
@@ -2448,13 +2786,51 @@ class AgyBridge:
                         daemon=True,
                         name="InlineRetire",
                     ).start()
+                stale.clear()
+
+            try:
+                with self._preset_lock(INLINE_RUN):
+                    with self._lock:
+                        standby = self._sessions.pop(INLINE_STANDBY, None)
+                    usable = (
+                        standby is not None
+                        and not standby.refused
+                        and standby.proc.poll() is None
+                        and standby.model == model
+                        and standby.caps == NO_CAPS  # the selection toolbar never searches
+                        and not standby.busy
+                    )
+                    if usable:
+                        session = standby
+                    else:
+                        if standby is not None:
+                            stale.append(standby)
+                        # Spawn outside self._lock so chat turns stay responsive.
+                        session = self._start_session(INLINE_RUN, model)
+                        source = "cold-spawn"
+                    with self._lock:
+                        if cancel_event.is_set() or self._inline_gen != run_gen:
+                            stale.append(session)
+                            session = None
+                        else:
+                            session.preset_id = INLINE_RUN
+                            previous_run = self._sessions.get(INLINE_RUN)
+                            if previous_run is not None and previous_run is not session:
+                                stale.append(previous_run)
+                            self._sessions[INLINE_RUN] = session
+                            served["session"] = session
+                log.info("inline dispatch: session=%s model=%s", source, model)
+                _retire_stale()
                 # Refill the standby right away so the next action is warm too.
                 if keep_standby:
                     self.prewarm(INLINE_STANDBY, "", model)
 
-                if cancel_event.is_set():
-                    self._inline_callbacks.pop(msg_id, None)
-                    self._inline_delta_callbacks.pop(msg_id, None)
+                if session is None or cancel_event.is_set():
+                    with self._lock:
+                        self._inline_callbacks.pop(msg_id, None)
+                        self._inline_delta_callbacks.pop(msg_id, None)
+                    if session is not None:
+                        self._retire_inline_run(session)
                     return
 
                 with session.lock:
@@ -2465,15 +2841,20 @@ class AgyBridge:
                         + f"\n\n[Inline Replacement Task]\n{prompt_text}"
                     )
                     session.first_turn_sent = True
-                    session.reset_turn()
-                    session.busy = True
-                    session.current_message_id = msg_id
-                    session.turn_start_time = time.perf_counter()
-                    session.last_activity = time.monotonic()
+                    with session.state_lock:
+                        session.reset_turn()
+                        session.busy = True
+                        session.current_message_id = msg_id
+                        session.turn_start_time = time.perf_counter()
+                        session.last_activity = time.monotonic()
                     self._write_user(session, payload_text)
             except Exception as exc:
-                self._inline_callbacks.pop(msg_id, None)
-                self._inline_delta_callbacks.pop(msg_id, None)
+                _retire_stale()  # (a standby set aside before the new process failed to start)
+                with self._lock:
+                    self._inline_callbacks.pop(msg_id, None)
+                    self._inline_delta_callbacks.pop(msg_id, None)
+                if session is not None:
+                    self._retire_inline_run(session)
                 if not cancel_event.is_set():
                     on_complete("", str(exc))
 
@@ -2491,37 +2872,45 @@ class AgyBridge:
             name="InlineRetire",
         ).start()
 
-    def cancel_inline(self) -> None:
+    def cancel_inline(self, expected_gen: int | None = None) -> None:
         """Abort the running inline action. The warm standby stays untouched."""
-        self._inline_callbacks.clear()
-        self._inline_delta_callbacks.clear()
         with self._lock:
+            if expected_gen is not None and self._inline_gen != expected_gen:
+                return
+            self._inline_gen += 1
+            self._inline_callbacks.clear()
+            self._inline_delta_callbacks.clear()
             session = self._sessions.pop(INLINE_RUN, None)
-            codex_proc = self._codex_procs.pop("__inline_codex__", None)
-        if codex_proc is not None:
-            _kill_quietly(codex_proc)
+            codex_keys = [k for k in self._codex_procs if k.startswith("__inline_codex__")]
+            codex_procs = [self._codex_procs.pop(k) for k in codex_keys]
+        for proc in codex_procs:
+            _kill_quietly(proc)
         if session:
             self._terminate_session(session, auto_clean=self._auto_clean)
 
     def _terminate_session(self, session: PresetSession, auto_clean: bool) -> None:
-        session.busy = False
-        session.current_message_id = None
+        with session.state_lock:
+            session.busy = False
+            session.current_message_id = None
         for pending in self._take_approvals(session):
             # The process is going away: no answer, the card just closes.
             self._settle(session, pending, "cancelled", answer=False)
         cid = session.conversation_id
-        for tmp_file in session.temp_files:
+        with session.lock:
+            for tmp_file in session.temp_files:
+                try:
+                    if tmp_file.exists():
+                        tmp_file.unlink()
+                except Exception:
+                    pass
+            session.temp_files.clear()
+        with session.stdin_lock:
             try:
-                if tmp_file.exists():
-                    tmp_file.unlink()
+                stdin = getattr(session.proc, "stdin", None)
+                if stdin:
+                    stdin.close()
             except Exception:
                 pass
-        session.temp_files.clear()
-        try:
-            if session.proc.stdin:
-                session.proc.stdin.close()
-        except Exception:
-            pass
         if session.job is not None:
             # The CLI and every program it started, at once.
             session.job.terminate()
@@ -2532,8 +2921,15 @@ class AgyBridge:
                     session.proc.wait(timeout=2.0)
                 except subprocess.TimeoutExpired:
                     session.proc.kill()
+                    try:
+                        session.proc.wait(timeout=2.0)
+                    except Exception:
+                        pass
         except Exception:
             pass
+        # stdout / stderr are closed by the thread that reads them, once the process is
+        # gone (_read_stdout): closing a pipe another thread is reading waits for that
+        # read, which never returns while a program the CLI started still holds the pipe.
         if session.job is not None:
             session.job.close()
         if auto_clean and cid:
@@ -2541,47 +2937,76 @@ class AgyBridge:
 
     def stop_generation(self, preset_id: str, auto_clean: bool = True) -> None:
         self._turn_log.stopped(preset_id)
-        ev = self._api_cancel.get(preset_id)
-        if ev:
-            ev.set()
         with self._lock:
-            self._api_busy.discard(preset_id)
+            # A turn sent but not yet written to a process is dropped by this (_dispatch).
+            self._stop_marks[preset_id] = self._stop_marks.get(preset_id, 0) + 1
+            ev = self._api_cancel.get(preset_id)
+            if ev:
+                ev.set()
+            closer = self._api_closers.pop(preset_id, None)
+            self._api_busy.pop(preset_id, None)
             session = self._sessions.pop(preset_id, None)
             codex_proc = self._codex_procs.pop(preset_id, None)
+        if closer is not None:
+            # Not on this thread: closing a response another thread is reading waits for
+            # that read, up to the request's timeout while the model is silent (the page
+            # awaits stop_generation). The cancel event already ends the turn.
+            _run_detached(closer, "ApiClose")
         if codex_proc is not None:
             _kill_quietly(codex_proc)
         if session:
             self._terminate_session(session, auto_clean=auto_clean)
 
+    def switch_model(self, preset_id: str, auto_clean: bool = True) -> None:
+        """Retire the current idle process for `preset_id` so the next turn (or prewarm)
+        uses the newly selected model while preserving all conversation context."""
+        stale: PresetSession | None = None
+        with self._lock:
+            session = self._sessions.get(preset_id)
+            if session is not None and not session.busy:
+                stale = self._sessions.pop(preset_id, None)
+        if stale is not None:
+            self._terminate_session(stale, auto_clean=auto_clean)
+
     def clear_session(self, preset_id: str, auto_clean: bool = True) -> None:
-        self._api_histories.pop(preset_id, None)
-        self._claude_histories.pop(preset_id, None)
-        self._codex_histories.pop(preset_id, None)
+        # Stop running streams FIRST so a racing _turn_finished cannot repopulate
+        # _transcripts or histories after they are cleared.
+        self.stop_generation(preset_id, auto_clean=auto_clean)
+        with self._history_lock:
+            self._api_histories.pop(preset_id, None)
+            self._claude_histories.pop(preset_id, None)
+            self._codex_histories.pop(preset_id, None)
         with self._lock:
             self._transcripts.pop(preset_id, None)
+            self._transcript_engine.pop(preset_id, None)
             self._last_engine.pop(preset_id, None)
             self._grants.pop(preset_id, None)
-        self.stop_generation(preset_id, auto_clean=auto_clean)
 
     def drop_last_turn(self, preset_id: str, auto_clean: bool = True) -> bool:
         """Forget the preset's newest finished exchange (the page is regenerating it).
         Only the history of the engine that answered it changes. For agy / Claude Code
         the process still remembers it, so it is ended: the next turn starts a new one
         and replays the shortened transcript."""
-        engine = self._last_engine.get(preset_id)
+        with self._lock:
+            engine = self._last_engine.get(preset_id)
         stores: dict[str, dict[str, list[Any]]] = {
             ENGINE_GEMINI_API: self._api_histories,
             ENGINE_CLAUDE_API: self._claude_histories,
             ENGINE_CODEX: self._codex_histories,
         }
         if engine in stores:
-            return _pop_last_pair(stores[engine].get(preset_id) or [])
+            with self._history_lock:
+                dropped = _pop_last_pair(stores[engine].get(preset_id) or [])
+            with self._lock:
+                _pop_last_pair(self._transcripts.get(preset_id) or [])
+            return dropped
         stale: PresetSession | None = None
-        with self._lock:
-            if engine is None:
-                # Restored conversation with no turn sent yet: every store holds it.
+        if engine is None:
+            # Restored conversation with no turn sent yet: every store holds it.
+            with self._history_lock:
                 for store in stores.values():
                     _pop_last_pair(store.get(preset_id) or [])
+        with self._lock:
             dropped = _pop_last_pair(self._transcripts.get(preset_id) or [])
             session = self._sessions.get(preset_id)
             if session is not None and not session.busy:
@@ -2606,30 +3031,44 @@ class AgyBridge:
             ]
             plain += [("user", user), ("assistant", answer)]
         if pairs:
-            self._api_histories[preset_id] = gemini
-            self._claude_histories[preset_id] = claude
-            self._codex_histories[preset_id] = list(plain)
+            with self._history_lock:
+                self._api_histories[preset_id] = gemini
+                self._claude_histories[preset_id] = claude
+                self._codex_histories[preset_id] = list(plain)
             with self._lock:
                 self._transcripts[preset_id] = list(plain)
         return len(pairs)
 
     def cleanup_all(self, auto_clean: bool = True) -> None:
         self._stop_reaper.set()
-        for ev in self._api_cancel.values():
-            ev.set()
-        self._api_histories.clear()
-        self._claude_histories.clear()
-        self._codex_histories.clear()
         with self._lock:
+            for ev in self._api_cancel.values():
+                ev.set()
+            closers = list(self._api_closers.values())
+            self._api_closers.clear()
             self._transcripts.clear()
+            self._transcript_engine.clear()
             self._last_engine.clear()
             self._grants.clear()
             codex_procs = list(self._codex_procs.values())
             self._codex_procs.clear()
             self._api_busy.clear()
-            self._dispatching.clear()
+            self._dispatch_counts.clear()
             sessions = list(self._sessions.values())
             self._sessions.clear()
+        with self._history_lock:
+            self._api_histories.clear()
+            self._claude_histories.clear()
+            self._codex_histories.clear()
+        for closer in closers:
+            _run_detached(closer, "ApiClose")  # (never waits on a read: Flit is exiting)
+        with self._anthropic_client_lock:
+            for client in self._anthropic_clients.values():
+                try:
+                    client.close()
+                except Exception:
+                    pass
+            self._anthropic_clients.clear()
         for proc in codex_procs:
             _kill_quietly(proc)
         for session in sessions:

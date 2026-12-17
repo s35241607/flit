@@ -29,21 +29,24 @@ const markdownRef = ref<HTMLElement | null>(null)
 let patchedRoot: HTMLElement | null = null
 let shownBlocks: string[] = []
 let blockNodes: ChildNode[][] = []
+let blockTexts: string[] = []
 let blockChars: number[] = []
 
-/** Show `blocks` in `root`; returns the text offset where the replaced part starts. */
-function patchMarkdown(root: HTMLElement, blocks: string[]): number {
+/** Show `blocks` in `root`; returns where the replaced part starts (offset and first DOM node). */
+function patchMarkdown(root: HTMLElement, blocks: string[]): { from: number; startNode: Node | null } {
   if (root !== patchedRoot) {
     root.textContent = ''
     patchedRoot = root
     shownBlocks = []
     blockNodes = []
+    blockTexts = []
     blockChars = []
   }
   let same = 0
   while (same < shownBlocks.length && same < blocks.length && shownBlocks[same] === blocks[same]) same++
   for (let k = same; k < blockNodes.length; k++) for (const node of blockNodes[k]) node.remove()
   blockNodes.length = same
+  blockTexts.length = same
   blockChars.length = same
   let from = 0
   for (let k = 0; k < same; k++) from += blockChars[k]
@@ -51,12 +54,14 @@ function patchMarkdown(root: HTMLElement, blocks: string[]): number {
   for (let k = same; k < blocks.length; k++) {
     tpl.innerHTML = blocks[k]
     const nodes = [...tpl.content.childNodes]
-    blockChars.push(nodes.reduce((n, node) => n + (node.textContent?.length ?? 0), 0))
+    const text = nodes.map((node) => node.textContent ?? '').join('')
+    blockTexts.push(text)
+    blockChars.push(text.length)
     blockNodes.push(nodes)
     root.append(tpl.content)
   }
   shownBlocks = blocks
-  return from
+  return { from, startNode: blockNodes[same]?.[0] ?? null }
 }
 
 // Ink (full motion): streamed text appears in the accent and settles into its own colour
@@ -70,17 +75,18 @@ let settleTimer = 0
 function syncMarkdown(mounting = false) {
   const root = markdownRef.value
   if (!root) return
-  const from = patchMarkdown(root, renderedBlocks.value)
-  const text = root.textContent ?? ''
+  const { from, startNode } = patchMarkdown(root, renderedBlocks.value)
+  const text = blockTexts.join('')
   // Text already there when the run mounts (history, switching back mid-reply) is settled.
   if (mounting || !(props.streaming || inkRuns.length) || !fullMotion()) {
     inkRuns = []
     inkText = text
+    if (!fullMotion() && root.querySelector('.qc-ink')) unwrapInk(root)
   } else {
     const now = performance.now()
     inkRuns = nextInkRuns(inkRuns, inkText, text, now)
     inkText = text
-    inkRendered(root, inkRuns, now, from)
+    inkRendered(root, inkRuns, now, from, startNode, from)
   }
   // The run is done: once its last text has settled, its spans go.
   window.clearTimeout(settleTimer)

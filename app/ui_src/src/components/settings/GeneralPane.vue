@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { onUnmounted, ref } from 'vue'
 import {
   AppWindow,
   ArchiveRestore,
@@ -24,6 +24,12 @@ const {
   hotkeyError,
   translateHotkeyError,
   switchHotkeyError,
+  previewTheme,
+  previewMotion,
+  previewAmbience,
+  previewGlass,
+  previewZoom,
+  historyCleared,
 } = useSettingsContext()
 
 type SecretKey = 'geminiApiKey' | 'anthropicApiKey'
@@ -61,8 +67,12 @@ async function clearAllHistory() {
   window.clearTimeout(disarmTimer)
   clearArmed.value = false
   const res = await callApi('delete_history', 'all')
-  if (res?.ok) clearNote.value = `已刪除 ${res.removed ?? 0} 筆紀錄`
+  if (res?.ok) {
+    clearNote.value = `已刪除 ${res.removed ?? 0} 筆紀錄`
+    historyCleared()
+  }
 }
+onUnmounted(() => window.clearTimeout(disarmTimer))
 
 // Import fills the draft (applied on 儲存 like any edit); export writes the saved settings.
 // Neither carries API keys, plugin trust, launch at login or the window size.
@@ -80,6 +90,14 @@ async function importSettings() {
     return
   }
   Object.assign(draft.value, res.settings)
+  // Live-preview imported appearance / zoom settings so the user sees what they are about to save.
+  if (res.settings.theme) previewTheme(draft.value.theme)
+  if (res.settings.motionLevel) previewMotion(draft.value.motionLevel)
+  if (typeof res.settings.ambientEffects === 'boolean') previewAmbience(draft.value.ambientEffects)
+  if (typeof res.settings.glassBackdrop === 'boolean') previewGlass(draft.value.glassBackdrop)
+  if (typeof res.settings.uiZoom === 'number' || typeof res.settings.scaleWindowWithZoom === 'boolean') {
+    previewZoom(draft.value.uiZoom, draft.value.scaleWindowWithZoom)
+  }
   transferNote.value = `已載入 ${Object.keys(res.settings).length} 項設定，按「儲存」後套用`
 }
 
@@ -227,7 +245,7 @@ const idleOptions: SelectOption[] = [
 
         <div class="toggle-row" @click="draft.saveHistory = !draft.saveHistory">
           <div>
-            <div class="toggle-title">保存對話紀錄（可在標題列「歷史」搜尋）</div>
+            <div class="toggle-title">保存對話紀錄（可在左側「對話紀錄」搜尋）</div>
             <div class="toggle-desc">只存在本機資料夾的 history，不含附件內容；關閉後不再新增</div>
           </div>
           <button type="button" class="switch" :class="{ on: draft.saveHistory }" role="switch" :aria-checked="draft.saveHistory">

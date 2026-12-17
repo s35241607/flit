@@ -71,12 +71,16 @@ export function snippetState(prompt: string, component: OutputComponent): Snippe
 /** The prompt with the line added on a line of its own at the end, or taken out (with
  *  the line break it came with). */
 export function toggleSnippet(prompt: string, snippet: string): string {
-  if (prompt.includes(snippet)) {
-    return prompt
-      .replace(`\n${snippet}`, '')
-      .replace(`${snippet}\n`, '')
+  const norm = prompt.replace(/\r\n/g, '\n')
+  if (norm.includes(snippet)) {
+    return norm
+      .split('\n')
+      .filter((line) => line !== snippet)
+      .join('\n')
       .replace(snippet, '')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim()
   }
-  const kept = prompt.replace(/\s+$/, '')
+  const kept = norm.replace(/\s+$/, '')
   return kept ? `${kept}\n${snippet}` : snippet
 }

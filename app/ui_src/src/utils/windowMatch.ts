@@ -117,11 +117,32 @@ function matchToken(token: string, lowTitle: string, starts: number[], lowExe: s
     return { score: SCORE.exePrefix, ranges: [], exeHit: true }
   }
   if (len >= 2) {
-    const initials = starts.map((s) => lowTitle[s]).join('')
+    // Use full Unicode code points so astral characters (emoji, etc.) aren't split into
+    // broken surrogate halves when mapping word-start initials back to UTF-16 ranges.
+    const initialChars: Array<{ ch: string; start: number; end: number }> = []
+    let initials = ''
+    for (const s of starts) {
+      const cp = lowTitle.codePointAt(s)
+      if (cp === undefined) continue
+      const ch = String.fromCodePoint(cp)
+      initialChars.push({ ch, start: s, end: s + ch.length })
+      initials += ch
+    }
     const at = initials.indexOf(token)
     if (at !== -1) {
-      const ranges = starts.slice(at, at + len).map((s): Range => [s, s + 1])
-      return { score: SCORE.initials, ranges, exeHit: false }
+      // Map UTF-16 offset `at..at+len` inside `initials` back to the matched entries.
+      const ranges: Range[] = []
+      let cursor = 0
+      for (const entry of initialChars) {
+        const nextCursor = cursor + entry.ch.length
+        if (nextCursor > at && cursor < at + len) {
+          ranges.push([entry.start, entry.end])
+        }
+        cursor = nextCursor
+      }
+      if (ranges.length) {
+        return { score: SCORE.initials, ranges, exeHit: false }
+      }
     }
   }
   const sub = lowTitle.indexOf(token)

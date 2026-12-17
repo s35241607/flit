@@ -76,6 +76,14 @@ function testOpenShortcut() {
 
 // Any click inside the modal closes the template menu (its toggle uses @click.stop).
 watch(menuCloseTick, () => (showTemplateMenu.value = false))
+watch(
+  () => draft.value.webShortcuts,
+  (list) => {
+    if (!list.some((s) => s.id === selectedShortcutId.value)) {
+      selectedShortcutId.value = list[0]?.id || ''
+    }
+  }
+)
 </script>
 
 <template>

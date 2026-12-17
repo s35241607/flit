@@ -41,9 +41,12 @@ export function composerTextOrigin(ta: HTMLTextAreaElement): FlightSource {
   const px = (v: string) => (parseFloat(v) || 0) * z
   const fontSize = px(cs.fontSize)
   const lineHeight = px(cs.lineHeight) || fontSize * 1.5
+  const rawMiddle = r.top + px(cs.borderTopWidth) + px(cs.paddingTop) - ta.scrollTop * z + lineHeight / 2
+  // Keep origin inside the visible textarea viewport even when a long draft was scrolled down.
+  const clampedMiddle = Math.max(r.top + lineHeight / 2, Math.min(r.bottom - lineHeight / 2, rawMiddle))
   return {
     left: r.left + px(cs.borderLeftWidth) + px(cs.paddingLeft),
-    middle: r.top + px(cs.borderTopWidth) + px(cs.paddingTop) - ta.scrollTop * z + lineHeight / 2,
+    middle: clampedMiddle,
     fontSize,
   }
 }
@@ -76,12 +79,12 @@ export function flyFromComposer(
   text: HTMLElement,
   from: FlightSource,
   done: () => void
-): void {
+): () => void {
   const p = pill.getBoundingClientRect()
   const t = text.getBoundingClientRect()
   if (!p.width || !t.width) {
     done()
-    return
+    return () => {}
   }
   const z = zoomOf(pill, p)
   const cs = getComputedStyle(text)
@@ -107,15 +110,18 @@ export function flyFromComposer(
   document.body.appendChild(ghost)
 
   let timer = 0
-  const finish = () => {
-    if (!ghost.isConnected) return
+  let finished = false
+  const cleanup = (notify: boolean) => {
+    if (finished) return
+    finished = true
     window.clearTimeout(timer)
-    ghost.remove()
-    done()
+    if (ghost.isConnected) ghost.remove()
+    if (notify) done()
   }
   ghost.addEventListener('animationend', (e) => {
     // The fill's fade (::before) ends at the same time and reports on the copy too.
-    if (e.target === ghost && !e.pseudoElement) finish()
+    if (e.target === ghost && !e.pseudoElement) cleanup(true)
   })
-  timer = window.setTimeout(finish, FLIGHT_MAX_MS)
+  timer = window.setTimeout(() => cleanup(true), FLIGHT_MAX_MS)
+  return () => cleanup(false)
 }

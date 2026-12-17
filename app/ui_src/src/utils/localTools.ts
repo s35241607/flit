@@ -125,9 +125,12 @@ const MATH_FUNCS: Record<string, (...args: number[]) => number> = {
 
 function tokenizeMath(input: string): Token[] | null {
   const tokens: Token[] = []
+  // Track whether each open "(" is a function call or a grouping paren, so commas inside
+  // function argument lists like min(5,100) stay argument separators while 1,000 outside
+  // function calls is parsed as a thousands-separated number.
+  const parenStack: Array<'func' | 'group'> = []
   let i = 0
-  // Strip thousands separators like 1,000 while preserving function argument commas
-  const s = input.replace(/(\d),(?=\d{3}(?:\b|[^0-9]))/g, '$1')
+  const s = input
   while (i < s.length) {
     const ch = s[i]
     if (/\s/.test(ch)) {
@@ -147,14 +150,28 @@ function tokenizeMath(input: string): Token[] | null {
       continue
     }
     if (/[0-9.]/.test(ch)) {
+      const inFuncArgs = parenStack.length > 0 && parenStack[parenStack.length - 1] === 'func'
       let j = i
-      while (j < s.length && /[0-9._]/.test(s[j])) j++
+      if (!inFuncArgs && /[0-9]/.test(ch)) {
+        // Match valid thousands-grouped integers (e.g. 1,000 or 1,234,567) outside func(...)
+        const grouped = /^\d{1,3}(?:,\d{3})+(?![0-9,])/.exec(s.slice(i))
+        if (grouped) {
+          j = i + grouped[0].length
+          if (s[j] === '.') {
+            j++
+            while (j < s.length && /[0-9_]/.test(s[j])) j++
+          }
+        }
+      }
+      if (j === i) {
+        while (j < s.length && /[0-9._]/.test(s[j])) j++
+      }
       if (j < s.length && (s[j] === 'e' || s[j] === 'E')) {
         j++
         if (j < s.length && (s[j] === '+' || s[j] === '-')) j++
         while (j < s.length && /[0-9]/.test(s[j])) j++
       }
-      const num = Number(s.slice(i, j).replace(/_/g, ''))
+      const num = Number(s.slice(i, j).replace(/[,_]/g, ''))
       if (!Number.isFinite(num)) return null
       tokens.push({ type: 'num', value: num })
       i = j
@@ -177,8 +194,16 @@ function tokenizeMath(input: string): Token[] | null {
       i++
       continue
     }
-    if (ch === '(' || ch === ')') {
-      tokens.push({ type: 'paren', value: ch })
+    if (ch === '(') {
+      const prev = tokens[tokens.length - 1]
+      parenStack.push(prev?.type === 'id' ? 'func' : 'group')
+      tokens.push({ type: 'paren', value: '(' })
+      i++
+      continue
+    }
+    if (ch === ')') {
+      parenStack.pop()
+      tokens.push({ type: 'paren', value: ')' })
       i++
       continue
     }
@@ -215,25 +240,15 @@ export function evaluateMathExpr(expr: string): number | null {
   }
 
   function parseMul(): number {
-    let left = parsePow()
+    let left = parseUnary()
     while (peek()?.type === 'op' && '*/%'.includes((peek() as { value: string }).value)) {
       const op = (consume() as { value: string }).value
-      const right = parsePow()
+      const right = parseUnary()
       if (op === '*') left *= right
       else if (op === '/') left /= right
       else left %= right
     }
     return left
-  }
-
-  function parsePow(): number {
-    const base = parseUnary()
-    if (peek()?.type === 'op' && (peek() as { value: string }).value === '**') {
-      consume()
-      const exp = parsePow()
-      return Math.pow(base, exp)
-    }
-    return base
   }
 
   function parseUnary(): number {
@@ -245,7 +260,17 @@ export function evaluateMathExpr(expr: string): number | null {
       consume()
       return -parseUnary()
     }
-    return parsePrimary()
+    return parsePow()
+  }
+
+  function parsePow(): number {
+    const base = parsePrimary()
+    if (peek()?.type === 'op' && (peek() as { value: string }).value === '**') {
+      consume()
+      const exp = parseUnary()
+      return Math.pow(base, exp)
+    }
+    return base
   }
 
   function parsePrimary(): number {
@@ -257,8 +282,8 @@ export function evaluateMathExpr(expr: string): number | null {
     }
     if (tok.type === 'id') {
       consume()
-      if (tok.value in MATH_CONSTS) return MATH_CONSTS[tok.value]
-      if (tok.value in MATH_FUNCS) {
+      if (Object.hasOwn(MATH_CONSTS, tok.value)) return MATH_CONSTS[tok.value]
+      if (Object.hasOwn(MATH_FUNCS, tok.value)) {
         const next = consume()
         if (next?.type !== 'paren' || next.value !== '(') throw new Error('Expected (')
         const args: number[] = []
@@ -463,8 +488,7 @@ export function buildBase64DecodeResult(raw: string): LocalToolResult | null {
 export function decodeJwt(token: string): LocalToolResult | null {
   const trimmed = token.trim().replace(/^Bearer\s+/i, '')
   const parts = trimmed.split('.')
-  if (parts.length !== 3) return null
-  if (!parts[0].startsWith('eyJ') || !parts[1].startsWith('eyJ')) return null
+  if (parts.length !== 3 || !parts[0] || !parts[1]) return null
 
   const headerStr = base64Decode(parts[0])
   const payloadStr = base64Decode(parts[1])
@@ -473,25 +497,40 @@ export function decodeJwt(token: string): LocalToolResult | null {
   try {
     const header = JSON.parse(headerStr)
     const payload = JSON.parse(payloadStr)
+    if (
+      !header ||
+      typeof header !== 'object' ||
+      Array.isArray(header) ||
+      !payload ||
+      typeof payload !== 'object' ||
+      Array.isArray(payload)
+    ) {
+      return null
+    }
     const items: LocalToolItem[] = []
 
-    if (typeof payload.exp === 'number') {
+    if (typeof payload.exp === 'number' && Number.isFinite(payload.exp)) {
       const expDate = new Date(payload.exp * 1000)
-      const expired = expDate.getTime() < Date.now()
-      items.push({
-        label: '過期時間 (exp)',
-        value: `${formatTaipei(expDate)}（${formatRelative(expDate)}）`,
-        mono: true,
-        badge: expired ? '已過期' : '有效',
-        badgeTone: expired ? 'danger' : 'success',
-      })
+      if (Number.isFinite(expDate.getTime())) {
+        const expired = expDate.getTime() < Date.now()
+        items.push({
+          label: '過期時間 (exp)',
+          value: `${formatTaipei(expDate)}（${formatRelative(expDate)}）`,
+          mono: true,
+          badge: expired ? '已過期' : '有效',
+          badgeTone: expired ? 'danger' : 'success',
+        })
+      }
     }
-    if (typeof payload.iat === 'number') {
-      items.push({
-        label: '簽發時間 (iat)',
-        value: formatTaipei(new Date(payload.iat * 1000)),
-        mono: true,
-      })
+    if (typeof payload.iat === 'number' && Number.isFinite(payload.iat)) {
+      const iatDate = new Date(payload.iat * 1000)
+      if (Number.isFinite(iatDate.getTime())) {
+        items.push({
+          label: '簽發時間 (iat)',
+          value: formatTaipei(iatDate),
+          mono: true,
+        })
+      }
     }
     const metaPairs: string[] = []
     if (header.alg) metaPairs.push(`alg=${header.alg}`)
@@ -616,8 +655,26 @@ export function buildUrlDecodeResult(raw: string): LocalToolResult | null {
   const trimmed = raw.trim()
   if (!trimmed) return null
   let decoded = trimmed
+  const isFullUrl = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed)
   try {
-    decoded = decodeURIComponent(trimmed.replace(/\+/g, ' '))
+    if (isFullUrl) {
+      // Only treat '+' as space in the query string, never in the URL path (e.g. /wiki/C++).
+      const qIdx = trimmed.indexOf('?')
+      if (qIdx >= 0) {
+        const hashIdx = trimmed.indexOf('#', qIdx)
+        const pathPart = trimmed.slice(0, qIdx)
+        const queryPart = hashIdx >= 0 ? trimmed.slice(qIdx, hashIdx) : trimmed.slice(qIdx)
+        const hashPart = hashIdx >= 0 ? trimmed.slice(hashIdx) : ''
+        decoded =
+          decodeURIComponent(pathPart) +
+          decodeURIComponent(queryPart.replace(/\+/g, ' ')) +
+          decodeURIComponent(hashPart)
+      } else {
+        decoded = decodeURIComponent(trimmed)
+      }
+    } else {
+      decoded = decodeURIComponent(trimmed.replace(/\+/g, ' '))
+    }
   } catch {
     try {
       decoded = decodeURI(trimmed)
@@ -632,11 +689,11 @@ export function buildUrlDecodeResult(raw: string): LocalToolResult | null {
     const queryStr = trimmed.includes('?') ? trimmed.slice(trimmed.indexOf('?') + 1).split('#')[0] : trimmed.includes('=') && !trimmed.includes(' ') ? trimmed : ''
     if (queryStr) {
       const params = new URLSearchParams(queryStr)
-      const pairs: Record<string, string | string[]> = {}
+      const pairs: Record<string, string | string[]> = Object.create(null)
       let count = 0
       params.forEach((val, key) => {
         count++
-        if (key in pairs) {
+        if (Object.hasOwn(pairs, key)) {
           const cur = pairs[key]
           pairs[key] = Array.isArray(cur) ? [...cur, val] : [cur, val]
         } else {
@@ -744,20 +801,29 @@ export function convertColor(raw: string): LocalToolResult | null {
     matched = true
   }
 
-  const rgbMatch = !matched && s.match(/^rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})(?:\s*,\s*([\d.]+))?\s*\)$/i)
+  const rgbMatch = !matched && s.match(/^rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})(?:\s*,\s*(\d+(?:\.\d+)?|\.\d+))?\s*\)$/i)
   if (rgbMatch) {
     r = Number(rgbMatch[1])
     g = Number(rgbMatch[2])
     b = Number(rgbMatch[3])
-    if (rgbMatch[4] !== undefined) a = Math.max(0, Math.min(1, Number(rgbMatch[4])))
-    if (r <= 255 && g <= 255 && b <= 255) matched = true
+    const alpha = rgbMatch[4] !== undefined ? Number(rgbMatch[4]) : 1
+    if (r <= 255 && g <= 255 && b <= 255 && Number.isFinite(alpha)) {
+      a = Math.max(0, Math.min(1, alpha))
+      matched = true
+    }
   }
 
-  const hslMatch = !matched && s.match(/^hsla?\(\s*(\d{1,3})\s*,\s*(\d{1,3})%\s*,\s*(\d{1,3})%(?:\s*,\s*([\d.]+))?\s*\)$/i)
+  const hslMatch = !matched && s.match(/^hsla?\(\s*(\d{1,3})\s*,\s*(\d{1,3})%\s*,\s*(\d{1,3})%(?:\s*,\s*(\d+(?:\.\d+)?|\.\d+))?\s*\)$/i)
   if (hslMatch) {
-    ;[r, g, b] = hslToRgb(Number(hslMatch[1]), Number(hslMatch[2]), Number(hslMatch[3]))
-    if (hslMatch[4] !== undefined) a = Math.max(0, Math.min(1, Number(hslMatch[4])))
-    matched = true
+    const hIn = Number(hslMatch[1])
+    const sIn = Number(hslMatch[2])
+    const lIn = Number(hslMatch[3])
+    const alpha = hslMatch[4] !== undefined ? Number(hslMatch[4]) : 1
+    if (sIn <= 100 && lIn <= 100 && Number.isFinite(alpha)) {
+      ;[r, g, b] = hslToRgb(hIn, sIn, lIn)
+      a = Math.max(0, Math.min(1, alpha))
+      matched = true
+    }
   }
 
   if (!matched) return null
@@ -822,16 +888,26 @@ export function convertCases(raw: string): LocalToolResult | null {
 // ============================================================
 // 9. Unicode \uXXXX & HTML Entity Converter
 // ============================================================
+function safeCodePoint(cp: number, fallback: string): string {
+  return Number.isInteger(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : fallback
+}
+
+const NAMED_HTML_ENTITIES: Record<string, string> = {
+  quot: '"',
+  apos: "'",
+  lt: '<',
+  gt: '>',
+  nbsp: ' ',
+  amp: '&',
+}
+
 function decodeHtmlEntities(str: string): string {
-  return str
-    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => String.fromCodePoint(parseInt(hex, 16)))
-    .replace(/&#(\d+);/g, (_, dec) => String.fromCodePoint(parseInt(dec, 10)))
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;|&apos;/g, "'")
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&nbsp;/g, ' ')
-    .replace(/&amp;/g, '&')
+  // Single-pass decoding so double-encoded entities like &#38;lt; decode once to &lt;.
+  return str.replace(/&(?:#x([0-9a-fA-F]+)|#(\d+)|(quot|apos|lt|gt|nbsp|amp));/g, (full, hex, dec, named) => {
+    if (hex) return safeCodePoint(parseInt(hex, 16), full)
+    if (dec) return safeCodePoint(parseInt(dec, 10), full)
+    return NAMED_HTML_ENTITIES[named] ?? full
+  })
 }
 
 export function convertUnicode(raw: string): LocalToolResult | null {
@@ -845,7 +921,7 @@ export function convertUnicode(raw: string): LocalToolResult | null {
 
   if (hasUniEsc) {
     const decoded = trimmed
-      .replace(/\\u\{([0-9a-fA-F]+)\}/g, (_, h) => String.fromCodePoint(parseInt(h, 16)))
+      .replace(/\\u\{([0-9a-fA-F]+)\}/g, (full, h) => safeCodePoint(parseInt(h, 16), full))
       .replace(/\\u([0-9a-fA-F]{4})/g, (_, h) => String.fromCharCode(parseInt(h, 16)))
     items.push({ label: 'Unicode 解碼', value: decoded, mono: true })
     primaryCopy = decoded
@@ -856,12 +932,13 @@ export function convertUnicode(raw: string): LocalToolResult | null {
     if (!primaryCopy) primaryCopy = decoded
   }
 
-  const encoded = Array.from(trimmed)
-    .map((ch) => {
-      const code = ch.charCodeAt(0)
-      return code > 127 ? `\\u${code.toString(16).padStart(4, '0')}` : ch
-    })
-    .join('')
+  // Encode astral characters (emoji, etc.) as full UTF-16 surrogate pairs (\uXXXX\uYYYY)
+  // rather than dropping the trailing surrogate.
+  let encoded = ''
+  for (let i = 0; i < trimmed.length; i++) {
+    const code = trimmed.charCodeAt(i)
+    encoded += code > 127 ? `\\u${code.toString(16).padStart(4, '0')}` : trimmed[i]
+  }
   if (!hasUniEsc) {
     items.push({ label: 'Unicode Escape (\\uXXXX)', value: encoded, mono: true })
     if (!primaryCopy) primaryCopy = encoded
@@ -948,6 +1025,19 @@ export function generatePassword(lenRaw: string): LocalToolResult {
 
 export async function computeHashes(text: string): Promise<LocalToolResult> {
   const bytes = new TextEncoder().encode(text)
+  if (typeof crypto === 'undefined' || !crypto.subtle) {
+    return {
+      title: '本地雜湊計算不可用',
+      kind: 'hash',
+      items: [
+        {
+          label: '原因',
+          value: '目前環境未提供 Web Crypto（crypto.subtle）介面，請使用桌面版或安全來源執行。',
+          copyable: false,
+        },
+      ],
+    }
+  }
   const digestHex = async (algo: string) => {
     const buf = await crypto.subtle.digest(algo, bytes)
     return Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, '0')).join('')
@@ -1102,6 +1192,8 @@ export function detectInstantSuggestions(
 ): InstantSuggestion[] {
   const trimmed = input.trim()
   if (!trimmed || trimmed.startsWith('/')) return []
+  // Skip live auto-detection on huge pasted documents so typing never stalls.
+  if (trimmed.length > 20_000) return []
   const disabled = new Set(disabledTools.map((d) => d.toLowerCase()))
   const out: InstantSuggestion[] = []
 
@@ -1252,10 +1344,10 @@ export function detectInstantSuggestions(
     }
   }
 
-  // 9. Unicode \uXXXX or HTML entities
+  // 9. Unicode \uXXXX / \u{...} or HTML entities
   if (
     !disabled.has('uni') &&
-    /\\u[0-9a-fA-F]{4}|&(?:amp|lt|gt|quot|apos|nbsp|#\d+|#x[0-9a-fA-F]+);/.test(trimmed)
+    /\\u[0-9a-fA-F]{4}|\\u\{[0-9a-fA-F]+\}|&(?:amp|lt|gt|quot|apos|nbsp|#\d+|#x[0-9a-fA-F]+);/.test(trimmed)
   ) {
     const uni = convertUnicode(trimmed)
     if (uni && uni.primaryCopy && uni.primaryCopy !== trimmed) {

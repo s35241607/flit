@@ -735,7 +735,9 @@ html[data-motion='off'] *::after {
 }
 
 /* WebView2 keeps the page "visible" after the window hides, so App.vue sets
-   data-paused from the host's will-hide hook to stop every running animation. */
+   data-paused from the host's will-hide hook to stop every running animation. Every
+   element on purpose: a list of the animated ones misses the next one added (it missed
+   the Settings motion preview), which then runs for as long as Flit stays hidden. */
 html[data-paused] *,
 html[data-paused] *::before,
 html[data-paused] *::after {
@@ -1298,8 +1300,8 @@ html[data-motion='full'] :is(button, [role='button']):hover:not(:disabled) > svg
   transform: rotate(90deg);
 }
 
-/* Arrows and chevrons point a little further where they go. */
-html[data-motion='full'] :is(button, [role='button']):hover:not(:disabled) > svg:is(.lucide-chevron-down-icon, .lucide-arrow-down-icon) {
+/* Arrows and chevrons point a little further where they go (not while expanded/rotated). */
+html[data-motion='full'] :is(button, [role='button']):hover:not(:disabled):not([aria-expanded='true']) > svg:is(.lucide-chevron-down-icon, .lucide-arrow-down-icon) {
   transform: translateY(1.5px);
 }
 
@@ -1390,8 +1392,8 @@ html[data-motion='full'] :is(button, [role='button']):hover:not(:disabled) > svg
 }
 
 /* An icon inside a wrapper (a preset's icon on its tab, a picker row) hops too, so no
-   icon a button carries stays still. Zero specificity: never over a rule above. */
-html[data-motion='full'] :where(button, [role='button']):where(:hover:not(:disabled)) :where(:not(svg)) > :where(svg.lucide:not(.lucide-loader-circle-icon)) {
+   icon a button carries stays still (excluding icons inside nested buttons). Zero specificity. */
+html[data-motion='full'] :where(button, [role='button']):where(:hover:not(:disabled)) :where(:not(svg, button, [role='button'])) > :where(svg.lucide:not(.lucide-loader-circle-icon)) {
   animation: qcIconHop 420ms var(--ease-out);
 }
 
@@ -1983,51 +1985,83 @@ html[data-motion='full'] .submit-btn:not(.stop):hover:not(:disabled)::after {
 .hljs-type,
 .hljs-class { color: #93c5fd; }
 
-[data-theme='sakura-light'] .hljs-keyword,
-[data-theme='nordic'] .hljs-keyword,
-[data-theme='cream'] .hljs-keyword,
-[data-theme='mint-breeze'] .hljs-keyword,
-[data-theme='lavender-mist'] .hljs-keyword,
-[data-theme='paper'] .hljs-keyword,
-[data-theme='contrast'] .hljs-keyword,
-[data-theme='morandi'] .hljs-keyword,
-[data-theme='sunset-peach'] .hljs-keyword { color: #be185d; }
-[data-theme='sakura-light'] .hljs-string,
-[data-theme='nordic'] .hljs-string,
-[data-theme='cream'] .hljs-string,
-[data-theme='mint-breeze'] .hljs-string,
-[data-theme='lavender-mist'] .hljs-string,
-[data-theme='paper'] .hljs-string,
-[data-theme='contrast'] .hljs-string,
-[data-theme='morandi'] .hljs-string,
-[data-theme='sunset-peach'] .hljs-string { color: #15803d; }
-[data-theme='sakura-light'] .hljs-number,
-[data-theme='nordic'] .hljs-number,
-[data-theme='cream'] .hljs-number,
-[data-theme='mint-breeze'] .hljs-number,
-[data-theme='lavender-mist'] .hljs-number,
-[data-theme='paper'] .hljs-number,
-[data-theme='contrast'] .hljs-number,
-[data-theme='morandi'] .hljs-number,
-[data-theme='sunset-peach'] .hljs-number { color: #b45309; }
-[data-theme='sakura-light'] .hljs-title,
-[data-theme='nordic'] .hljs-title,
-[data-theme='cream'] .hljs-title,
-[data-theme='mint-breeze'] .hljs-title,
-[data-theme='lavender-mist'] .hljs-title,
-[data-theme='paper'] .hljs-title,
-[data-theme='contrast'] .hljs-title,
-[data-theme='morandi'] .hljs-title,
-[data-theme='sunset-peach'] .hljs-title,
-[data-theme='sakura-light'] .hljs-function,
-[data-theme='nordic'] .hljs-function,
-[data-theme='cream'] .hljs-function,
-[data-theme='mint-breeze'] .hljs-function,
-[data-theme='lavender-mist'] .hljs-function,
-[data-theme='paper'] .hljs-function,
-[data-theme='contrast'] .hljs-function,
-[data-theme='morandi'] .hljs-function,
-[data-theme='sunset-peach'] .hljs-function { color: #1d4ed8; }
+:is(
+  [data-theme='sakura-light'],
+  [data-theme='nordic'],
+  [data-theme='cream'],
+  [data-theme='mint-breeze'],
+  [data-theme='lavender-mist'],
+  [data-theme='paper'],
+  [data-theme='contrast'],
+  [data-theme='morandi'],
+  [data-theme='sunset-peach']
+) :is(.hljs-keyword, .hljs-selector-tag, .hljs-built_in) { color: #be185d; }
+:is(
+  [data-theme='sakura-light'],
+  [data-theme='nordic'],
+  [data-theme='cream'],
+  [data-theme='mint-breeze'],
+  [data-theme='lavender-mist'],
+  [data-theme='paper'],
+  [data-theme='contrast'],
+  [data-theme='morandi'],
+  [data-theme='sunset-peach']
+) :is(.hljs-string, .hljs-attr) { color: #15803d; }
+:is(
+  [data-theme='sakura-light'],
+  [data-theme='nordic'],
+  [data-theme='cream'],
+  [data-theme='mint-breeze'],
+  [data-theme='lavender-mist'],
+  [data-theme='paper'],
+  [data-theme='contrast'],
+  [data-theme='morandi'],
+  [data-theme='sunset-peach']
+) :is(.hljs-number, .hljs-literal) { color: #b45309; }
+:is(
+  [data-theme='sakura-light'],
+  [data-theme='nordic'],
+  [data-theme='cream'],
+  [data-theme='mint-breeze'],
+  [data-theme='lavender-mist'],
+  [data-theme='paper'],
+  [data-theme='contrast'],
+  [data-theme='morandi'],
+  [data-theme='sunset-peach']
+) :is(.hljs-title, .hljs-section, .hljs-function) { color: #1d4ed8; }
+:is(
+  [data-theme='sakura-light'],
+  [data-theme='nordic'],
+  [data-theme='cream'],
+  [data-theme='mint-breeze'],
+  [data-theme='lavender-mist'],
+  [data-theme='paper'],
+  [data-theme='contrast'],
+  [data-theme='morandi'],
+  [data-theme='sunset-peach']
+) :is(.hljs-comment, .hljs-quote) { color: #5c6776; }
+:is(
+  [data-theme='sakura-light'],
+  [data-theme='nordic'],
+  [data-theme='cream'],
+  [data-theme='mint-breeze'],
+  [data-theme='lavender-mist'],
+  [data-theme='paper'],
+  [data-theme='contrast'],
+  [data-theme='morandi'],
+  [data-theme='sunset-peach']
+) :is(.hljs-variable, .hljs-template-variable) { color: #a21caf; }
+:is(
+  [data-theme='sakura-light'],
+  [data-theme='nordic'],
+  [data-theme='cream'],
+  [data-theme='mint-breeze'],
+  [data-theme='lavender-mist'],
+  [data-theme='paper'],
+  [data-theme='contrast'],
+  [data-theme='morandi'],
+  [data-theme='sunset-peach']
+) :is(.hljs-type, .hljs-class) { color: #0369a1; }
 
 /* ============================================================
    Unified action button (copy / paste-back / speak) — every copy-style

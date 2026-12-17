@@ -97,23 +97,37 @@ function endArrival(e: AnimationEvent) {
   }
 }
 
+let flyFrame = 0
+let flyFallback = 0
+let cancelFly: (() => void) | null = null
+
 onMounted(() => {
   if (arrival?.kind !== 'fly') return
   // A page that runs no frames (an occluded window) would keep the bubble hidden: after
   // a moment it is shown without the flight.
-  const fallback = window.setTimeout(() => {
-    cancelAnimationFrame(frame)
+  flyFallback = window.setTimeout(() => {
+    cancelAnimationFrame(flyFrame)
     flying.value = false
   }, 200)
   // After the chat has scrolled to the new bubble, before the first frame shows it.
-  const frame = requestAnimationFrame(() => {
-    window.clearTimeout(fallback)
+  flyFrame = requestAnimationFrame(() => {
+    window.clearTimeout(flyFallback)
     if (!pillRef.value || !userTextRef.value || !fullMotion()) {
       flying.value = false
       return
     }
-    flyFromComposer(pillRef.value, userTextRef.value, arrival.from, () => (flying.value = false))
+    cancelFly = flyFromComposer(pillRef.value, userTextRef.value, arrival.from, () => {
+      cancelFly = null
+      flying.value = false
+    })
   })
+})
+
+onUnmounted(() => {
+  window.clearTimeout(flyFallback)
+  cancelAnimationFrame(flyFrame)
+  cancelFly?.()
+  cancelFly = null
 })
 
 // Long pasted user messages fold to a few lines until expanded.
@@ -214,21 +228,35 @@ const parsed = computed(() => {
 })
 
 // Edge light (full motion): a light on the card's border that follows the pointer. Only
-// the light moves (transform) inside a ring mask that is drawn once.
+// the light moves (transform) inside a ring mask that is drawn once; coalesced to 1 rAF.
 const edgeSpotRef = ref<HTMLElement | null>(null)
+let edgeFrame = 0
+let edgeCard: HTMLElement | null = null
+let edgeClientX = 0
+let edgeClientY = 0
 
 function moveEdgeLight(e: PointerEvent) {
-  const spot = edgeSpotRef.value
-  if (!spot || e.pointerType === 'touch' || !fullMotion()) return
-  const card = e.currentTarget as HTMLElement
-  const r = card.getBoundingClientRect()
-  const z = card.offsetWidth ? r.width / card.offsetWidth : 1
-  spot.style.transform = `translate(${(e.clientX - r.left) / z}px, ${(e.clientY - r.top) / z}px)`
+  if (!edgeSpotRef.value || e.pointerType === 'touch' || !fullMotion()) return
+  edgeCard = e.currentTarget as HTMLElement
+  edgeClientX = e.clientX
+  edgeClientY = e.clientY
+  if (edgeFrame) return
+  edgeFrame = requestAnimationFrame(() => {
+    edgeFrame = 0
+    const spot = edgeSpotRef.value
+    const card = edgeCard
+    if (!spot || !card) return
+    const r = card.getBoundingClientRect()
+    const z = card.offsetWidth ? r.width / card.offsetWidth : 1
+    spot.style.transform = `translate(${(edgeClientX - r.left) / z}px, ${(edgeClientY - r.top) / z}px)`
+  })
 }
+onUnmounted(() => cancelAnimationFrame(edgeFrame))
 
 // The bar's buttons are static HTML from the renderer: their own markup goes back after
-// the "copied" check.
+// the "copied" check. Timers are tracked per button so rapid clicks never revert early.
 const tableActLabels = new WeakMap<HTMLButtonElement, string>()
+const btnResetTimers = new WeakMap<HTMLButtonElement, number>()
 
 function tableAction(btn: HTMLButtonElement) {
   if (btn.dataset.tableAct === 'clear') {
@@ -248,10 +276,16 @@ function tableAction(btn: HTMLButtonElement) {
   if (!tableActLabels.has(btn)) tableActLabels.set(btn, btn.innerHTML)
   btn.innerHTML = `${CHECK_ICON}<span class="act-label">${act === 'markdown' ? 'MD' : '已複製'}</span>`
   btn.classList.add('copied')
-  window.setTimeout(() => {
-    btn.innerHTML = tableActLabels.get(btn) ?? btn.innerHTML
-    btn.classList.remove('copied')
-  }, 1500)
+  const prev = btnResetTimers.get(btn)
+  if (prev) window.clearTimeout(prev)
+  btnResetTimers.set(
+    btn,
+    window.setTimeout(() => {
+      btnResetTimers.delete(btn)
+      btn.innerHTML = tableActLabels.get(btn) ?? btn.innerHTML
+      btn.classList.remove('copied')
+    }, 1500)
+  )
 }
 
 function handleMarkdownInput(event: Event) {
@@ -322,13 +356,16 @@ const fallbackSpeakText = computed(() => {
   return firstLine.replace(/\([^)]*\)/g, '').trim()
 })
 
+let copyFeedbackTimer = 0
 function triggerCopy(key: string, text: string) {
   emit('copy', text)
   copiedKey.value = key
-  window.setTimeout(() => {
+  window.clearTimeout(copyFeedbackTimer)
+  copyFeedbackTimer = window.setTimeout(() => {
     if (copiedKey.value === key) copiedKey.value = null
   }, 1500)
 }
+onUnmounted(() => window.clearTimeout(copyFeedbackTimer))
 
 function handleCopyAllItems() {
   if (!parsed.value?.items.length) return
@@ -360,7 +397,11 @@ function handleMarkdownClick(event: MouseEvent) {
   const link = target.closest('a[href]') as HTMLAnchorElement | null
   if (link) {
     event.preventDefault()
-    if (/^https?:/i.test(link.href)) emit('open-url', link.href)
+    // Judged on the attribute as written: `href="#"` (a refused scheme) resolves to the
+    // page's own address in `link.href`. What is opened is the resolved address, which
+    // the browser has percent-encoded (no raw space or quote reaches the host).
+    const rawHref = (link.getAttribute('href') || '').trim()
+    if (/^https?:\/\//i.test(rawHref) && /^https?:\/\//i.test(link.href)) emit('open-url', link.href)
     return
   }
   // A reply table (utils/replyTable.ts): a header sorts (not when the press dragged its
@@ -384,10 +425,16 @@ function handleMarkdownClick(event: MouseEvent) {
     emit('copy', rawCode)
     btn.innerHTML = `${CHECK_ICON}<span class="act-label">已複製</span>`
     btn.classList.add('copied')
-    window.setTimeout(() => {
-      btn.innerHTML = `${COPY_ICON}<span class="act-label">複製</span>`
-      btn.classList.remove('copied')
-    }, 1500)
+    const prev = btnResetTimers.get(btn)
+    if (prev) window.clearTimeout(prev)
+    btnResetTimers.set(
+      btn,
+      window.setTimeout(() => {
+        btnResetTimers.delete(btn)
+        btn.innerHTML = `${COPY_ICON}<span class="act-label">複製</span>`
+        btn.classList.remove('copied')
+      }, 1500)
+    )
   } catch {
     // ignore
   }
@@ -611,9 +658,11 @@ function handleMarkdownClick(event: MouseEvent) {
 
           <!-- Structured Translation Card View -->
           <div v-else-if="parsed" class="translation-view">
+            <ReplySteps v-if="allSteps.length" :items="allSteps" @open-url="emit('open-url', $event)" />
             <!-- Main Sentence Block -->
             <div v-if="parsed.main" class="trans-main-box">
               <div class="trans-main-text">{{ parsed.main.text }}</div>
+              <div v-if="parsed.main.note" class="trans-main-note">{{ parsed.main.note }}</div>
               <div class="trans-toolbar">
                 <div class="toolbar-left">
                   <button
@@ -1213,6 +1262,14 @@ html[data-motion='full'] .assistant-card:hover .edge-light-spot {
   color: var(--text-primary);
   white-space: pre-wrap;
   word-break: break-word;
+  user-select: text;
+}
+
+.trans-main-note {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--text-muted);
+  line-height: 1.45;
   user-select: text;
 }
 

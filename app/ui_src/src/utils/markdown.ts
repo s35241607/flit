@@ -1,17 +1,75 @@
 import { Marked, type Token, type Tokens } from 'marked'
 import { TABLE_FILTER_MIN_ROWS } from './replyTable'
-// The "common" build (~37 languages) keeps the single-file bundle ~half the size of
-// the full 190-language import and makes highlightAuto far cheaper while streaming.
-import hljs from 'highlight.js/lib/common'
-// Not in the common build, and common on Windows: a ```powershell block was detected
-// as Perl by highlightAuto (wrong colours, and the slowest path).
-import powershell from 'highlight.js/lib/languages/powershell'
-import dos from 'highlight.js/lib/languages/dos'
+// highlight.js core with the languages registered below, instead of its "common" build
+// (37) or the full import (190): a smaller single-file bundle. A block that names no
+// language is detected among AUTO_LANGUAGES only (detection tries every grammar it is
+// given, on every block while a reply streams); the others colour a block that names them.
+import hljs from 'highlight.js/lib/core'
+import bash from 'highlight.js/lib/languages/bash'
+import c from 'highlight.js/lib/languages/c'
+import cpp from 'highlight.js/lib/languages/cpp'
+import csharp from 'highlight.js/lib/languages/csharp'
+import css from 'highlight.js/lib/languages/css'
+import diff from 'highlight.js/lib/languages/diff'
 import dockerfile from 'highlight.js/lib/languages/dockerfile'
+import dos from 'highlight.js/lib/languages/dos'
+import go from 'highlight.js/lib/languages/go'
+import ini from 'highlight.js/lib/languages/ini'
+import java from 'highlight.js/lib/languages/java'
+import javascript from 'highlight.js/lib/languages/javascript'
+import json from 'highlight.js/lib/languages/json'
+import kotlin from 'highlight.js/lib/languages/kotlin'
+import lua from 'highlight.js/lib/languages/lua'
+import makefile from 'highlight.js/lib/languages/makefile'
+import markdown from 'highlight.js/lib/languages/markdown'
+import php from 'highlight.js/lib/languages/php'
+import plaintext from 'highlight.js/lib/languages/plaintext'
+import powershell from 'highlight.js/lib/languages/powershell'
+import python from 'highlight.js/lib/languages/python'
+import r from 'highlight.js/lib/languages/r'
+import ruby from 'highlight.js/lib/languages/ruby'
+import rust from 'highlight.js/lib/languages/rust'
+import scss from 'highlight.js/lib/languages/scss'
+import shell from 'highlight.js/lib/languages/shell'
+import sql from 'highlight.js/lib/languages/sql'
+import swift from 'highlight.js/lib/languages/swift'
+import typescript from 'highlight.js/lib/languages/typescript'
+import xml from 'highlight.js/lib/languages/xml'
+import yaml from 'highlight.js/lib/languages/yaml'
 
-hljs.registerLanguage('powershell', powershell)
-hljs.registerLanguage('dos', dos)
+hljs.registerLanguage('bash', bash)
+hljs.registerLanguage('c', c)
+hljs.registerLanguage('cpp', cpp)
+hljs.registerLanguage('csharp', csharp)
+hljs.registerLanguage('css', css)
+hljs.registerLanguage('diff', diff)
 hljs.registerLanguage('dockerfile', dockerfile)
+hljs.registerLanguage('dos', dos)
+hljs.registerLanguage('go', go)
+hljs.registerLanguage('ini', ini)
+hljs.registerLanguage('java', java)
+hljs.registerLanguage('javascript', javascript)
+hljs.registerLanguage('json', json)
+hljs.registerLanguage('markdown', markdown)
+hljs.registerLanguage('php', php)
+hljs.registerLanguage('plaintext', plaintext)
+hljs.registerLanguage('powershell', powershell)
+hljs.registerLanguage('python', python)
+hljs.registerLanguage('rust', rust)
+hljs.registerLanguage('scss', scss)
+hljs.registerLanguage('sql', sql)
+hljs.registerLanguage('typescript', typescript)
+hljs.registerLanguage('xml', xml)
+hljs.registerLanguage('yaml', yaml)
+const AUTO_LANGUAGES = hljs.listLanguages()
+// Only for a block that names them (```kotlin): never guessed.
+hljs.registerLanguage('kotlin', kotlin)
+hljs.registerLanguage('lua', lua)
+hljs.registerLanguage('makefile', makefile)
+hljs.registerLanguage('r', r)
+hljs.registerLanguage('ruby', ruby)
+hljs.registerLanguage('shell', shell)
+hljs.registerLanguage('swift', swift)
 
 function escapeHtml(str: string): string {
   return str
@@ -64,7 +122,7 @@ function highlight(text: string, language: string): string {
   let html: string
   try {
     if (language && hljs.getLanguage(language)) html = hljs.highlight(text, { language }).value
-    else if (text.length <= AUTO_DETECT_MAX) html = hljs.highlightAuto(text).value
+    else if (text.length <= AUTO_DETECT_MAX) html = hljs.highlightAuto(text, AUTO_LANGUAGES).value
     else html = escapeHtml(text)
   } catch {
     html = escapeHtml(text)
@@ -91,12 +149,124 @@ export function fenceClosed(raw: string): boolean {
   return last.length >= open[1].length && /^(`+|~+)$/.test(last) && last[0] === open[1][0]
 }
 
+/** True when `token` (or the trailing nested block of a list / blockquote) is an unclosed fence. */
+function hasOpenFence(token: Token): boolean {
+  if (token.type === 'code') return !fenceClosed(token.raw)
+  if (token.type === 'blockquote' && 'tokens' in token && Array.isArray(token.tokens) && token.tokens.length) {
+    return hasOpenFence(token.tokens[token.tokens.length - 1])
+  }
+  if (token.type === 'list' && 'items' in token && Array.isArray(token.items) && token.items.length) {
+    const lastItem = token.items[token.items.length - 1]
+    if (lastItem?.tokens?.length) return hasOpenFence(lastItem.tokens[lastItem.tokens.length - 1])
+  }
+  return false
+}
+
+// Defense-in-depth HTML allowlist sanitizer (runs in browser / WebView2 on newly rendered blocks).
+const SAFE_TAGS = new Set([
+  'p', 'br', 'hr', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+  'ul', 'ol', 'li', 'blockquote', 'pre', 'code', 'span', 'strong', 'em', 'del',
+  'a', 'table', 'thead', 'tbody', 'tr', 'th', 'td', 'div', 'label', 'input', 'button',
+  'svg', 'path', 'rect', 'circle', 'line', 'polyline',
+])
+const DROP_WITH_BODY = new Set(['script', 'style', 'iframe', 'object', 'embed', 'template', 'noscript'])
+const SAFE_ATTRS = new Set([
+  'class', 'title', 'href', 'target', 'rel', 'align', 'start', 'type', 'disabled', 'checked',
+  'tabindex', 'aria-sort', 'aria-hidden', 'aria-label', 'placeholder', 'spellcheck', 'autocomplete',
+  'data-code', 'data-table-act', 'data-count',
+  'xmlns', 'width', 'height', 'viewbox', 'fill', 'stroke', 'stroke-width', 'stroke-linecap', 'stroke-linejoin',
+  'd', 'x', 'y', 'rx', 'ry', 'cx', 'cy', 'r', 'x1', 'y1', 'x2', 'y2', 'points',
+])
+
+let domParser: DOMParser | null = null
+
+function sanitizeBlockHtml(html: string): string {
+  if (typeof DOMParser === 'undefined' || !html.includes('<')) return html
+  domParser ??= new DOMParser()
+  const doc = domParser.parseFromString(html, 'text/html')
+  const cleanNode = (parent: Element) => {
+    for (const child of Array.from(parent.childNodes)) {
+      if (child.nodeType === 8) {
+        child.remove()
+        continue
+      }
+      if (child.nodeType !== 1) continue
+      const el = child as Element
+      const tag = el.tagName.toLowerCase()
+      if (DROP_WITH_BODY.has(tag)) {
+        el.remove()
+        continue
+      }
+      if (!SAFE_TAGS.has(tag)) {
+        const txt = doc.createTextNode(el.textContent || '')
+        el.replaceWith(txt)
+        continue
+      }
+      for (const attr of Array.from(el.attributes)) {
+        const name = attr.name.toLowerCase()
+        if (name.startsWith('on') || !SAFE_ATTRS.has(name)) {
+          el.removeAttribute(attr.name)
+          continue
+        }
+        if (name === 'href') {
+          const val = attr.value.trim()
+          if (val !== '#' && !/^https?:\/\//i.test(val)) {
+            el.setAttribute('href', '#')
+          }
+        }
+      }
+      if (tag === 'input') {
+        const t = (el.getAttribute('type') || '').toLowerCase()
+        if (t !== 'checkbox' && !(t === 'text' && el.classList.contains('md-table-q'))) {
+          el.remove()
+          continue
+        }
+      }
+      cleanNode(el)
+    }
+  }
+  cleanNode(doc.body)
+  return doc.body.innerHTML
+}
+
 const marked = new Marked({
   gfm: true,
   breaks: true,
 })
 
 marked.use({
+  tokenizer: {
+    // Prevent marked@15's Tokenizer.tag from setting lexer.state.inRawBlock = true on
+    // <kbd>/<pre>/<script>/<style>, which otherwise lets malformed tags like
+    // `<img/src=x/onerror=...>` bypass HTML escaping inside inlineText().
+    tag(src: string) {
+      const cap = this.rules.inline.tag.exec(src)
+      if (cap) {
+        this.lexer.state.inRawBlock = false
+        return {
+          type: 'html',
+          raw: cap[0],
+          inLink: this.lexer.state.inLink,
+          inRawBlock: false,
+          block: false,
+          text: cap[0],
+        }
+      }
+      return undefined
+    },
+    inlineText(src: string) {
+      const cap = this.rules.inline.text.exec(src)
+      if (cap) {
+        return {
+          type: 'text',
+          raw: cap[0],
+          text: cap[0],
+          escaped: false,
+        }
+      }
+      return undefined
+    },
+  },
   renderer: {
     // Prevent raw HTML injection (XSS -> pywebview bridge hardening)
     html({ text }: { text: string }) {
@@ -156,7 +326,7 @@ marked.use({
       this: { parser: { parseInline(tokens: unknown[]): string } },
       { href, title, tokens }: { href: string; title?: string | null; tokens: unknown[] }
     ) {
-      const safeHref = /^https?:/i.test(href) ? escapeHtml(href) : '#'
+      const safeHref = /^https?:\/\//i.test(href) ? escapeHtml(href) : '#'
       const titleAttr = title ? ` title="${escapeHtml(title)}"` : ''
       return `<a href="${safeHref}" target="_blank" rel="noopener noreferrer"${titleAttr}>${this.parser.parseInline(tokens)}</a>`
     },
@@ -168,20 +338,25 @@ marked.use({
 // every block it had.
 const blockCache = new Lru<string>(600)
 
-/**
- * The markdown as HTML, one string per top-level block (paragraph, list, code block...),
- * so a caller can replace only the blocks that changed. `streaming`: the last block is
- * still being written; it is never cached, and a code block whose fence is still open
- * is shown escaped, without highlighting. Joined, the blocks equal `marked.parse(raw)`.
- */
-export function renderMarkdownBlocks(raw: string, streaming = false): string[] {
-  if (!raw) return []
-  let tokens: Token[]
-  try {
-    tokens = marked.lexer(raw)
-  } catch {
-    return [`<p>${escapeHtml(raw)}</p>`]
-  }
+// Streaming prefix lex cache: avoids re-lexing the entire document from byte 0 on every
+// 30 ms chunk when a long reply grows at the end. Only used while streaming === true;
+// finished renders always perform a full marked.lexer(raw) pass.
+const STREAM_PREFIX_SAFE_TAIL = new Set(['paragraph', 'heading', 'hr', 'code'])
+let streamPrefixCache: { prefix: string; blocks: string[] } | null = null
+
+function serializeLinks(links: Record<string, { href: string | null; title: string | null }> | undefined): string {
+  if (!links) return ''
+  const entries = Object.entries(links)
+  if (!entries.length) return ''
+  entries.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
+  return entries.map(([k, v]) => `${k}\x1f${v.href ?? ''}\x1f${v.title ?? ''}`).join('\x1e')
+}
+
+function renderTokenGroups(
+  tokens: Token[],
+  linksKey: string,
+  streaming: boolean
+): string[] {
   // Consecutive top-level text tokens render as one paragraph (marked's parser joins
   // them), so they stay one block.
   const groups: Token[][] = []
@@ -193,19 +368,20 @@ export function renderMarkdownBlocks(raw: string, streaming = false): string[] {
   }
   return groups.map((group, i) => {
     const writing = streaming && i === groups.length - 1
-    const open = writing && group[0].type === 'code' && !fenceClosed(group[0].raw)
+    const open = writing && hasOpenFence(group[group.length - 1])
     // A table still being written renders without its bar, so it never takes a finished one's.
     const kind = open ? 'open' : writing && group[0].type === 'table' ? 'table-writing' : group[0].type
-    const key = `${kind}\0${group.map((t) => t.raw).join('')}`
+    const rawGroup = group.map((t) => t.raw).join('')
+    const key = linksKey ? `${kind}\0${linksKey}\0${rawGroup}` : `${kind}\0${rawGroup}`
     const hit = blockCache.get(key)
     if (hit !== undefined) return hit
     let html: string
     plainCode = open
     writingBlock = writing
     try {
-      html = marked.parser(group)
+      html = sanitizeBlockHtml(marked.parser(group))
     } catch {
-      html = `<p>${escapeHtml(group.map((t) => t.raw).join(''))}</p>`
+      html = `<p>${escapeHtml(rawGroup)}</p>`
     } finally {
       plainCode = false
       writingBlock = false
@@ -213,6 +389,101 @@ export function renderMarkdownBlocks(raw: string, streaming = false): string[] {
     if (!writing) blockCache.set(key, html)
     return html
   })
+}
+
+/**
+ * The markdown as HTML, one string per top-level block (paragraph, list, code block...),
+ * so a caller can replace only the blocks that changed. `streaming`: the last block is
+ * still being written; it is never cached, and a code block whose fence is still open
+ * is shown escaped, without highlighting. Joined, the blocks equal `marked.parse(raw)`.
+ */
+export function renderMarkdownBlocks(raw: string, streaming = false): string[] {
+  if (!raw) return []
+
+  if (
+    streaming &&
+    streamPrefixCache &&
+    raw.length > streamPrefixCache.prefix.length &&
+    raw.startsWith(streamPrefixCache.prefix)
+  ) {
+    const tail = raw.slice(streamPrefixCache.prefix.length)
+    // Fall back to a full lex if a reference-link definition appears in the tail.
+    if (!/^ {0,3}\[[^\]]+\]:/m.test(tail)) {
+      try {
+        const tailTokens = marked.lexer(tail)
+        const tailLinks = serializeLinks((tailTokens as unknown as { links?: Record<string, { href: string | null; title: string | null }> }).links)
+        if (!tailLinks) {
+          const tailBlocks = renderTokenGroups(tailTokens, '', true)
+          const combined = [...streamPrefixCache.blocks, ...tailBlocks]
+          // Advance the frozen prefix if more completed blocks have settled in the tail.
+          updateStreamPrefixCache(streamPrefixCache.prefix, streamPrefixCache.blocks, tailTokens, tailBlocks)
+          return combined
+        }
+      } catch {
+        // fall through to full lex
+      }
+    }
+  }
+
+  let tokens: Token[]
+  try {
+    tokens = marked.lexer(raw)
+  } catch {
+    return [`<p>${escapeHtml(raw)}</p>`]
+  }
+  const linksKey = serializeLinks(
+    (tokens as unknown as { links?: Record<string, { href: string | null; title: string | null }> }).links
+  )
+  const blocks = renderTokenGroups(tokens, linksKey, streaming)
+  if (streaming && !linksKey) {
+    updateStreamPrefixCache('', [], tokens, blocks)
+  } else if (!streaming) {
+    streamPrefixCache = null
+  }
+  return blocks
+}
+
+function updateStreamPrefixCache(
+  basePrefix: string,
+  baseBlocks: string[],
+  tokens: Token[],
+  blocks: string[]
+): void {
+  // Freeze everything up to the last safe `space` token that leaves at least 2 tokens
+  // mutable at the tail (never freezing after a list/blockquote/table/open code block).
+  let cutTokenIdx = -1
+  let blockCount = 0
+  let cutBlockCount = 0
+  for (let i = 0; i < tokens.length - 2; i++) {
+    const tok = tokens[i]
+    const prev = i > 0 ? tokens[i - 1] : null
+    if (tok.type === 'space') {
+      // Fenced code only: an indented block goes on after a blank line (its next lines
+      // would be lexed as a second block if the text were cut here).
+      if (
+        prev &&
+        STREAM_PREFIX_SAFE_TAIL.has(prev.type) &&
+        (prev.type !== 'code' || (/^ {0,3}(`{3,}|~{3,})/.test(prev.raw) && fenceClosed(prev.raw)))
+      ) {
+        cutTokenIdx = i
+        cutBlockCount = blockCount
+      }
+      continue
+    }
+    if (tok.type === 'def') continue
+    if (tok.type === 'text' && prev?.type === 'text') continue
+    blockCount++
+  }
+  if (cutTokenIdx >= 0 && cutBlockCount > 0) {
+    let added = ''
+    for (let i = 0; i <= cutTokenIdx; i++) added += tokens[i].raw
+    if (added.endsWith('\n\n')) {
+      streamPrefixCache = {
+        prefix: basePrefix + added,
+        blocks: [...baseBlocks, ...blocks.slice(0, cutBlockCount)],
+      }
+    }
+  }
 }
 
 export function renderMarkdown(raw: string): string {

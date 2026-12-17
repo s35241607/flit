@@ -18,7 +18,7 @@ export function formatResetTime(iso: string): string {
   const diffMs = new Date(iso).getTime() - Date.now()
   if (Number.isNaN(diffMs)) return ''
   if (diffMs <= 0) return '即將重置'
-  const mins = Math.round(diffMs / 60000)
+  const mins = Math.max(1, Math.round(diffMs / 60000))
   if (mins < 60) return `${mins} 分後重置`
   const hrs = Math.floor(mins / 60)
   if (hrs < 24) return `${hrs}h ${mins % 60}m 後重置`

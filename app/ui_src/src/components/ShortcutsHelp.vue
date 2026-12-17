@@ -29,7 +29,9 @@ const groups = computed<{ title: string; note?: string; rows: Row[] }[]>(() => [
     note: '在任何程式中都有效，可在設定 → 熱鍵與效能修改',
     rows: [
       { keys: [split(props.hotkey || 'Alt+Space')], label: '喚出 / 隱藏 Flit' },
-      { keys: [split(props.translateHotkey || 'Alt+E')], label: '翻譯目前反白的文字' },
+      ...(props.translateHotkey
+        ? [{ keys: [split(props.translateHotkey)], label: '反白文字快選動作' }]
+        : []),
       ...(props.switchHotkey
         ? [{ keys: [split(props.switchHotkey)], label: '打字切換視窗（再按一次往下選）' }]
         : []),
@@ -54,6 +56,7 @@ const groups = computed<{ title: string; note?: string; rows: Row[] }[]>(() => [
       { keys: [['Ctrl', 'Shift', 'R']], label: '朗讀最新回覆' },
       { keys: [['Ctrl', 'L']], label: '清空目前對話' },
       { keys: [['Ctrl', 'H']], label: '開關對話紀錄' },
+      { keys: [['Alt', '←'], ['Alt', '→']], label: '移動表格欄位（表頭聚焦時）' },
     ],
   },
   {
@@ -84,7 +87,8 @@ const groups = computed<{ title: string; note?: string; rows: Row[] }[]>(() => [
       { keys: [['Shift', 'Enter']], label: '換行' },
       { keys: [['↑'], ['↓']], label: '叫回之前的輸入' },
       { keys: [['/']], label: '快捷網址與擴充工具（Tab 補完）' },
-      { keys: [['1–9']], label: '對反白文字執行第 N 個動作' },
+      { keys: [['=']], label: '本地計算機（例：= 1280 * 1.05）' },
+      { keys: [['1–9']], label: '對反白文字執行第 N 個動作（輸入框為空時）' },
     ],
   },
   {

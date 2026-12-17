@@ -241,12 +241,16 @@ class UsageStats:
                 for old in sorted(data, key=lambda k: data[k][1])[: len(data) - self.MAX_ENTRIES]:
                     del data[old]
             snapshot = json.dumps(data, ensure_ascii=False)
-        tmp = self._path.with_name(self._path.name + ".tmp")
-        try:
-            tmp.write_text(snapshot, encoding="utf-8")
-            os.replace(tmp, self._path)
-        except OSError:
-            log.warning("could not save switcher stats", exc_info=True)
+            tmp = self._path.with_name(f"{self._path.name}.{threading.get_ident()}.tmp")
+            try:
+                tmp.write_text(snapshot, encoding="utf-8")
+                os.replace(tmp, self._path)
+            except OSError:
+                log.warning("could not save switcher stats", exc_info=True)
+                try:
+                    tmp.unlink(missing_ok=True)
+                except OSError:
+                    pass
 
 
 class IconCache:
@@ -299,28 +303,53 @@ def _class_name(hwnd: int) -> str:
     return buf.value
 
 
-def _probe(hwnd: int) -> WindowProbe:
+def _probe_switchable(hwnd: int, own_pid: int) -> WindowProbe | None:
+    """Fast pre-filtered probe: checks cheap Win32 styles/owner/size/title length before
+    calling DwmGetWindowAttribute(DWMWA_CLOAKED) or copying window text."""
     h = wintypes.HWND(hwnd)
-    title = ""
+    pid = _window_pid(hwnd)
+    if pid == own_pid:
+        return None
+    ex_style = int(user32.GetWindowLongPtrW(h, GWL_EXSTYLE))
+    if ex_style & WS_EX_NOACTIVATE:
+        return None
+    app_window = bool(ex_style & WS_EX_APPWINDOW)
+    if (ex_style & WS_EX_TOOLWINDOW) and not app_window:
+        return None
+    owned = bool(user32.GetWindow(h, GW_OWNER))
+    if owned and not app_window:
+        return None
     length = user32.GetWindowTextLengthW(h)
-    if length > 0:
-        buf = ctypes.create_unicode_buffer(min(length, 512) + 1)
-        user32.GetWindowTextW(h, buf, len(buf))
-        title = buf.value
+    if length <= 0:
+        return None
+    minimized = bool(user32.IsIconic(h))
     rect = wintypes.RECT()
     if not user32.GetWindowRect(h, ctypes.byref(rect)):
-        rect = wintypes.RECT(0, 0, 800, 600)  # unknown size: don't filter on it
+        rect = wintypes.RECT(0, 0, 800, 600)
+    size = (int(rect.right - rect.left), int(rect.bottom - rect.top))
+    if not minimized and min(size) < MIN_WINDOW_PX:
+        return None
+    cls = _class_name(hwnd)
+    if cls in SKIP_CLASSES:
+        return None
+    buf = ctypes.create_unicode_buffer(min(length, 512) + 1)
+    user32.GetWindowTextW(h, buf, len(buf))
+    title = buf.value
+    if not title.strip():
+        return None
+    if _is_cloaked(hwnd):
+        return None
     return WindowProbe(
         hwnd=hwnd,
         title=title,
-        class_name=_class_name(hwnd),
-        pid=_window_pid(hwnd),
-        visible=True,  # only visible windows are probed
-        cloaked=_is_cloaked(hwnd),
-        ex_style=int(user32.GetWindowLongPtrW(h, GWL_EXSTYLE)),
-        owned=bool(user32.GetWindow(h, GW_OWNER)),
-        minimized=bool(user32.IsIconic(h)),
-        size=(int(rect.right - rect.left), int(rect.bottom - rect.top)),
+        class_name=cls,
+        pid=pid,
+        visible=True,
+        cloaked=False,
+        ex_style=ex_style,
+        owned=owned,
+        minimized=minimized,
+        size=size,
     )
 
 
@@ -393,15 +422,29 @@ def _icon_data_url(hicon: int, exe_path: str) -> str:
     except Exception:
         return ""
     icon = None
+    src = None
     try:
         if hicon:
-            # FromHandle does not take ownership: the handle stays the other process's.
-            icon = Drawing.Icon.FromHandle(System.IntPtr(hicon))
-        elif exe_path and os.path.isfile(exe_path):
+            # Convert unsigned 64-bit HICON to signed 64-bit for System.IntPtr, and fall back
+            # to the executable's associated icon if the handle is invalid or destroyed.
+            try:
+                signed_hicon = ctypes.c_ssize_t(hicon).value
+                icon = Drawing.Icon.FromHandle(System.IntPtr(signed_hicon))
+                src = icon.ToBitmap()
+            except Exception:
+                if icon is not None:
+                    try:
+                        icon.Dispose()
+                    except Exception:
+                        pass
+                    icon = None
+                src = None
+        if src is None and exe_path and os.path.isfile(exe_path):
             icon = Drawing.Icon.ExtractAssociatedIcon(exe_path)
-        if icon is None:
+            if icon is not None:
+                src = icon.ToBitmap()
+        if src is None:
             return ""
-        src = icon.ToBitmap()
         bmp = Drawing.Bitmap(ICON_PX, ICON_PX)
         stream = SysIO.MemoryStream()
         try:
@@ -537,8 +580,10 @@ class WindowSwitcher:
         self._stats = UsageStats(stats_path)
         self._icons = IconCache()
         self._lock = threading.Lock()
-        # hwnd -> (executable path, icon handle) of the last listing
-        self._listed: dict[int, tuple[str, int]] = {}
+        # hwnd -> (executable path, icon handle or None if deferred) of the last listing
+        self._listed: dict[int, tuple[str, int | None]] = {}
+        # Remembered icon handle per live hwnd so repeat listings hit IconCache without WM_GETICON.
+        self._hwnd_hicon: dict[int, int] = {}
 
     def list_windows(self, current: set[int], here_monitor: int) -> dict[str, Any]:
         """Switchable windows, the one the user came from (`current`) first. `here_monitor`
@@ -546,12 +591,14 @@ class WindowSwitcher:
         monitors = len(_monitor_handles())
         exe_by_pid: dict[int, str] = {}
         elevated_by_pid: dict[int, bool] = {}
-        listed: dict[int, tuple[str, int]] = {}
+        listed: dict[int, tuple[str, int | None]] = {}
         rows: dict[int, dict[str, Any]] = {}
         topmost: set[int] = set()
+        with self._lock:
+            known_hicons = dict(self._hwnd_hicon)
         for hwnd in _visible_top_level():
-            probe = _probe(hwnd)
-            if not is_switchable(probe, self._own_pid):
+            probe = _probe_switchable(hwnd, self._own_pid)
+            if probe is None or not is_switchable(probe, self._own_pid):
                 continue
             exe_path = exe_by_pid.get(probe.pid)
             if exe_path is None:
@@ -565,10 +612,13 @@ class WindowSwitcher:
             if probe.ex_style & WS_EX_TOPMOST:
                 topmost.add(hwnd)
             exe_name = os.path.basename(exe_path) or "?"
-            hicon = _icon_handle(hwnd)
+            # Defer WM_GETICON IPC to icons() so opening the switcher never stalls on hung apps;
+            # reuse cached icons immediately when this hwnd's handle was seen before.
+            cached_hicon = known_hicons.get(hwnd)
+            cached_url = self._icons.get((exe_path.lower(), cached_hicon)) if cached_hicon is not None else None
             uses, last_used = self._stats.get(exe_name)
             monitor = int(user32.MonitorFromWindow(wintypes.HWND(hwnd), MONITOR_DEFAULTTONEAREST) or 0)
-            listed[hwnd] = (exe_path, hicon)
+            listed[hwnd] = (exe_path, cached_hicon if cached_url is not None else None)
             rows[hwnd] = {
                 "hwnd": hwnd,
                 "title": probe.title,
@@ -579,19 +629,25 @@ class WindowSwitcher:
                 "current": hwnd in current,
                 "uses": uses,
                 "lastUsed": last_used,
-                "icon": self._icons.get((exe_path.lower(), hicon)) or "",
+                "icon": cached_url or "",
             }
         with self._lock:
             self._listed = listed
+            # Drop stale handles of closed windows so _hwnd_hicon stays bounded.
+            self._hwnd_hicon = {h: v for h, v in self._hwnd_hicon.items() if h in listed}
         order = switch_order(list(rows), current, topmost)
         log.info("window switcher: %d windows on %d monitors", len(order), monitors)
         return {"ok": True, "windows": [rows[h] for h in order]}
 
     def icons(self, hwnds: list[Any]) -> dict[str, str]:
-        """Icons the list did not have yet, by hwnd (as a string key)."""
+        """The listed windows' icons as they are now, by hwnd (as a string key). The
+        list itself shows the icon remembered for a window at once and never asks the
+        window (a busy one would hold the list up); this second call does, so an icon
+        that changed since (a browser's, a status in a title-bar icon) still arrives."""
         with self._lock:
             listed = dict(self._listed)
         out: dict[str, str] = {}
+        resolved_handles: dict[int, int] = {}
         for raw in list(hwnds or [])[:64]:
             try:
                 hwnd = int(raw)
@@ -600,7 +656,9 @@ class WindowSwitcher:
             entry = listed.get(hwnd)
             if not entry:
                 continue
-            exe_path, hicon = entry
+            exe_path = entry[0]
+            hicon = _icon_handle(hwnd)
+            resolved_handles[hwnd] = hicon
             key = (exe_path.lower(), hicon)
             url = self._icons.get(key)
             if url is None:
@@ -608,6 +666,12 @@ class WindowSwitcher:
                 self._icons.put(key, url)
             if url:
                 out[str(hwnd)] = url
+        if resolved_handles:
+            with self._lock:
+                for hwnd, hicon in resolved_handles.items():
+                    if hwnd in self._listed:
+                        self._hwnd_hicon[hwnd] = hicon
+                        self._listed[hwnd] = (self._listed[hwnd][0], hicon)
         return out
 
     def checked(self, raw: Any) -> int:

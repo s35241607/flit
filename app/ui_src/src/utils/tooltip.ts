@@ -104,7 +104,9 @@ export function placeHint(
   if (!fitsAbove) {
     side = fitsBelow || viewport.height - anchor.bottom > anchor.top ? 'bottom' : 'top'
   }
-  const y = side === 'top' ? anchor.top - HINT_GAP - size.height : anchor.bottom + HINT_GAP
+  const maxY = Math.max(HINT_MARGIN, viewport.height - HINT_MARGIN - size.height)
+  const rawY = side === 'top' ? anchor.top - HINT_GAP - size.height : anchor.bottom + HINT_GAP
+  const y = Math.min(Math.max(rawY, HINT_MARGIN), maxY)
   const centre = (anchor.left + anchor.right) / 2
   const maxX = Math.max(HINT_MARGIN, viewport.width - HINT_MARGIN - size.width)
   const x = Math.min(Math.max(centre - size.width / 2, HINT_MARGIN), maxX)
@@ -207,7 +209,11 @@ function position(el: HTMLElement) {
 
 function show() {
   timer = 0
-  if (!anchor || !hint || dismissed || !anchor.isConnected) return
+  if (anchor && !anchor.isConnected) {
+    release()
+    return
+  }
+  if (!anchor || !hint || dismissed) return
   const t = ensureTip()
   const reopening = shown
   render(hint)
@@ -368,6 +374,11 @@ function onFocusOut(e: FocusEvent) {
 /** A press, a key, a scroll or a wheel turn: the hint gets out of the way. */
 function dismiss() {
   if (!anchor) return
+  if (!anchor.isConnected) {
+    hide()
+    release()
+    return
+  }
   dismissed = true
   hide()
 }
@@ -393,7 +404,7 @@ function onKeyDown(e: KeyboardEvent) {
 
 /** Another window took focus, or this one changed size (the bubble would be misplaced). */
 function onWindowChange() {
-  hide()
+  releaseTooltip()
 }
 
 /**

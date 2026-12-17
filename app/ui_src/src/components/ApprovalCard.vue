@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { FilePen, FilePlus, FileSearch, Globe, ShieldAlert, SquareTerminal } from 'lucide-vue-next'
 import type { PendingApproval } from '../types'
 import {
@@ -38,8 +38,15 @@ const expiresAt = computed(() =>
 // 允許 works only once the card has been on screen for a moment (see APPROVAL_ARM_MS).
 const armed = ref(false)
 let armTimer = 0
+const cmdCodeRef = ref<HTMLElement | null>(null)
+const commandOverflows = ref(false)
+function measureOverflow() {
+  const el = cmdCodeRef.value
+  commandOverflows.value = Boolean(el && el.scrollHeight > el.clientHeight + 2)
+}
 onMounted(() => {
   armTimer = window.setTimeout(() => (armed.value = true), APPROVAL_ARM_MS)
+  void nextTick(measureOverflow)
 })
 onBeforeUnmount(() => window.clearTimeout(armTimer))
 
@@ -48,14 +55,17 @@ const shown = computed(() => {
   const c = card.value
   return {
     command: revealText(c.command || ''),
+    note: revealText(c.note || ''),
     preview: revealText(c.preview || ''),
     before: revealText(c.before || ''),
     after: revealText(c.after || ''),
     query: revealText(c.query || ''),
     pattern: revealText(c.pattern || ''),
     path: revealText(c.path || ''),
+    fallback: revealText(c.path || c.tool || ''),
   }
 })
+watch(() => card.value.command, () => void nextTick(measureOverflow))
 // Lines as shown (a folded run of blank lines is one): past about ten the box scrolls.
 const commandLines = computed(() => lineCount(shown.value.command.map((seg) => seg.text).join('')))
 
@@ -89,9 +99,9 @@ function answer(approved: boolean) {
     </header>
 
     <template v-if="card.kind === 'command'">
-      <pre class="approval-code"><template v-for="(seg, i) in shown.command" :key="i"><span v-if="seg.mark" class="hidden-mark">{{ seg.text }}</span><template v-else>{{ seg.text }}</template></template></pre>
-      <p v-if="commandLines > 10" class="approval-note">共 {{ commandLines }} 行，請捲動看完整個指令。</p>
-      <p v-if="card.note" class="approval-note">Claude 的說明：{{ card.note }}</p>
+      <pre ref="cmdCodeRef" class="approval-code"><template v-for="(seg, i) in shown.command" :key="i"><span v-if="seg.mark" class="hidden-mark">{{ seg.text }}</span><template v-else>{{ seg.text }}</template></template></pre>
+      <p v-if="commandLines > 10 || commandOverflows" class="approval-note">{{ commandLines > 10 ? `共 ${commandLines} 行，請捲動看完整個指令。` : '指令內容較長，請捲動看完整個指令。' }}</p>
+      <p v-if="card.note" class="approval-note">Claude 的說明：<template v-for="(seg, i) in shown.note" :key="i"><span v-if="seg.mark" class="hidden-mark">{{ seg.text }}</span><template v-else>{{ seg.text }}</template></template></p>
     </template>
 
     <template v-else-if="card.kind === 'write'">
@@ -130,7 +140,7 @@ function answer(approved: boolean) {
     </template>
 
     <template v-else>
-      <pre class="approval-code">{{ card.path || card.tool }}</pre>
+      <pre class="approval-code"><template v-for="(seg, i) in shown.fallback" :key="i"><span v-if="seg.mark" class="hidden-mark">{{ seg.text }}</span><template v-else>{{ seg.text }}</template></template></pre>
     </template>
 
     <footer class="approval-foot">

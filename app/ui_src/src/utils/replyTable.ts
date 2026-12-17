@@ -13,8 +13,9 @@ export type SortDir = 'ascending' | 'descending'
 
 const collator = new Intl.Collator('zh-Hant', { numeric: true, sensitivity: 'base' })
 
-// A whole cell that is one number: 1,234 · -5 · 12.5% · NT$300 · .5
-const NUMBER = /^([-+−]?)\s*(?:NT\$|US\$|HK\$|[$¥￥€£])?\s*(\d[\d,]*(?:\.\d+)?|\.\d+)\s*[%％]?$/
+// A whole cell that is one number: 1,234 · -5 · 12.5% · NT$300 · NT$-300 · .5
+// Requires valid thousands grouping so port lists like "80,443" are not parsed as numbers.
+const NUMBER = /^([-+−]?)\s*(?:NT\$|US\$|HK\$|[$¥￥€£])?\s*([-+−]?)\s*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|\.\d+)\s*[%％]?$/
 // Cells that say "nothing here".
 const BLANK = /^(?:[-–—·.…\s]*|n\/?a|無)$/i
 
@@ -22,9 +23,11 @@ const BLANK = /^(?:[-–—·.…\s]*|n\/?a|無)$/i
 export function cellNumber(text: string): number | null {
   const m = NUMBER.exec(text.trim())
   if (!m) return null
-  const n = Number(m[2].replace(/,/g, ''))
+  if (m[1] && m[2]) return null // reject double sign like "-NT$-300"
+  const n = Number(m[3].replace(/,/g, ''))
   if (!Number.isFinite(n)) return null
-  return m[1] === '-' || m[1] === '−' ? -n : n
+  const sign = m[1] || m[2]
+  return sign === '-' || sign === '−' ? -n : n
 }
 
 export function isBlankCell(text: string): boolean {
@@ -83,7 +86,17 @@ export function sheetCell(text: string): string {
 
 /** Rows as tab-separated lines: Excel and Google Sheets paste them as cells. */
 export function toTsv(rows: string[][]): string {
-  return rows.map((row) => row.map((c) => sheetCell(oneLine(c))).join('\t')).join('\n')
+  const field = (c: string) => {
+    const v = sheetCell(oneLine(c))
+    // Excel enters quoted-field mode on a leading quote or merges columns across an
+    // unmatched quote; quote those cells so pasted rows keep exact columns.
+    const quotes = (v.match(/"/g) || []).length
+    if (v.startsWith('"') || quotes % 2 === 1 || /[\t\r\n]/.test(v)) {
+      return `"${v.replace(/"/g, '""')}"`
+    }
+    return v
+  }
+  return rows.map((row) => row.map(field).join('\t')).join('\n')
 }
 
 /** Rows as CSV (RFC 4180, CRLF). */
@@ -100,7 +113,7 @@ export function toMarkdownTable(rows: string[][]): string {
   if (!rows.length) return ''
   const width = Math.max(...rows.map((r) => r.length))
   const line = (row: string[]) =>
-    `| ${Array.from({ length: width }, (_, i) => oneLine(row[i] ?? '').replace(/\|/g, '\\|')).join(' | ')} |`
+    `| ${Array.from({ length: width }, (_, i) => oneLine(row[i] ?? '').replace(/\\(?=\|)/g, '\\\\').replace(/\|/g, '\\|')).join(' | ')} |`
   return [line(rows[0]), `| ${Array(width).fill('---').join(' | ')} |`, ...rows.slice(1).map(line)].join('\n')
 }
 
@@ -218,11 +231,13 @@ export function dropIndex(centers: number[], x: number): number {
   return centers.filter((c) => c < x).length
 }
 
-function capture(el: HTMLElement, pointerId: number): void {
+function capture(el: HTMLElement, pointerId: number): boolean {
   try {
     el.setPointerCapture(pointerId)
+    return true
   } catch {
-    // A pointer already gone: its release ends the gesture all the same.
+    // A pointer already gone or synthetic event: fall back to window listeners.
+    return false
   }
 }
 
@@ -269,31 +284,40 @@ export function beginColumnResize(e: PointerEvent, handle: HTMLElement): void {
   e.preventDefault()
   const startX = e.clientX
   const z = zoomOf(table)
-  capture(handle, e.pointerId)
+  const captured = capture(handle, e.pointerId)
+  const target: EventTarget = captured ? handle : window
   table.classList.add('resizing')
   // Widths are fixed on the first move only: a click on the edge changes nothing.
   let cols: HTMLElement[] = []
   let col: HTMLElement | undefined
   let startWidth = 0
-  const move = (ev: PointerEvent) => {
+  let ended = false
+  const move = (ev: Event) => {
+    const pe = ev as PointerEvent
     if (!col) {
       cols = sizedColumns(table)
       col = cols[th.cellIndex]
       if (!col) return
       startWidth = parseFloat(col.style.width) || th.offsetWidth
     }
-    col.style.width = `${Math.round(Math.max(MIN_COLUMN_WIDTH, startWidth + (ev.clientX - startX) / z))}px`
+    col.style.width = `${Math.round(Math.max(MIN_COLUMN_WIDTH, startWidth + (pe.clientX - startX) / z))}px`
     fitTableWidth(table, cols)
   }
   const end = () => {
-    handle.removeEventListener('pointermove', move)
-    handle.removeEventListener('pointerup', end)
-    handle.removeEventListener('pointercancel', end)
+    if (ended) return
+    ended = true
+    target.removeEventListener('pointermove', move)
+    target.removeEventListener('pointerup', end)
+    target.removeEventListener('pointercancel', end)
+    handle.removeEventListener('lostpointercapture', end)
+    window.removeEventListener('blur', end)
     table.classList.remove('resizing')
   }
-  handle.addEventListener('pointermove', move)
-  handle.addEventListener('pointerup', end)
-  handle.addEventListener('pointercancel', end)
+  target.addEventListener('pointermove', move)
+  target.addEventListener('pointerup', end)
+  target.addEventListener('pointercancel', end)
+  handle.addEventListener('lostpointercapture', end)
+  window.addEventListener('blur', end)
 }
 
 /** A press on a header: a click sorts (MessageBubble), a drag sideways carries the
@@ -303,42 +327,52 @@ export function beginColumnDrag(e: PointerEvent, th: HTMLTableCellElement): void
   if (!table || e.button !== 0) return
   e.preventDefault() // no text selection, no focus ring from a press
   const startX = e.clientX
-  // Captured at once: the release always comes back here, wherever it happens.
-  capture(th, e.pointerId)
+  const captured = capture(th, e.pointerId)
+  const target: EventTarget = captured ? th : window
   let cells: HTMLElement[] = []
+  let z = 1
+  let from = th.cellIndex
+  let heads: HTMLTableCellElement[] = []
+  let otherCenters: number[] = []
   let to = -1
   let marked: HTMLElement | null = null
+  let ended = false
   const mark = (el: HTMLElement | null, side: 'before' | 'after') => {
     marked?.classList.remove('drop-before', 'drop-after')
     marked = el
     el?.classList.add(`drop-${side}`)
   }
-  const move = (ev: PointerEvent) => {
-    const dx = ev.clientX - startX
+  const move = (ev: Event) => {
+    const pe = ev as PointerEvent
+    const dx = pe.clientX - startX
     if (!cells.length) {
       if (Math.abs(dx) < DRAG_START_PX) return
-      cells = [...table.rows].map((row) => row.cells[th.cellIndex]).filter(Boolean)
+      from = th.cellIndex
+      z = zoomOf(table)
+      heads = headerCells(table)
+      otherCenters = heads
+        .filter((h) => h !== th)
+        .map((h) => {
+          const r = h.getBoundingClientRect()
+          return r.left + r.width / 2
+        })
+      cells = [...table.rows].map((row) => row.cells[from]).filter(Boolean)
       for (const cell of cells) cell.classList.add('col-dragged')
       table.classList.add('col-moving')
     }
-    const z = zoomOf(table)
     for (const cell of cells) cell.style.transform = `translateX(${dx / z}px)`
-    const from = th.cellIndex
-    const others = headerCells(table).filter((h) => h !== th)
-    to = dropIndex(
-      others.map((h) => {
-        const r = h.getBoundingClientRect()
-        return r.left + r.width / 2
-      }),
-      ev.clientX
-    )
+    to = dropIndex(otherCenters, pe.clientX)
     if (to === from) mark(null, 'before')
-    else mark(headerCells(table)[to], to < from ? 'before' : 'after')
+    else mark(heads[to], to < from ? 'before' : 'after')
   }
   const end = () => {
-    th.removeEventListener('pointermove', move)
-    th.removeEventListener('pointerup', end)
-    th.removeEventListener('pointercancel', end)
+    if (ended) return
+    ended = true
+    target.removeEventListener('pointermove', move)
+    target.removeEventListener('pointerup', end)
+    target.removeEventListener('pointercancel', end)
+    th.removeEventListener('lostpointercapture', end)
+    window.removeEventListener('blur', end)
     if (!cells.length) return
     mark(null, 'before')
     for (const cell of cells) {
@@ -351,7 +385,9 @@ export function beginColumnDrag(e: PointerEvent, th: HTMLTableCellElement): void
     table.dataset.dragged = '1'
     window.setTimeout(() => delete table.dataset.dragged, 0)
   }
-  th.addEventListener('pointermove', move)
-  th.addEventListener('pointerup', end)
-  th.addEventListener('pointercancel', end)
+  target.addEventListener('pointermove', move)
+  target.addEventListener('pointerup', end)
+  target.addEventListener('pointercancel', end)
+  th.addEventListener('lostpointercapture', end)
+  window.addEventListener('blur', end)
 }

@@ -89,6 +89,8 @@ GMEM_MOVEABLE = 0x0002
 
 VK_CONTROL = 0x11
 VK_LBUTTON = 0x01
+VK_RBUTTON = 0x02
+SM_SWAPBUTTON = 23
 WM_NCLBUTTONDOWN = 0x00A1
 HTCAPTION = 2
 VK_MENU = 0x12
@@ -125,6 +127,16 @@ kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
 kernel32.CloseHandle.restype = wintypes.BOOL
 kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
 kernel32.OpenProcess.restype = wintypes.HANDLE
+kernel32.OpenEventW.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.LPCWSTR]
+kernel32.OpenEventW.restype = wintypes.HANDLE
+kernel32.CreateEventW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.BOOL, wintypes.LPCWSTR]
+kernel32.CreateEventW.restype = wintypes.HANDLE
+kernel32.SetEvent.argtypes = [wintypes.HANDLE]
+kernel32.SetEvent.restype = wintypes.BOOL
+kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+kernel32.WaitForSingleObject.restype = wintypes.DWORD
+kernel32.GetCurrentThreadId.argtypes = []
+kernel32.GetCurrentThreadId.restype = wintypes.DWORD
 kernel32.QueryFullProcessImageNameW.argtypes = [
     wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD),
 ]
@@ -132,6 +144,32 @@ kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 user32.OpenClipboard.argtypes = [wintypes.HWND]
 user32.OpenClipboard.restype = wintypes.BOOL
+user32.EmptyClipboard.argtypes = []
+user32.EmptyClipboard.restype = wintypes.BOOL
+user32.CloseClipboard.argtypes = []
+user32.CloseClipboard.restype = wintypes.BOOL
+user32.GetClipboardSequenceNumber.argtypes = []
+user32.GetClipboardSequenceNumber.restype = wintypes.DWORD
+user32.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
+user32.FindWindowW.restype = wintypes.HWND
+user32.GetSystemMetrics.argtypes = [ctypes.c_int]
+user32.GetSystemMetrics.restype = ctypes.c_int
+user32.keybd_event.argtypes = [wintypes.BYTE, wintypes.BYTE, wintypes.DWORD, ctypes.c_size_t]
+user32.keybd_event.restype = None
+user32.RegisterHotKey.argtypes = [wintypes.HWND, ctypes.c_int, wintypes.UINT, wintypes.UINT]
+user32.RegisterHotKey.restype = wintypes.BOOL
+user32.UnregisterHotKey.argtypes = [wintypes.HWND, ctypes.c_int]
+user32.UnregisterHotKey.restype = wintypes.BOOL
+user32.PeekMessageW.argtypes = [ctypes.POINTER(wintypes.MSG), wintypes.HWND, wintypes.UINT, wintypes.UINT, wintypes.UINT]
+user32.PeekMessageW.restype = wintypes.BOOL
+user32.GetMessageW.argtypes = [ctypes.POINTER(wintypes.MSG), wintypes.HWND, wintypes.UINT, wintypes.UINT]
+user32.GetMessageW.restype = ctypes.c_int
+user32.PostThreadMessageW.argtypes = [wintypes.DWORD, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+user32.PostThreadMessageW.restype = wintypes.BOOL
+user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+user32.GetClassNameW.restype = ctypes.c_int
+user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+user32.GetWindowTextW.restype = ctypes.c_int
 user32.LoadImageW.argtypes = [
     wintypes.HINSTANCE, wintypes.LPCWSTR, wintypes.UINT, ctypes.c_int, ctypes.c_int, wintypes.UINT,
 ]
@@ -715,9 +753,13 @@ def capture_selected_text(
                 auto_selected = True
 
     if prev_text is not None and captured:
+        seq_after = int(user32.GetClipboardSequenceNumber())
+
         def _restore() -> None:
             time.sleep(0.12)
-            set_clipboard_text(prev_text, private=True)
+            # Only restore if nothing else wrote to the clipboard in the meantime.
+            if int(user32.GetClipboardSequenceNumber()) == seq_after:
+                set_clipboard_text(prev_text, private=True)
 
         threading.Thread(target=_restore, daemon=True).start()
 
@@ -755,27 +797,43 @@ def activate_window(hwnd: int) -> bool:
         return False
 
 
+PASTED = "pasted"  # on the clipboard and Ctrl+V sent to the window
+PASTE_COPIED = "copied"  # on the clipboard, but the window could not be reached
+PASTE_FAILED = "failed"  # the clipboard could not be written: nothing was sent
+
+
 def paste_text_to_window(hwnd: int, text: str) -> bool:
     """Copy text to clipboard, activate the target window, and send Ctrl+V."""
+    return paste_text(hwnd, text) == PASTED
+
+
+def paste_text(hwnd: int, text: str) -> str:
+    """paste_text_to_window, also telling whether the text reached the clipboard
+    (PASTED, PASTE_COPIED or PASTE_FAILED): what the user is told depends on it."""
     if not text:
-        return False
+        return PASTE_FAILED
     if not set_clipboard_text(text, private=True):
-        copy_to_clipboard(text, private=True)
+        # A second round after a pause: a clipboard manager reading the previous write
+        # can hold the clipboard longer than one round of retries.
+        time.sleep(0.05)
+        if not set_clipboard_text(text, private=True):
+            # Never send Ctrl+V without having placed `text` on the clipboard first:
+            # doing so would paste whatever stale content was already there.
+            return PASTE_FAILED
     if not hwnd or not activate_window(hwnd):
-        return False
+        return PASTE_COPIED
     try:
         time.sleep(0.11)
-        for vk in (VK_LMENU, VK_RMENU, VK_MENU, VK_LSHIFT, VK_RSHIFT, VK_SHIFT, VK_LCONTROL, VK_RCONTROL):
-            user32.keybd_event(vk, 0, KEYEVENTF_KEYUP, 0)
+        _release_modifiers()
         time.sleep(0.02)
         user32.keybd_event(VK_CONTROL, 0, 0, 0)
         user32.keybd_event(ord("V"), 0, 0, 0)
         time.sleep(0.02)
         user32.keybd_event(ord("V"), 0, KEYEVENTF_KEYUP, 0)
         user32.keybd_event(VK_CONTROL, 0, KEYEVENTF_KEYUP, 0)
-        return True
+        return PASTED
     except Exception:
-        return False
+        return PASTE_COPIED
 
 
 def find_window_by_title(title: str) -> int:
@@ -913,30 +971,42 @@ class ShowSignalListener:
     def __init__(self, on_show: Callable[[], None]) -> None:
         self._on_show = on_show
         self._handle: int | None = None
+        self._thread: threading.Thread | None = None
         self._stop = False
 
     def start(self) -> None:
         self._handle = kernel32.CreateEventW(None, False, False, SHOW_EVENT_NAME)
         if not self._handle:
             return
-        threading.Thread(target=self._loop, daemon=True, name="FlitShowSignal").start()
+        self._stop = False
+        self._thread = threading.Thread(target=self._loop, args=(self._handle,), daemon=True, name="FlitShowSignal")
+        self._thread.start()
 
-    def _loop(self) -> None:
+    def _loop(self, handle: int) -> None:
         WAIT_OBJECT_0 = 0x00000000
-        while not self._stop and self._handle:
-            res = kernel32.WaitForSingleObject(self._handle, 500)
-            if res == WAIT_OBJECT_0 and not self._stop:
-                try:
-                    self._on_show()
-                except Exception:
-                    pass
+        try:
+            while not self._stop:
+                res = kernel32.WaitForSingleObject(handle, 500)
+                if res == WAIT_OBJECT_0 and not self._stop:
+                    try:
+                        self._on_show()
+                    except Exception:
+                        pass
+        finally:
+            kernel32.CloseHandle(handle)
 
     def stop(self) -> None:
         self._stop = True
-        if self._handle:
-            kernel32.SetEvent(self._handle)
-            kernel32.CloseHandle(self._handle)
-            self._handle = None
+        handle = self._handle
+        self._handle = None
+        thread = self._thread
+        self._thread = None
+        if handle:
+            kernel32.SetEvent(handle)
+            if thread is not None and thread.is_alive():
+                thread.join(timeout=1.0)
+            elif thread is None:
+                kernel32.CloseHandle(handle)
 
 
 def _monitor_work_area(hmon: int) -> tuple[int, int, int, int]:
@@ -1642,7 +1712,9 @@ def _uia_focus_probe() -> tuple[str, tuple[int, int, int, int] | None]:
             ranges = tp.GetSelection()
             text_ok = True
             if ranges:
-                selected = "".join(str(r.GetText(-1) or "") for r in ranges)
+                # Only need to know whether anything non-whitespace is selected; bounded read
+                # avoids copying megabytes of text over cross-process COM IPC.
+                selected = "".join(str(r.GetText(64) or "") for r in ranges)
                 line_rects: list[tuple[int, int, int, int]] = []
                 for r in ranges:
                     for br in r.GetBoundingRectangles() or []:
@@ -1756,6 +1828,10 @@ def resize_window_centered(
         new_x = max(work_left, min(new_x, work_right - target_w))
         new_y = max(work_top, min(new_y, work_bottom - target_h))
 
+        follower = _dpi_followers.get(int(hwnd))
+        if follower is not None:
+            follower.size_dpi = dpi
+
         return bool(
             user32.SetWindowPos(
                 wintypes.HWND(hwnd),
@@ -1771,6 +1847,11 @@ def resize_window_centered(
         return False
 
 
+def _primary_mouse_vk() -> int:
+    """Physical primary mouse button VK (respects Windows left-handed button swap)."""
+    return VK_RBUTTON if user32.GetSystemMetrics(SM_SWAPBUTTON) else VK_LBUTTON
+
+
 def interactive_resize_window(
     hwnd: int,
     edge: str,
@@ -1779,7 +1860,7 @@ def interactive_resize_window(
 ) -> tuple[int, int] | None:
     """Smooth Win32 8-direction drag-resize loop for frameless windows.
 
-    Tracks physical screen cursor while VK_LBUTTON is held, clamping strictly to
+    Tracks physical screen cursor while the primary mouse button is held, clamping strictly to
     (min_logical_width, min_logical_height) scaled by per-monitor DPI so the
     opposite anchor edge never drifts. Returns final (logical_w, logical_h) or None.
     """
@@ -1814,13 +1895,14 @@ def interactive_resize_window(
     has_n = "n" in edge
     has_s = "s" in edge
 
+    primary_vk = _primary_mouse_vk()
     last_rect = start_rect
     deadline = time.monotonic() + 60.0
 
     while time.monotonic() < deadline:
         if not user32.IsWindow(wintypes.HWND(hwnd)):
             break
-        if not (user32.GetAsyncKeyState(VK_LBUTTON) & 0x8000):
+        if not (user32.GetAsyncKeyState(primary_vk) & 0x8000):
             break
         pt = get_cursor_point()
         if pt:
@@ -1917,19 +1999,19 @@ def set_window_topmost(hwnd: int, always_on_top: bool) -> None:
 
 
 def apply_window_chrome(hwnd: int, dark: bool = True) -> None:
-    if not hwnd or dwmapi is None:
+    if not hwnd or _dwm is None:
         return
     try:
         corner = ctypes.c_int(DWMWCP_ROUND)
-        dwmapi.DwmSetWindowAttribute(
+        _dwm.DwmSetWindowAttribute(
             hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, ctypes.byref(corner), ctypes.sizeof(corner)
         )
         dark_val = ctypes.c_int(1 if dark else 0)
-        dwmapi.DwmSetWindowAttribute(
+        _dwm.DwmSetWindowAttribute(
             hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, ctypes.byref(dark_val), ctypes.sizeof(dark_val)
         )
         border_color = ctypes.c_uint(0x002C2A2A if dark else 0x00DEDCE0)
-        dwmapi.DwmSetWindowAttribute(
+        _dwm.DwmSetWindowAttribute(
             hwnd, DWMWA_BORDER_COLOR, ctypes.byref(border_color), ctypes.sizeof(border_color)
         )
     except Exception:
@@ -1975,7 +2057,7 @@ def copy_to_clipboard(text: str, private: bool = False) -> None:
     try:
         subprocess.run(
             ["clip"],
-            input=text.encode("utf-16le"),
+            input=text.encode("utf-16"),
             creationflags=subprocess.CREATE_NO_WINDOW,
             check=False,
             timeout=3,
@@ -2052,9 +2134,9 @@ def begin_caption_drag(hwnd: int) -> bool:
     """On the window's UI thread: run Windows' own move loop, as if the caption were
     pressed; returns once the button is released. Windows keeps the window under the
     cursor and gives it each monitor's DPI on the way (WM_DPICHANGED, which the
-    DpiFollower applies). Only while the left button is still down: entered without
+    DpiFollower applies). Only while the primary button is still down: entered without
     it, the loop would wait for the arrow keys (a keyboard move). False when not run."""
-    if not hwnd or not (user32.GetAsyncKeyState(VK_LBUTTON) & 0x8000):
+    if not hwnd or not (user32.GetAsyncKeyState(_primary_mouse_vk()) & 0x8000):
         return False
     pt = get_cursor_point() or (0, 0)
     # The press position as a POINTS (two signed 16-bit coordinates).

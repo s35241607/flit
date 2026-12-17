@@ -39,10 +39,13 @@ export interface SlashCommandDeps {
   activePreset: ComputedRef<Preset>
   handleClear: () => Promise<void>
   handleExport: () => Promise<void>
-  handleSend: (prefill?: string, options?: { displayContent?: string; actionLabel?: string }) => Promise<void>
+  handleSend: (
+    prefill?: string,
+    options?: { displayContent?: string; actionLabel?: string; presetId?: string }
+  ) => Promise<void>
   handleCopy: (text: string) => Promise<void>
   openExternalUrl: (url: string, label?: string) => Promise<void>
-  appendLocalToolCard: (userLabel: string, result: LocalToolResult) => void
+  appendLocalToolCard: (userLabel: string, result: LocalToolResult, presetId?: string) => void
   selectPreset: (id: string) => void
   showToast: (msg: string) => void
   resizeTextarea: () => void
@@ -377,13 +380,15 @@ export function useSlashCommands(deps: SlashCommandDeps) {
 
     // Prompt plugin -> run on target preset via AI
     const targetPreset = settings.value.presets.find((p) => p.id === plugin.presetId)
+    const targetPid = targetPreset ? targetPreset.id : activePreset.value.id
     if (targetPreset) {
       selectPreset(targetPreset.id)
     }
     nextTick(() => {
-      handleSend(expanded, {
+      void handleSend(expanded, {
         displayContent: arg.trim() || `/${plugin.cmd}`,
         actionLabel: plugin.name,
+        presetId: targetPid,
       })
     })
   }
@@ -405,21 +410,33 @@ export function useSlashCommands(deps: SlashCommandDeps) {
     }
 
     const label = `/${ext.cmd}${arg.trim() ? ' ' + arg.trim() : ''}`
-    inputText.value = ''
-    resizeTextarea()
+    const prevInput = inputText.value
+    const targetPid = activePreset.value.id
     if (!hasBridge()) {
       showToast('外部 Python Plugin 只能在 Flit 桌面程式中執行')
       return
     }
+    inputText.value = ''
+    resizeTextarea()
     const resp = await callApi('run_external_plugin', ext.id, arg)
-    if (!resp) return
+    if (!resp) {
+      if (!inputText.value) {
+        inputText.value = prevInput
+        resizeTextarea()
+      }
+      return
+    }
     if (resp.result) {
-      appendLocalToolCard(label, resp.result)
+      appendLocalToolCard(label, resp.result, targetPid)
       if (resp.ok && resp.result.primaryCopy) {
         await handleCopy(resp.result.primaryCopy)
         showToast(`已執行「${ext.name}」並複製主要結果`)
       }
     } else if (!resp.ok) {
+      if (!inputText.value) {
+        inputText.value = prevInput
+        resizeTextarea()
+      }
       showToast(resp.error || '外掛執行失敗')
     }
     focusInput()
@@ -494,6 +511,16 @@ export function useSlashCommands(deps: SlashCommandDeps) {
     const spaceIdx = rawInput.search(/\s/)
     const cmd = (spaceIdx === -1 ? rawInput.slice(1) : rawInput.slice(1, spaceIdx)).toLowerCase()
     const arg = spaceIdx === -1 ? '' : rawInput.slice(spaceIdx + 1)
+
+    // When the user hasn't typed an argument yet and the palette is showing, honour the
+    // highlighted palette item (e.g. arrowed down from /url to /urld, or needsArg completion).
+    if (spaceIdx === -1 && slashPaletteItems.value.length > 0) {
+      const highlighted = slashPaletteItems.value[slashActiveIdx.value]
+      if (highlighted && (slashActiveIdx.value > 0 || highlighted.cmd.toLowerCase() === cmd)) {
+        await executeSlashPaletteItem(highlighted)
+        return true
+      }
+    }
 
     if (cmd === 'clear') {
       await handleClear()

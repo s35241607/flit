@@ -142,8 +142,21 @@ def _old_search(query: str = "", limit: int = 50) -> list[dict]:
     limit = max(1, min(int(limit or 50), 200))
     prefilter = bool(q) and not (set(q) & unsafe)
     best: dict[str, dict] = {}
-    for path in sorted(history.history_dir().glob("*.jsonl"), reverse=True):
-        with path.open(encoding="utf-8") as fh:
+    first_user: dict[str, tuple[int, str]] = {}
+    all_files = sorted(history.history_dir().glob("*.jsonl"), reverse=True)
+    for path in all_files:
+        with path.open(encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                rec = history._parse(line)
+                if rec is None:
+                    continue
+                c = rec["conv"]
+                ts = int(rec.get("ts") or 0)
+                cur = first_user.get(c)
+                if cur is None or ts < cur[0]:
+                    first_user[c] = (ts, str(rec.get("user") or ""))
+    for path in all_files:
+        with path.open(encoding="utf-8", errors="replace") as fh:
             lines = fh.readlines()[::-1]
         for line in lines:
             if prefilter and q not in line.lower():
@@ -163,6 +176,7 @@ def _old_search(query: str = "", limit: int = 50) -> list[dict]:
     rows = []
     for rec in sorted(best.values(), key=lambda r: int(r.get("ts") or 0), reverse=True)[:limit]:
         user = str(rec.get("user") or "")
+        title_src = first_user[rec["conv"]][1] if rec["conv"] in first_user else user
         hit_in_user = bool(q) and q in user.lower()
         rows.append(
             {
@@ -171,7 +185,7 @@ def _old_search(query: str = "", limit: int = 50) -> list[dict]:
                 "presetName": rec.get("presetName", ""),
                 "model": rec.get("model", ""),
                 "ts": rec.get("ts", 0),
-                "title": history._snippet(user, "")[:80] or "（附件）",
+                "title": history._snippet(title_src, "")[:80] or "（附件）",
                 "snippet": history._snippet(user if hit_in_user else str(rec.get("assistant") or ""), q),
             }
         )
@@ -400,3 +414,79 @@ def test_resume_list_neither_stops_nor_is_stopped_by_a_search(monkeypatch) -> No
     monkeypatch.setattr(history, "_read_bytes", real_read)
     history.search("", 50, supersede=False)
     assert history._search_gen == gen  # and it did not supersede anything itself
+
+
+def _month_ms(year: int, month: int, day: int = 10) -> int:
+    from datetime import datetime
+
+    return int(datetime(year, month, day, 12).timestamp() * 1000)
+
+
+def test_turns_saved_in_the_same_millisecond_keep_their_order() -> None:
+    now = int(time.time() * 1000)
+    for i in range(4):
+        history.append(_rec("a", f"q{i}", f"a{i}", now))
+    assert [t["user"] for t in history.get_conversation("a")] == ["q0", "q1", "q2", "q3"]
+
+
+def test_rows_are_titled_by_the_first_question() -> None:
+    history.append(_rec("a", "**第一題** 怎麼開始", "答一", _month_ms(2026, 3)))
+    history.append(_rec("a", "後續問題", "答二 含有 needle", _month_ms(2026, 5)))
+    history.append(_rec("b", "", "只有附件的回答", _month_ms(2026, 4)))
+    history.append(_rec("b", "第二輪", "b 的 needle", _month_ms(2026, 4) + 1))
+
+    recent = {r["conv"]: r for r in history.search("")}
+    assert recent["a"]["title"] == "第一題 怎麼開始" and recent["a"]["snippet"] == "答二 含有 needle"
+    assert recent["b"]["title"] == "（附件）"  # its first turn had no text
+
+    # The first question does not match the query, and for "a" sits in an older month.
+    hits = {r["conv"]: r for r in history.search("needle")}
+    assert hits["a"]["title"] == "第一題 怎麼開始" and "needle" in hits["a"]["snippet"]
+    assert hits["b"]["title"] == "（附件）"
+
+    # The list stopped at the newest month; the title still comes from the oldest.
+    assert history.search("", limit=1)[0]["title"] == "第一題 怎麼開始"
+
+
+def test_the_recent_list_reads_an_unchanged_month_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    history._month_summary_cache.clear()  # (other tests' months: kept by path, harmless here)
+    history.append(_rec("a", "問題 SECRET-QUESTION " + "x" * 5000, "回答 SECRET-ANSWER " + "y" * 5000, _month_ms(2026, 5)))
+    history.append(_rec("b", "另一題", "另一答", _month_ms(2026, 4)))
+    reads: list[str] = []
+    real = history._read_bytes
+    monkeypatch.setattr(history, "_read_bytes", lambda path: (reads.append(path.stem), real(path))[1])
+
+    first = history.search("")
+    assert sorted(reads) == ["2026-04", "2026-05"]
+    reads.clear()
+    assert history.search("") == first and reads == []  # from the kept summaries
+    # A search for a word uses the summaries for its titles (one read per month, not two).
+    assert [r["conv"] for r in history.search("另一答")] == ["b"]
+    assert reads == ["2026-05", "2026-04"]
+
+    # What is kept is one short row per conversation, never a turn's text.
+    kept = json.dumps(list(history._month_summary_cache.values()), ensure_ascii=False)
+    assert len(history._month_summary_cache) == 2 and len(kept) < 2000
+    assert "x" * 100 not in kept and "y" * 200 not in kept
+
+    # A new turn drops that month's summary only.
+    reads.clear()
+    history.append(_rec("b", "追問", "新的回答", _month_ms(2026, 4) + 5))
+    rows = {r["conv"]: r for r in history.search("")}
+    assert rows["b"]["snippet"] == "新的回答" and rows["b"]["title"] == "另一題"
+    assert reads == ["2026-04"]
+    history.delete("a")
+    assert [r["conv"] for r in history.search("")] == ["b"]
+
+
+def test_a_newer_search_stops_the_title_lookup(monkeypatch: pytest.MonkeyPatch) -> None:
+    history.append(_rec("a", "第一題", "答", _month_ms(2026, 3)))
+    history.append(_rec("a", "第二題", "needle", _month_ms(2026, 5)))
+    real = history._first_turns
+
+    def _superseded_meanwhile(*args: object) -> bool:
+        history._next_search()  # a keystroke arrives while the titles are looked up
+        return real(*args)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(history, "_first_turns", _superseded_meanwhile)
+    assert history.search("needle") == []

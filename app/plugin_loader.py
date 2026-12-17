@@ -6,6 +6,7 @@ import logging
 import os
 import subprocess
 import sys
+import threading
 from pathlib import Path
 from typing import Any, Callable
 
@@ -117,7 +118,9 @@ class PluginManager:
     ) -> None:
         self._get_trusted = get_trusted
         self._set_trusted = set_trusted
+        self._lock = threading.Lock()
         self._py_entries: dict[str, tuple[Path, str]] = {}  # id -> (path, trusted sha256)
+        self._meta_cache: dict[tuple[str, str], dict[str, Any]] = {}  # (path, sha256) -> meta
 
     def _runner(self, args: list[str], timeout: float) -> dict[str, Any]:
         try:
@@ -144,20 +147,24 @@ class PluginManager:
 
     def discover(self) -> list[dict[str, Any]]:
         plugins_dir = get_plugins_dir()
-        self._py_entries.clear()
+        new_entries: dict[str, tuple[Path, str]] = {}
         found: list[dict[str, Any]] = []
 
         for path in sorted(plugins_dir.iterdir()):
             if not path.is_file() or path.name.startswith(("_", ".")):
                 continue
             if path.suffix.lower() == ".py":
-                found.append(self._load_python_plugin(path))
+                found.append(self._load_python_plugin(path, new_entries))
             elif path.suffix.lower() == ".json":
                 found.extend(self._load_json_plugin(path))
 
+        with self._lock:
+            self._py_entries = new_entries
         return found
 
-    def _load_python_plugin(self, path: Path) -> dict[str, Any]:
+    def _load_python_plugin(
+        self, path: Path, new_entries: dict[str, tuple[Path, str]] | None = None
+    ) -> dict[str, Any]:
         stem = path.stem
         entry: dict[str, Any] = {
             "id": f"ext-py-{stem}",
@@ -176,24 +183,41 @@ class PluginManager:
             entry["error"] = f"無法讀取：{exc}"
             return entry
         entry["sha256"] = sha
-        if self._get_trusted().get(str(path)) != sha:
+        trusted_map = self._get_trusted()
+        try:
+            resolved_key = str(path.resolve())
+        except OSError:
+            resolved_key = str(path)
+        if trusted_map.get(str(path)) != sha and trusted_map.get(resolved_key) != sha:
             # Never import an untrusted file, not even to read its PLUGIN metadata.
             entry["untrusted"] = True
             entry["error"] = "尚未信任：確認來源後按「信任」才會執行（檔案內容變更後需重新信任）"
             return entry
 
-        res = self._runner(["meta", str(path)], META_TIMEOUT_S)
-        meta = res.get("meta") if res.get("ok") else None
-        if not isinstance(meta, dict):
-            entry["error"] = f"載入失敗：{res.get('error') or '未知錯誤'}"
-            log.warning("Failed to load plugin %s: %s", path.name, entry["error"])
-            return entry
+        cache_key = (resolved_key, sha)
+        with self._lock:
+            meta = self._meta_cache.get(cache_key)
+        if meta is None:
+            res = self._runner(["meta", str(path)], META_TIMEOUT_S)
+            meta = res.get("meta") if res.get("ok") else None
+            if not isinstance(meta, dict):
+                entry["error"] = f"載入失敗：{res.get('error') or '未知錯誤'}"
+                log.warning("Failed to load plugin %s: %s", path.name, entry["error"])
+                return entry
+            with self._lock:
+                if len(self._meta_cache) > 128:
+                    self._meta_cache.clear()
+                self._meta_cache[cache_key] = meta
         cmd = str(meta.get("cmd", "")).strip().lstrip("/").lower()
         if not cmd:
             entry["error"] = "載入失敗：PLUGIN['cmd'] 不可為空"
             return entry
         pid = str(meta.get("id") or entry["id"]).strip()
-        self._py_entries[pid] = (path, sha)
+        if new_entries is not None:
+            new_entries[pid] = (path, sha)
+        else:
+            with self._lock:
+                self._py_entries[pid] = (path, sha)
         entry.update(
             {
                 "id": pid,
@@ -215,7 +239,7 @@ class PluginManager:
         if path.parent != plugins_dir or path.suffix.lower() != ".py" or not path.is_file():
             return {"ok": False, "error": "只能信任外掛資料夾內的 .py 檔案"}
         trusted = dict(self._get_trusted())
-        trusted[str(Path(file_path))] = file_sha256(path)
+        trusted[str(path)] = file_sha256(path)
         self._set_trusted(trusted)
         log.info("plugin trusted: %s", path.name)
         return {"ok": True, "plugins": self.discover()}
@@ -269,10 +293,12 @@ class PluginManager:
         return results
 
     def run_python_plugin(self, plugin_id: str, arg: str = "") -> dict[str, Any]:
-        entry = self._py_entries.get(plugin_id)
+        with self._lock:
+            entry = self._py_entries.get(plugin_id)
         if entry is None:
             self.discover()
-            entry = self._py_entries.get(plugin_id)
+            with self._lock:
+                entry = self._py_entries.get(plugin_id)
         if entry is None:
             return {"ok": False, "error": f"找不到外掛或尚未信任：{plugin_id}"}
         path, sha = entry

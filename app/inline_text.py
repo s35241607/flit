@@ -11,13 +11,28 @@ from __future__ import annotations
 
 import re
 
-_MAIN = re.compile(r"\[MAIN[^\]]*\](.*?)\[/MAIN\]", re.DOTALL | re.IGNORECASE)
-_ITEM = re.compile(r"\[ITEM[^\]]*\](.*?)\[/ITEM\]", re.DOTALL | re.IGNORECASE)
-_FENCE = re.compile(r"^```[a-zA-Z0-9_-]*\s*\n(.*?)\n```\s*$", re.DOTALL)
+def _open_tag(name: str) -> str:
+    """An opening tag: at the start of a line (any case, attributes or not), with lang=,
+    or in capitals as the prompts write it. `[main]`, `[Maintenance]` or `[Items]` in
+    the middle of a sentence is ordinary text."""
+    any_case = f"(?i:{name})"
+    return (
+        rf"(?:(?:^|\n)[ \t]*\[{any_case}(?:\s+[^\]]*)?\]"
+        rf"|\[{any_case}\s+lang=[^\]]+\]"
+        rf"|\[{name}\])"
+    )
 
-_OPEN = {"MAIN": re.compile(r"\[MAIN[^\]]*\]", re.IGNORECASE), "ITEM": re.compile(r"\[ITEM[^\]]*\]", re.IGNORECASE)}
-# A tag cut off at the end of what has arrived so far: "[", "[MA", "[ITEM lang=zh", "[/MA"...
-_OPEN_TAIL = re.compile(r"\[(?:M(?:A(?:I(?:N[^\]]*)?)?)?|I(?:T(?:E(?:M[^\]]*)?)?)?)?$", re.IGNORECASE)
+
+_MAIN = re.compile(_open_tag("MAIN") + r"(.*?)\[/(?i:MAIN)\]", re.DOTALL)
+_ITEM = re.compile(_open_tag("ITEM") + r"(.*?)\[/(?i:ITEM)\]", re.DOTALL)
+_FENCE = re.compile(r"^```[^\r\n`]*\r?\n(.*?)\r?\n```\s*$", re.DOTALL)
+_FENCE_CLOSED_MID = re.compile(r"^```[^\r\n`]*\r?\n.*?\r?\n```[ \t]*\r?\n\s*\S", re.DOTALL)
+
+_OPEN = {"MAIN": re.compile(_open_tag("MAIN")), "ITEM": re.compile(_open_tag("ITEM"))}
+# A tag cut off at the end of what has arrived so far: "[", "[MA", "[ITEM lang=zh"...
+# In any case at the start of a line, in capitals anywhere (as _open_tag reads them).
+_TAIL_NAME = r"(?:M(?:A(?:I(?:N(?:\s[^\]]*)?)?)?)?|I(?:T(?:E(?:M(?:\s[^\]]*)?)?)?)?)?"
+_OPEN_TAIL = re.compile(rf"(?:(?:^|\n)[ \t]*\[(?i:{_TAIL_NAME})|\[{_TAIL_NAME})$")
 _CLOSE_TAIL = re.compile(r"\[(?:/(?:M(?:A(?:I(?:N)?)?)?|I(?:T(?:E(?:M)?)?)?)?)?$", re.IGNORECASE)
 
 
@@ -54,8 +69,12 @@ def preview_result(partial: str) -> str:
     if "```".startswith(text):
         return ""  # maybe the start of a fence
     if text.startswith("```"):
+        # If text already continues after a closing fence, this is not a fully-fenced
+        # reply and clean_result() will keep the raw text intact.
+        if _FENCE_CLOSED_MID.match(text):
+            return text
         if "\n" not in text:
             return ""
         body = text.split("\n", 1)[1]
-        return re.sub(r"\n?`{1,3}$", "", body).strip()
+        return re.sub(r"\r?\n?`{1,3}$", "", body).strip()
     return _OPEN_TAIL.sub("", text).strip()

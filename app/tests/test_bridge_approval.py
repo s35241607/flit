@@ -291,6 +291,21 @@ def test_stop_cancels_requests_and_ends_the_job(bridge: AgyBridge, work: Path) -
     assert s.approvals == {}
 
 
+def test_a_request_still_open_when_the_turn_ends_is_cancelled(bridge: AgyBridge, work: Path) -> None:
+    s = _session(bridge, work)
+    command = {"command": "npm run build"}
+    bridge._handle_claude_code_event(s, _tool_use("PowerShell", command))
+    bridge._handle_claude_code_event(s, _request("PowerShell", command))
+    assert _of(bridge, "tool_call")[-1]["status"] == "asking"
+    bridge._turn_finished(s, True, "好了", "")
+    assert _of(bridge, "interrupt_resolved")[-1]["outcome"] == "cancelled"
+    # The call's row and its saved record follow (they stayed "asking").
+    last = _of(bridge, "tool_call")[-1]
+    assert last["status"] == "cancelled" and last["messageId"] == "m1"
+    assert [t["status"] for t in bridge.turn_tools("m1")] == ["cancelled"]
+    assert s.approvals == {} and s.turn_tool_calls == {}
+
+
 def test_cli_cancel_request(bridge: AgyBridge, work: Path) -> None:
     s = _session(bridge, work)
     bridge._handle_claude_code_event(s, _request("PowerShell", {"command": "npm run build"}, rid="r7"))

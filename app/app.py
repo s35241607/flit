@@ -15,7 +15,6 @@ from typing import Any
 
 import pystray
 import webview
-from PIL import Image, ImageDraw
 
 from brand import APP_VERSION
 from agy_bridge import (
@@ -67,7 +66,9 @@ from hotkey import (
     glass_supported,
     has_win32_caret,
     move_window_to_active_monitor,
-    paste_text_to_window,
+    PASTE_FAILED,
+    PASTED,
+    paste_text,
     resize_window_centered,
     set_app_user_model_id,
     set_glass_backdrop,
@@ -211,7 +212,9 @@ class TrayIcon(pystray.Icon):
             super()._assert_icon_handle()
 
 
-def create_tray_image() -> Image.Image:
+def create_tray_image() -> Any:
+    from PIL import Image, ImageDraw
+
     if TRAY_PNG_PATH.exists():
         try:
             return Image.open(TRAY_PNG_PATH).convert("RGBA")
@@ -274,6 +277,9 @@ class JsApi:
     def clear_session(self, preset_id: str) -> dict[str, Any]:
         return self._app.clear_session(preset_id)
 
+    def switch_model(self, preset_id: str, model_override: str = "") -> dict[str, Any]:
+        return self._app.switch_model(str(preset_id or ""), str(model_override or ""))
+
     def drop_last_turn(self, preset_id: str) -> dict[str, Any]:
         return self._app.drop_last_turn(str(preset_id or ""))
 
@@ -301,7 +307,7 @@ class JsApi:
         except Exception:
             log.exception("history append failed")
             return False
-        _safe_purge_history(int(self._app.settings.get("historyRetentionDays", 30)), force=False)
+        history.maintain_async(int(self._app.settings.get("historyRetentionDays", 30)))
         return ok
 
     def search_history(self, query: str = "", limit: int = 50) -> list[dict[str, Any]]:
@@ -461,6 +467,8 @@ class FlitApp:
         self._webview_low_memory = False
         self._closing = False
         self._blur_hooked = False
+        self._deactivate_handler: Any = None
+        self._visibility_gen = 0
         # "normal" | "maximized" (monitor work area) | "fullscreen" (whole monitor).
         # The frameless window has no native maximize, so geometry is managed here.
         self._window_mode = "normal"
@@ -807,18 +815,22 @@ class FlitApp:
                 )
                 if res:
                     logical_w, logical_h = res
-                    z = clamp_ui_zoom(self.settings.get("uiZoom", 100))
-                    sw = bool(self.settings.get("scaleWindowWithZoom", True))
-                    factor = (z / 100.0) if sw else 1.0
-                    self.settings["windowWidth"] = max(MIN_LAYOUT_WIDTH, int(round(logical_w / factor)))
-                    self.settings["windowHeight"] = max(MIN_LAYOUT_HEIGHT, int(round(logical_h / factor)))
-                    save_settings(self.settings)
+                    with self._lock:
+                        z = clamp_ui_zoom(self.settings.get("uiZoom", 100))
+                        sw = bool(self.settings.get("scaleWindowWithZoom", True))
+                        factor = (z / 100.0) if sw else 1.0
+                        self.settings["windowWidth"] = max(MIN_LAYOUT_WIDTH, int(round(logical_w / factor)))
+                        self.settings["windowHeight"] = max(MIN_LAYOUT_HEIGHT, int(round(logical_h / factor)))
+                        snapshot = dict(self.settings)
+                        base_w = self.settings["windowWidth"]
+                        base_h = self.settings["windowHeight"]
+                    save_settings(snapshot)
                     log.info(
                         "window resized -> logical=%dx%d base=%dx%d (zoom=%d%%)",
                         logical_w,
                         logical_h,
-                        self.settings["windowWidth"],
-                        self.settings["windowHeight"],
+                        base_w,
+                        base_h,
                         z,
                     )
             except Exception:
@@ -917,13 +929,17 @@ class FlitApp:
         self, zoom: int, scale_window: bool | None = None, persist: bool = True
     ) -> dict[str, Any]:
         z = clamp_ui_zoom(zoom)
-        self.settings["uiZoom"] = z
-        if scale_window is not None:
-            self.settings["scaleWindowWithZoom"] = bool(scale_window)
-        sw = bool(self.settings.get("scaleWindowWithZoom", True))
+        with self._lock:
+            self.settings["uiZoom"] = z
+            if scale_window is not None:
+                self.settings["scaleWindowWithZoom"] = bool(scale_window)
+            sw = bool(self.settings.get("scaleWindowWithZoom", True))
+            snapshot = dict(self.settings) if persist else None
         self._apply_window_zoom(z, sw)
-        if persist:
-            self.settings = save_settings(self.settings)
+        if snapshot is not None:
+            # Saved, not put back: self.settings may have changed since the snapshot (the
+            # pin, the sidebar), and the copy save_settings returns would undo that.
+            save_settings(snapshot)
         return {"ok": True, "uiZoom": z, "scaleWindowWithZoom": sw}
 
     def _inline_prewarm_enabled(self) -> bool:
@@ -1113,7 +1129,19 @@ class FlitApp:
     def clear_session(self, preset_id: str) -> dict[str, Any]:
         auto_clean = bool(self.settings.get("autoCleanConversations", True))
         self.bridge.clear_session(preset_id, auto_clean=auto_clean)
-        self.prewarm_preset(preset_id)
+        self.prewarm_preset(preset_id, self._model_overrides.get(preset_id, ""))
+        return {"ok": True}
+
+    def switch_model(self, preset_id: str, model_override: str = "") -> dict[str, Any]:
+        """Switch a preset's model without clearing its conversation history/transcript."""
+        if preset_id:
+            if model_override:
+                self._model_overrides[preset_id] = model_override
+            else:
+                self._model_overrides.pop(preset_id, None)
+        auto_clean = bool(self.settings.get("autoCleanConversations", True))
+        self.bridge.switch_model(preset_id, auto_clean=auto_clean)
+        self.prewarm_preset(preset_id, model_override)
         return {"ok": True}
 
     def _pick_file(self, dialog: int, save_filename: str = "", file_types: tuple[str, ...] = ()) -> Path | None:
@@ -1200,7 +1228,7 @@ class FlitApp:
             return {"ok": False, "error": "找不到這段對話"}
         auto_clean = bool(self.settings.get("autoCleanConversations", True))
         restored = self.bridge.restore_context(preset_id, turns, auto_clean=auto_clean)
-        self.prewarm_preset(preset_id)
+        self.prewarm_preset(preset_id, self._model_overrides.get(preset_id, ""))
         log.info("restored %d turns into preset %s", restored, preset_id)
         return {"ok": True, "turns": turns}
 
@@ -1318,13 +1346,21 @@ class FlitApp:
                 return
             # Flip first so the Deactivate fired by Hide() doesn't queue a second hide.
             self.visible = False
+            self._visibility_gen += 1
+            gen = self._visibility_gen
         self._park_page_for_hide(window)
+        with self._lock:
+            # A show_window() started while we waited for the parked frame: abort hiding.
+            if self._visibility_gen != gen or self.visible:
+                return
         try:
             log.info("hide_window called (hwnd=%s)", self._get_native_hwnd())
             window.hide()
         except Exception:
             log.exception("hide_window failed")
-        self._set_webview_memory(low=True)
+        with self._lock:
+            if self._visibility_gen == gen and not self.visible:
+                self._set_webview_memory(low=True)
 
     def _set_webview_memory(self, low: bool) -> None:
         """While hidden, ask WebView2 to give back memory it can rebuild (caches, freed
@@ -1440,31 +1476,45 @@ class FlitApp:
                 form = self.window.native
 
                 def _on_deactivate(_sender: Any, _args: Any) -> None:
-                    if not self.visible or self._is_resizing:
-                        return
-                    if bool(self.settings.get("alwaysOnTop", True)):
-                        return
-                    if not bool(self.settings.get("hideOnBlur", True)):
-                        return
-                    blur_at = time.monotonic()
-                    if blur_at < self._suppress_blur_until:
-                        log.info("ignored deactivate: within post-action blur guard")
-                        return
-                    if self.bridge.has_active_streams():
-                        log.info("ignored deactivate: active stream in progress")
-                        return
-                    # Snapshot input idleness *now*: a real blur follows a click /
-                    # Alt+Tab, a focus steal by another program does not.
-                    idle_ms = get_idle_ms()
-                    threading.Thread(
-                        target=self._hide_if_really_blurred,
-                        args=(idle_ms, blur_at),
-                        daemon=True,
-                    ).start()
+                    try:
+                        if not self.visible or self._is_resizing:
+                            return
+                        if bool(self.settings.get("alwaysOnTop", True)):
+                            return
+                        if not bool(self.settings.get("hideOnBlur", True)):
+                            return
+                        blur_at = time.monotonic()
+                        if blur_at < self._suppress_blur_until:
+                            log.info("ignored deactivate: within post-action blur guard")
+                            return
+                        if self.bridge.has_active_streams():
+                            log.info("ignored deactivate: active stream in progress")
+                            return
+                        # Snapshot input idleness *now*: a real blur follows a click /
+                        # Alt+Tab, a focus steal by another program does not.
+                        idle_ms = get_idle_ms()
+                        threading.Thread(
+                            target=self._hide_if_really_blurred,
+                            args=(idle_ms, blur_at),
+                            daemon=True,
+                        ).start()
+                    except Exception:
+                        log.exception("Deactivate handler failed")
 
-                form.Deactivate += _on_deactivate
-                self._blur_hooked = True
-                log.info("WinForms Deactivate (hide-on-blur) hooked")
+                def _subscribe() -> None:
+                    if not self._blur_hooked and not form.IsDisposed:
+                        self._deactivate_handler = _on_deactivate
+                        form.Deactivate += _on_deactivate
+                        self._blur_hooked = True
+
+                if form.InvokeRequired:
+                    from System import Action  # type: ignore
+
+                    form.Invoke(Action(_subscribe))
+                else:
+                    _subscribe()
+                if self._blur_hooked:
+                    log.info("WinForms Deactivate (hide-on-blur) hooked")
         except Exception:
             log.exception("Failed to hook Deactivate event")
 
@@ -1572,6 +1622,8 @@ class FlitApp:
             with self._lock:
                 window = self.window
                 was_visible = self.visible
+                # Invalidate any in-flight hide_window() waiting in _park_page_for_hide.
+                self._visibility_gen += 1
             if not window:
                 return
             try:
@@ -1634,7 +1686,11 @@ class FlitApp:
             pass
         try:
             if self.window:
-                self.window.evaluate_js("window.__flitFocus && window.__flitFocus();")
+                script = "window.__flitFocus && window.__flitFocus();"
+                if self._page_ready.is_set():
+                    self.window.run_js(script)
+                else:
+                    self.window.evaluate_js(script)
         except Exception:
             log.exception("focus js failed")
         active_id = self._active_preset_id or self.settings.get("activePresetId") or (
@@ -1757,25 +1813,43 @@ class FlitApp:
         return self._paste_to(prepare_activation(target), cleaned)
 
     def _paste_tooltip_result(self, text: str) -> None:
+        if self._inline_cancel is not None:
+            self._on_tooltip_cancel_busy()
         target = self._prev_hwnd
 
         def _run() -> None:
-            ok = paste_text_to_window(target, text)
-            log.info("tooltip result pasted=%s (hwnd=%s, chars=%d)", ok, target, len(text))
-            self._warn_if_paste_failed(ok)
+            if target and input_blocked(target):
+                copy_to_clipboard(text, private=True)
+                self.selection_tooltip.show_toast(
+                    "目標視窗以系統管理員身分執行，結果已複製到剪貼簿",
+                    kind="warn",
+                    duration=2.6,
+                )
+                return
+            outcome = paste_text(target, text)
+            log.info("tooltip result paste=%s (hwnd=%s, chars=%d)", outcome, target, len(text))
+            self._warn_if_paste_failed(outcome)
 
         threading.Thread(target=_run, daemon=True, name="TooltipPasteResult").start()
 
-    def _warn_if_paste_failed(self, ok: bool) -> None:
+    def _warn_if_paste_failed(self, outcome: str) -> None:
         # A successful paste needs no notice (Ctrl+Z undoes it in the target app).
-        # paste_text_to_window always leaves the text on the clipboard first.
-        if not ok:
-            self.selection_tooltip.show_toast("無法貼回，結果已複製到剪貼簿", kind="warn", duration=2.4)
+        if outcome == PASTED:
+            return
+        # Only say it was copied when it was: another program can hold the clipboard.
+        message = (
+            "無法貼回，剪貼簿被其他程式佔用，請再試一次"
+            if outcome == PASTE_FAILED
+            else "無法貼回，結果已複製到剪貼簿"
+        )
+        self.selection_tooltip.show_toast(message, kind="warn", duration=2.4)
 
     def _on_tooltip_continue(self, text: str, result: str, action_name: str) -> None:
         """Result card -> main window: carry the original text and the result over
         so the user can ask a follow-up question."""
         self._auto_selected_text = False
+        if self._inline_cancel is not None:
+            self._on_tooltip_cancel_busy()
 
         def _run() -> None:
             self._suppress_blur(2.5)
@@ -1903,16 +1977,24 @@ class FlitApp:
                     log.info("inline result [%s] shown in tooltip (chars=%d)", action_name, len(cleaned))
                     self.selection_tooltip.show_result(action_name, cleaned, elapsed=elapsed)
                     return
+                if target_hwnd and input_blocked(target_hwnd):
+                    copy_to_clipboard(cleaned, private=True)
+                    self.selection_tooltip.show_toast(
+                        "目標視窗以系統管理員身分執行，結果已複製到剪貼簿",
+                        kind="warn",
+                        duration=2.6,
+                    )
+                    return
                 self.selection_tooltip.hide(restore_prev=False)
                 time.sleep(0.06)
-                ok = paste_text_to_window(target_hwnd, cleaned)
+                outcome = paste_text(target_hwnd, cleaned)
                 log.info(
-                    "inline replace [%s] pasted=%s (hwnd=%s, chars=%d)",
-                    action_name, ok, target_hwnd, len(cleaned),
+                    "inline replace [%s] paste=%s (hwnd=%s, chars=%d)",
+                    action_name, outcome, target_hwnd, len(cleaned),
                 )
-                if not ok:
+                if outcome != PASTED:
                     time.sleep(0.12)
-                    self._warn_if_paste_failed(ok)
+                    self._warn_if_paste_failed(outcome)
 
             self.bridge.run_inline_oneshot(
                 prompt_text=direct_prompt,
@@ -1926,7 +2008,9 @@ class FlitApp:
             )
             return
 
-        # Chat output mode -> hide tooltip and open Flit window
+        # Chat output mode -> cancel any previous inline run, hide tooltip and open Flit window
+        if self._inline_cancel is not None:
+            self._on_tooltip_cancel_busy()
         self.selection_tooltip.hide(restore_prev=False)
 
         def _run() -> None:
@@ -1945,6 +2029,8 @@ class FlitApp:
 
     def _on_tooltip_custom(self, text: str) -> None:
         self._auto_selected_text = False
+        if self._inline_cancel is not None:
+            self._on_tooltip_cancel_busy()
         def _run() -> None:
             self._suppress_blur(2.5)
             self.show_window(record_previous=False, anchor_point=self._selection_anchor_pt)
@@ -1992,15 +2078,17 @@ class FlitApp:
             self._on_tooltip_cancel_busy()
         own_hwnd = self._get_native_hwnd()
         fg_hwnd, fg_pid = get_foreground_info()
-        if fg_hwnd and fg_hwnd != own_hwnd and fg_pid != os.getpid():
+        from_own = bool(fg_hwnd and (fg_hwnd == own_hwnd or fg_pid == os.getpid()))
+        if fg_hwnd and not from_own:
             self._prev_hwnd = fg_hwnd
-        anchor = get_selection_anchor(self._prev_hwnd)
+        anchor_hwnd = fg_hwnd if from_own else self._prev_hwnd
+        anchor = get_selection_anchor(anchor_hwnd)
         anchor_pt = _monitor_point(anchor)
         self._selection_anchor_pt = anchor_pt
         # Probe (via UI Automation) whether the selection lives in an editable box while
         # Ctrl+C runs, before the tooltip takes focus.
         probe: dict[str, Any] = {"state": "unknown", "rect": None}
-        caret = has_win32_caret(self._prev_hwnd)
+        caret = has_win32_caret(anchor_hwnd)
         no_selection = threading.Event()
 
         def _probe() -> None:
@@ -2035,11 +2123,13 @@ class FlitApp:
             and not anchor.get("caret")
             and not (state == "edit-no-selection" and not auto_selected)
         ):
-            anchor = get_selection_anchor(self._prev_hwnd, text_rect=uia_rect)
+            anchor = get_selection_anchor(anchor_hwnd, text_rect=uia_rect)
             anchor_pt = _monitor_point(anchor)
             self._selection_anchor_pt = anchor_pt
             log.info("selection anchor from UIA rect %s (caret=%s)", uia_rect, anchor.get("caret"))
-        self._selection_in_place = bool(
+        # Never replace in place when triggered from inside Flit itself (would paste into a
+        # stale previous external window): always show the result in the floating tooltip.
+        self._selection_in_place = False if from_own else bool(
             auto_selected or state == "editable" or (state == "unknown" and caret)
         )
         log.info(
@@ -2082,8 +2172,10 @@ class FlitApp:
         toggle, so this must return a value: returning None left the pin stuck on.
         """
         on = bool(value)
-        self.settings["alwaysOnTop"] = on
-        save_settings(self.settings)
+        with self._lock:
+            self.settings["alwaysOnTop"] = on
+            snapshot = dict(self.settings)
+        save_settings(snapshot)
         set_window_topmost(self._get_native_hwnd(), on)
         log.info("toggle_always_on_top -> %s", on)
         return on
@@ -2138,13 +2230,22 @@ class FlitApp:
     def _paste_to(self, target_hwnd: int, text: str) -> dict[str, Any]:
         """Hide Flit, then paste `text` into `target_hwnd` (it is on the clipboard
         either way)."""
-        self.hide_window()
         if not target_hwnd:
             copy_to_clipboard(text, private=True)
             return {"ok": False, "error": "已複製到剪貼簿，但找不到先前的視窗"}
-        if paste_text_to_window(target_hwnd, text):
+        if input_blocked(target_hwnd):
+            copy_to_clipboard(text, private=True)
+            return {
+                "ok": False,
+                "error": "目標視窗以系統管理員身分執行，無法自動貼上；內容已複製，切過去後按 Ctrl+V 貼上",
+            }
+        self.hide_window()
+        outcome = paste_text(target_hwnd, text)
+        if outcome == PASTED:
             log.info("paste succeeded (hwnd=%s)", target_hwnd)
             return {"ok": True}
+        if outcome == PASTE_FAILED:
+            return {"ok": False, "error": "剪貼簿被其他程式佔用，無法貼回原視窗，請再試一次"}
         return {"ok": False, "error": "已複製到剪貼簿，但無法自動貼回原視窗"}
 
     def _on_window_closing(self) -> bool:
@@ -2305,6 +2406,9 @@ class FlitApp:
             )
             self.hotkeys.start()
             log.info("hotkey statuses: %s", self.hotkeys.statuses)
+            if self._page_ready.is_set():
+                # The page may have called get_initial_state() before hotkeys finished registering.
+                self._emit_to_js({"type": "hotkeys", "presetId": "", **self._hotkey_statuses()})
             threading.Thread(target=self._warm_up_after_page, daemon=True, name="FlitWarmup").start()
             self.show_signal.start()
             self._start_tray()

@@ -17,6 +17,7 @@ const emit = defineEmits<{
   (e: 'open', conv: string, preset: string): void
   (e: 'new'): void
   (e: 'export', title: string, turns: HistoryTurn[]): void
+  (e: 'deleted', conv: string): void
 }>()
 
 const query = ref('')
@@ -130,6 +131,7 @@ async function remove(conv: string) {
   const res = await callApi('delete_history', conv)
   if (!res?.ok) return
   rows.value = rows.value.filter((r) => r.conv !== conv)
+  emit('deleted', conv)
 }
 
 async function exportRow(row: HistoryRow) {
@@ -137,13 +139,22 @@ async function exportRow(row: HistoryRow) {
   if (turns.length) emit('export', row.title || turns[0].user || '對話', turns)
 }
 
+const timeFmt = new Intl.DateTimeFormat('zh-TW', { hour: '2-digit', minute: '2-digit', hour12: false })
+
+const presetIconMap = computed(() => {
+  const m = new Map<string, string>()
+  for (const p of props.presets) m.set(p.id, p.icon || 'message-circle')
+  return m
+})
+
 /** Rows by day, newest first: 今天, 昨天, 過去 7 天, then one group per month. */
 const groups = computed(() => {
-  const out: { label: string; rows: HistoryRow[] }[] = []
+  const out: { label: string; rows: Array<HistoryRow & { timeLabel: string; iconName: string }> }[] = []
   const start = new Date()
   start.setHours(0, 0, 0, 0)
   const today = start.getTime()
   const day = 86_400_000
+  const icons = presetIconMap.value
   for (const row of rows.value) {
     const d = new Date(row.ts)
     const label =
@@ -156,31 +167,29 @@ const groups = computed(() => {
             : d.getFullYear() === start.getFullYear()
               ? `${d.getMonth() + 1} 月`
               : `${d.getFullYear()} 年 ${d.getMonth() + 1} 月`
+    const item = {
+      ...row,
+      timeLabel: row.ts >= today ? timeFmt.format(d) : `${d.getMonth() + 1}/${d.getDate()}`,
+      iconName: icons.get(row.preset) || 'message-circle',
+    }
     const last = out[out.length - 1]
-    if (last?.label === label) last.rows.push(row)
-    else out.push({ label, rows: [row] })
+    if (last?.label === label) last.rows.push(item)
+    else out.push({ label, rows: [item] })
   }
   return out
 })
 
-function formatTs(ts: number): string {
-  const d = new Date(ts)
-  if (d.toDateString() === new Date().toDateString()) {
-    return d.toLocaleTimeString('zh-TW', { hour: '2-digit', minute: '2-digit', hour12: false })
-  }
-  return `${d.getMonth() + 1}/${d.getDate()}`
-}
-
-const presetIcon = (row: HistoryRow) => props.presets.find((p) => p.id === row.preset)?.icon || 'message-circle'
 const isActive = (row: HistoryRow) => row.conv === props.activeConv
 
-/** ↑ / ↓ walk the rows (from the search box too); Enter opens the focused one. */
+/** ↑ / ↓ walk the rows (from the search box or row buttons too); Enter opens the focused one. */
 function handleListKeys(e: KeyboardEvent) {
   if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return
   const list = [...(listEl.value?.querySelectorAll<HTMLElement>('.hp-row') ?? [])]
   if (!list.length) return
   e.preventDefault()
-  const at = list.indexOf(document.activeElement as HTMLElement)
+  const active = document.activeElement as HTMLElement | null
+  const activeRow = active?.closest<HTMLElement>('.hp-row') ?? null
+  const at = activeRow ? list.indexOf(activeRow) : -1
   const next =
     at < 0 ? (e.key === 'ArrowDown' ? 0 : list.length - 1) : at + (e.key === 'ArrowDown' ? 1 : -1)
   if (next < 0) {
@@ -238,10 +247,10 @@ function handleListKeys(e: KeyboardEvent) {
           @keydown.enter.self.prevent="emit('open', row.conv, row.preset)"
         >
           <span class="hp-row-icon" :title="row.presetName || row.preset">
-            <PresetIcon :name="presetIcon(row)" :size="13" />
+            <PresetIcon :name="row.iconName" :size="13" />
           </span>
           <span class="hp-title">{{ row.title }}</span>
-          <span class="hp-time">{{ formatTs(row.ts) }}</span>
+          <span class="hp-time">{{ row.timeLabel }}</span>
           <span class="hp-actions">
             <button
               type="button"

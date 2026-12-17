@@ -64,6 +64,38 @@ def test_claude_code_command_without_caps_is_unchanged() -> None:
     ]
 
 
+def test_claude_code_command_restricted_plain() -> None:
+    plain = engines.claude_code_command("claude.exe", "claude-haiku-5-5", "low")
+    cmd = engines.claude_code_command("claude.exe", "claude-haiku-5-5", "low", restrict_plain=True)
+    assert cmd[cmd.index("--tools") + 1] == "Read"
+    assert cmd[cmd.index("--permission-mode") + 1] == "dontAsk"
+    assert cmd[cmd.index("--permission-prompts") + 1] == "none"
+    assert "--restricted" in cmd and "--allowedTools" not in cmd
+    assert cmd[-1] == engines.QUICK_SYSTEM_PROMPT
+    settings_raw = cmd[cmd.index("--settings") + 1]
+    settings = json.loads(settings_raw)
+    assert settings["disableAllHooks"] is True
+    deny = settings["permissions"]["deny"]
+    assert "Read(~/.ssh/**)" in deny and all(rule.startswith("Read(") for rule in deny)
+    assert set(plain) - {plain[plain.index("--settings") + 1]} <= set(cmd)  # nothing of a plain session is lost
+    # Capabilities win: the flag changes nothing for a search session.
+    caps = engines.SessionCaps(web_search=True)
+    assert engines.claude_code_command("claude.exe", "claude-haiku-5-5", "low", caps, restrict_plain=True) == (
+        engines.claude_code_command("claude.exe", "claude-haiku-5-5", "low", caps)
+    )
+
+
+def test_deny_rules_stay_out_of_a_cmd_shim_when_a_path_is_unsafe_there(monkeypatch: pytest.MonkeyPatch) -> None:
+    rules = ["Read(~/.ssh/**)", "Read(//c/Users/R&D/AppData/Local/Flit/settings.json)"]
+    monkeypatch.setattr(engines, "deny_rules", lambda read_only=False: list(rules))
+    for caps in (engines.NO_CAPS, engines.SessionCaps(web_search=True)):
+        shim = engines.claude_code_command("claude.cmd", "claude-haiku-5-5", "low", caps, restrict_plain=True)
+        assert json.loads(shim[shim.index("--settings") + 1]) == {"disableAllHooks": True}  # cmd.exe would run "D/..."
+        assert "--restricted" in shim
+        native = engines.claude_code_command("claude.exe", "claude-haiku-5-5", "low", caps, restrict_plain=True)
+        assert json.loads(native[native.index("--settings") + 1])["permissions"]["deny"] == rules
+
+
 def test_claude_code_command_with_web_search() -> None:
     caps = engines.SessionCaps(web_search=True)
     cmd = engines.claude_code_command("claude.cmd", "claude-haiku-5-5", "low", caps)
@@ -74,8 +106,13 @@ def test_claude_code_command_with_web_search() -> None:
     assert "--restricted" in cmd
     assert cmd[cmd.index("--system-prompt") + 1] == engines.SEARCH_SYSTEM_PROMPT
     plain = engines.claude_code_command("claude.cmd", "claude-haiku-5-5", "low")
-    assert set(plain[:-1]) - {"Read"} <= set(cmd)  # everything else of a plain session stays
-    flags = " ".join(cmd[:-1])  # all but the prompt text
+    plain_settings = plain[plain.index("--settings") + 1]
+    assert set(plain[:-1]) - {"Read", plain_settings} <= set(cmd)  # everything else of a plain session stays
+    ws_settings_raw = cmd[cmd.index("--settings") + 1]
+    ws_settings = json.loads(ws_settings_raw)
+    assert ws_settings["disableAllHooks"] is True
+    assert "Read(~/.ssh/**)" in ws_settings["permissions"]["deny"]
+    flags = " ".join(x for x in cmd[:-1] if x != ws_settings_raw)  # all but the prompt text & deny JSON
     for never in ("WebFetch", "Bash", "PowerShell", "Write", "Edit", "bypassPermissions", "--dangerously"):
         assert never not in flags
     assert engines.claude_code_tools(caps) == ("Read", "WebSearch")

@@ -170,8 +170,8 @@ const headLabel = computed(() => {
         </component>
         <div v-if="item.kind === 'search' && linksOpen.has(item.id)" class="step-links">
           <button
-            v-for="link in item.search.results"
-            :key="link.url"
+            v-for="(link, li) in item.search.results"
+            :key="`${li}-${link.url}`"
             type="button"
             class="step-link"
             :title="link.url"
@@ -457,9 +457,5 @@ html[data-motion='full'] .live .head-label {
   to {
     transform: rotate(360deg);
   }
-}
-
-html[data-motion='off'] .spin {
-  animation: none;
 }
 </style>

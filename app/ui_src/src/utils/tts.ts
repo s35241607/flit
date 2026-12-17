@@ -1,19 +1,27 @@
 import { ref } from 'vue'
+import { callApi, hasBridge } from './bridge'
 
 export const playingKey = ref<string | null>(null)
 export const loadingKey = ref<string | null>(null)
 
 let currentAudio: HTMLAudioElement | null = null
+let requestSeq = 0
 
 export function stopSpeaking(): void {
+  requestSeq++
   if (currentAudio) {
+    const audio = currentAudio
+    currentAudio = null
+    audio.onended = null
+    audio.onerror = null
     try {
-      currentAudio.pause()
-      currentAudio.currentTime = 0
+      audio.pause()
+      audio.currentTime = 0
+      audio.removeAttribute('src')
+      audio.load()
     } catch {
       // ignore
     }
-    currentAudio = null
   }
   if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
     try {
@@ -26,9 +34,10 @@ export function stopSpeaking(): void {
   loadingKey.value = null
 }
 
-function fallbackBrowserSpeak(key: string, text: string, lang: string, slow: boolean): void {
+function fallbackBrowserSpeak(seq: number, key: string, text: string, lang: string, slow: boolean): void {
+  if (seq !== requestSeq) return
   if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
-    playingKey.value = null
+    if (playingKey.value === key) playingKey.value = null
     return
   }
   try {
@@ -37,18 +46,18 @@ function fallbackBrowserSpeak(key: string, text: string, lang: string, slow: boo
     utter.lang = lang || (/[\u4e00-\u9fff]/.test(text) ? 'zh-TW' : 'en-US')
     utter.rate = slow ? 0.78 : 1.0
     utter.onstart = () => {
-      playingKey.value = key
+      if (seq === requestSeq) playingKey.value = key
     }
     utter.onend = () => {
-      if (playingKey.value === key) playingKey.value = null
+      if (seq === requestSeq && playingKey.value === key) playingKey.value = null
     }
     utter.onerror = () => {
-      if (playingKey.value === key) playingKey.value = null
+      if (seq === requestSeq && playingKey.value === key) playingKey.value = null
     }
     playingKey.value = key
     window.speechSynthesis.speak(utter)
   } catch {
-    playingKey.value = null
+    if (seq === requestSeq && playingKey.value === key) playingKey.value = null
   }
 }
 
@@ -67,37 +76,47 @@ export async function toggleSpeak(
   }
 
   stopSpeaking()
+  const seq = ++requestSeq
   loadingKey.value = key
 
-  if (window.pywebview?.api?.synthesize_speech) {
+  if (hasBridge()) {
     try {
-      const res = await window.pywebview.api.synthesize_speech(clean, lang, slow)
-      if (loadingKey.value !== key) return // cancelled while loading
+      const res = await callApi('synthesize_speech', clean, lang, slow)
+      if (seq !== requestSeq) return // cancelled or superseded while loading
       loadingKey.value = null
 
-      if (res.ok && res.dataUrl) {
+      if (res?.ok && res.dataUrl) {
         const audio = new Audio(res.dataUrl)
         currentAudio = audio
         playingKey.value = key
         audio.onended = () => {
-          if (playingKey.value === key) playingKey.value = null
+          if (seq === requestSeq && playingKey.value === key) playingKey.value = null
           if (currentAudio === audio) currentAudio = null
         }
         audio.onerror = () => {
-          if (playingKey.value === key) playingKey.value = null
           if (currentAudio === audio) currentAudio = null
-          fallbackBrowserSpeak(key, clean, lang, slow)
+          if (seq !== requestSeq) return
+          if (playingKey.value === key) playingKey.value = null
+          fallbackBrowserSpeak(seq, key, clean, lang, slow)
         }
-        await audio.play()
-        return
+        try {
+          await audio.play()
+          return
+        } catch {
+          audio.onended = null
+          audio.onerror = null
+          if (currentAudio === audio) currentAudio = null
+          if (seq !== requestSeq) return
+          if (playingKey.value === key) playingKey.value = null
+        }
       }
     } catch {
-      if (loadingKey.value !== key) return
+      if (seq !== requestSeq) return
       loadingKey.value = null
     }
   } else {
     loadingKey.value = null
   }
 
-  fallbackBrowserSpeak(key, clean, lang, slow)
+  fallbackBrowserSpeak(seq, key, clean, lang, slow)
 }

@@ -58,3 +58,36 @@ def test_private_copy_never_falls_back_to_clip_exe(monkeypatch: pytest.MonkeyPat
     assert ran == []
     hotkey.copy_to_clipboard("plain")
     assert len(ran) == 1
+
+
+def _paste_fakes(monkeypatch: pytest.MonkeyPatch, writes: list[bool], reach: bool = True) -> list[tuple]:
+    """Fake the clipboard write (one result per try), the activation and the keys."""
+    keys: list[tuple] = []
+    results = list(writes)
+    monkeypatch.setattr(hotkey, "set_clipboard_text", lambda text, private=False: results.pop(0))
+    monkeypatch.setattr(hotkey, "activate_window", lambda hwnd: reach)
+    monkeypatch.setattr(hotkey, "_release_modifiers", lambda: None)
+    monkeypatch.setattr(hotkey.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(hotkey.user32, "keybd_event", lambda *a: keys.append(a))
+    return keys
+
+
+def test_paste_never_sends_ctrl_v_without_the_text_on_the_clipboard(monkeypatch: pytest.MonkeyPatch) -> None:
+    keys = _paste_fakes(monkeypatch, [False, False])
+    assert hotkey.paste_text(42, "結果") == hotkey.PASTE_FAILED  # (it would paste what was there before)
+    assert keys == [] and not hotkey.paste_text_to_window(42, "")
+
+
+def test_paste_tries_the_clipboard_a_second_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    keys = _paste_fakes(monkeypatch, [False, True])
+    assert hotkey.paste_text(42, "結果") == hotkey.PASTED
+    assert [k[0] for k in keys] == [hotkey.VK_CONTROL, ord("V"), ord("V"), hotkey.VK_CONTROL]
+
+
+def test_paste_reports_copied_when_the_window_cannot_be_reached(monkeypatch: pytest.MonkeyPatch) -> None:
+    keys = _paste_fakes(monkeypatch, [True], reach=False)
+    assert hotkey.paste_text(42, "結果") == hotkey.PASTE_COPIED and keys == []
+    _paste_fakes(monkeypatch, [True])
+    assert hotkey.paste_text(0, "結果") == hotkey.PASTE_COPIED  # no window to paste into
+    _paste_fakes(monkeypatch, [True])
+    assert hotkey.paste_text_to_window(42, "結果") is True

@@ -42,10 +42,54 @@ def _month_files_newest_first() -> list[Path]:
     return sorted(history_dir().glob("*.jsonl"), reverse=True)
 
 
+# What the list of recent conversations needs from one month file, kept by
+# (path, size, mtime_ns) so opening the list does not parse the month again: each
+# conversation's newest turn as a list row, and (ts, title) of its first turn in that
+# month. One short row per conversation; a turn's text is never kept here.
+_MonthSummary = tuple[dict[str, dict[str, Any]], dict[str, tuple[int, str]]]
+_month_summary_cache: dict[tuple[str, int, int], _MonthSummary] = {}
+_MONTH_CACHE_MAX = 36
+# A conversation's first turn as (ts, title), once every month that can hold it has
+# been looked at: a turn saved later never changes it, so a row's title is looked up
+# once. A delete, purge or trim forgets all of them.
+_first_turn_cache: dict[str, tuple[int, str]] = {}
+_FIRST_TURN_CACHE_MAX = 4000
+_first_turn_dir = ""  # the history folder those belong to (FLIT_DATA_DIR can change)
+
+
+def _first_turns_known(folder: Path) -> dict[str, tuple[int, str]]:
+    """The first turns known for the conversations in `folder`. Hold _lock."""
+    global _first_turn_dir
+    if _first_turn_dir != str(folder):
+        _first_turn_cache.clear()
+        _first_turn_dir = str(folder)
+    return _first_turn_cache
+
+
+def _invalidate_cache(path: Path | None = None) -> None:
+    """Forget the summary of `path` after a turn was added to it; without a path (turns
+    were removed) every summary and every first turn. Hold _lock."""
+    if path is None:
+        _month_summary_cache.clear()
+        _first_turn_cache.clear()
+        return
+    name = str(path)
+    for key in [key for key in _month_summary_cache if key[0] == name]:
+        del _month_summary_cache[key]
+
+
+def _file_sig(path: Path) -> tuple[str, int, int] | None:
+    try:
+        st = path.stat()
+        return (str(path), st.st_size, st.st_mtime_ns)
+    except OSError:
+        return None
+
+
 def _read(path: Path) -> list[dict[str, Any]]:
     records: list[dict[str, Any]] = []
     try:
-        with path.open(encoding="utf-8") as fh:
+        with path.open(encoding="utf-8", errors="replace") as fh:
             for line in fh:
                 try:
                     rec = json.loads(line)
@@ -62,11 +106,15 @@ def _rewrite(path: Path, records: list[dict[str, Any]]) -> None:
     if not records:
         path.unlink(missing_ok=True)
         return
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(
-        "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in records), encoding="utf-8"
-    )
-    tmp.replace(path)
+    tmp = path.with_name(f"{path.stem}.{threading.get_ident()}.tmp")
+    try:
+        tmp.write_text(
+            "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in records), encoding="utf-8"
+        )
+        tmp.replace(path)
+    except OSError:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def _clip(value: Any) -> str:
@@ -119,10 +167,15 @@ def append(record: dict[str, Any]) -> bool:
     tools = _tools(record.get("tools"))
     if tools:
         clean["tools"] = tools
-    path = history_dir() / f"{datetime.fromtimestamp(ts / 1000):%Y-%m}.jsonl"
+    folder = history_dir()
+    path = folder / f"{datetime.fromtimestamp(ts / 1000):%Y-%m}.jsonl"
     with _lock:
         with path.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(clean, ensure_ascii=False) + "\n")
+        _invalidate_cache(path)
+        known = _first_turns_known(folder)
+        if clean["conv"] in known and ts < known[clean["conv"]][0]:
+            del known[clean["conv"]]  # (a turn dated before the first one)
     return True
 
 
@@ -169,7 +222,7 @@ def _read_bytes(path: Path) -> bytes:
 def _decode(raw: bytes) -> str:
     """A month file's bytes as text-mode reading gives them (universal newlines: the
     files are written in text mode, so on Windows every line ends in \\r\\n)."""
-    text = raw.decode("utf-8")
+    text = raw.decode("utf-8", errors="replace")
     if "\r" in text:
         text = text.replace("\r\n", "\n").replace("\r", "\n")
     return text
@@ -260,71 +313,235 @@ def _month_lines(
     return lines, low_lines
 
 
+def _title(user: str) -> str:
+    """A turn's question as a row title ("" for a turn that had only attachments)."""
+    return _snippet(user, "")[:80]
+
+
+def _row(rec: dict[str, Any], q: str) -> dict[str, Any]:
+    """One list row for a turn, titled by its own question (search() puts the
+    conversation's first question there once it knows it)."""
+    user = str(rec.get("user") or "")
+    hit_in_user = bool(q) and q in user.lower()
+    return {
+        "conv": rec["conv"],
+        "preset": rec.get("preset", ""),
+        "presetName": rec.get("presetName", ""),
+        "model": rec.get("model", ""),
+        "ts": rec.get("ts", 0),
+        "title": _title(user),
+        "snippet": _snippet(user if hit_in_user else str(rec.get("assistant") or ""), q),
+    }
+
+
+def _summarize_month(path: Path, gen: int | None) -> _MonthSummary | None:
+    """One month as (newest row by conversation, (ts, title) of its first turn there),
+    from the cache when the file has not changed. None when a newer search started
+    meanwhile (a partial scan is never kept). Hold _lock."""
+    sig = _file_sig(path)
+    if sig is not None and sig in _month_summary_cache:
+        return _month_summary_cache[sig]
+    lines = _decode(_read_bytes(path)).split("\n")
+    newest: dict[str, dict[str, Any]] = {}
+    oldest: dict[str, tuple[int, str]] = {}
+    for k in range(len(lines) - 1, -1, -1):
+        if k % _CHECK_EVERY == 0 and _superseded(gen):
+            return None
+        line = lines[k]
+        if not line:
+            continue
+        rec = _parse(line)
+        if rec is None:
+            continue
+        conv = rec["conv"]
+        ts = int(rec.get("ts") or 0)
+        prev = newest.get(conv)
+        if prev is None or ts > int(prev.get("ts") or 0):
+            newest[conv] = rec
+        first = oldest.get(conv)
+        if first is None or ts <= first[0]:
+            oldest[conv] = (ts, str(rec.get("user") or ""))
+    del lines
+    # Rows only from here on: the turns' text is not kept.
+    summary: _MonthSummary = (
+        {conv: _row(rec, "") for conv, rec in newest.items()},
+        {conv: (ts, _title(user)) for conv, (ts, user) in oldest.items()},
+    )
+    if sig is not None:
+        if len(_month_summary_cache) >= _MONTH_CACHE_MAX:
+            _month_summary_cache.pop(next(iter(_month_summary_cache)))
+        _month_summary_cache[sig] = summary
+    return summary
+
+
+def _first_turns(
+    convs: set[str], first: dict[str, tuple[int, str]], paths: list[Path], gen: int | None
+) -> bool:
+    """Lower `first` (conversation -> (ts, title) of its earliest turn found so far) with
+    earlier turns in `paths`: the turn a list row is titled by may match no query, or
+    sit in a month the search never reached. A month whose summary is kept costs a
+    lookup; otherwise only lines naming one of the ids are parsed, and months from
+    before an id was made are not read. False when a newer search started. Hold _lock."""
+    needles = {c: json.dumps(c, ensure_ascii=False) for c in convs}
+    raw_needles = {c: needles[c].encode("utf-8", "surrogatepass") for c in convs}
+    since = {c: _oldest_month(c) for c in convs}
+    for path in paths:
+        if _superseded(gen):
+            return False
+        dated = bool(_MONTH_RE.fullmatch(path.stem))
+        wanted = [c for c in convs if not (since[c] and dated and path.stem < since[c])]  # type: ignore[operator]
+        if not wanted:
+            continue
+        sig = _file_sig(path)
+        kept = _month_summary_cache.get(sig) if sig is not None else None
+        if kept is not None:
+            for c in wanted:
+                entry = kept[1].get(c)
+                if entry is not None and (c not in first or entry[0] < first[c][0]):
+                    first[c] = entry
+            continue
+        raw = _read_bytes(path)
+        hits = [c for c in wanted if raw_needles[c] in raw]
+        if not hits:
+            continue
+        found: dict[str, tuple[int, str]] = {}
+        for k, line in enumerate(_decode(raw).split("\n")):
+            if k % _CHECK_EVERY == 0 and _superseded(gen):
+                return False
+            if not line or not any(needles[c] in line for c in hits):
+                continue
+            rec = _parse(line)
+            if rec is None or rec["conv"] not in hits:
+                continue
+            ts = int(rec.get("ts") or 0)
+            cur = found.get(rec["conv"])
+            if cur is None or ts < cur[0]:
+                found[rec["conv"]] = (ts, str(rec.get("user") or ""))
+        for c, (ts, user) in found.items():
+            if c not in first or ts < first[c][0]:
+                first[c] = (ts, _title(user))
+    return True
+
+
 def search(query: str = "", limit: int = 50, supersede: bool = True) -> list[dict[str, Any]]:
     """Newest conversations first, one row per conversation: its latest turn that
-    matches `query` (case-insensitive substring of question, answer or preset name).
+    matches `query` (case-insensitive substring of question, answer or preset name),
+    titled by the conversation's first question (what the window's title bar shows).
     An empty query lists the most recent conversations.
 
     Files and lines are read newest first and reading stops once `limit` conversations
     are found, so the common case (the newest few) never parses old months. A month
-    that cannot contain the query is skipped whole. Returns [] when a newer search
-    started meanwhile (the page discards an older result anyway). With
-    `supersede=False` it neither stops another search nor is stopped by one (the
-    "resume a conversation" list, which no keystroke replaces)."""
+    that cannot contain the query is skipped whole, and the list of recent
+    conversations comes from a kept summary of each month while its file is unchanged.
+    Returns [] when a newer search started meanwhile (the page discards an older result
+    anyway). With `supersede=False` it neither stops another search nor is stopped by
+    one (the "resume a conversation" list, which no keystroke replaces)."""
     # Before waiting for _lock, so a running scan stops for this one.
     gen = _next_search() if supersede else None
     q = (query or "").strip().lower()
     limit = max(1, min(int(limit or 50), 200))
     needle = json.dumps(q, ensure_ascii=False)[1:-1] if q and not (set(q) & _UNSAFE_PREFILTER) else None
     probe = _byte_probe(needle) if needle is not None else None
-    best: dict[str, dict[str, Any]] = {}  # conv -> its newest matching turn
     with _lock:
-        for path in _month_files_newest_first():
-            if _superseded(gen):
-                return []
-            month = _month_lines(_read_bytes(path), needle, probe)
-            if month is None:
-                continue
-            lines, low_lines = month
-            for k in range(len(lines) - 1, -1, -1):
-                if k % _CHECK_EVERY == 0 and _superseded(gen):
-                    return []
-                line = lines[k]
-                if not line:
-                    continue
-                if low_lines is not None and needle not in low_lines[k]:
-                    continue
-                rec = _parse(line)
-                if rec is None:
-                    continue
-                user = str(rec.get("user") or "")
-                assistant = str(rec.get("assistant") or "")
-                if q and q not in user.lower() and q not in assistant.lower() and q not in str(rec.get("presetName") or "").lower():
-                    continue
-                prev = best.get(rec["conv"])
-                if prev is None or int(rec.get("ts") or 0) > int(prev.get("ts") or 0):
-                    best[rec["conv"]] = rec
-            del month, lines, low_lines
-            if len(best) >= limit:
-                break  # older months can only add older conversations
-        if _superseded(gen):
+        files = _month_files_newest_first()
+        if q:
+            found = _search_matches(files, q, needle, probe, limit, gen)
+        else:
+            found = _search_recent(files, limit, gen)
+        if found is None or _superseded(gen):
             return []
-    rows: list[dict[str, Any]] = []
-    for rec in sorted(best.values(), key=lambda r: int(r.get("ts") or 0), reverse=True)[:limit]:
-        user = str(rec.get("user") or "")
-        hit_in_user = bool(q) and q in user.lower()
-        rows.append(
-            {
-                "conv": rec["conv"],
-                "preset": rec.get("preset", ""),
-                "presetName": rec.get("presetName", ""),
-                "model": rec.get("model", ""),
-                "ts": rec.get("ts", 0),
-                "title": _snippet(user, "")[:80] or "（附件）",
-                "snippet": _snippet(user if hit_in_user else str(rec.get("assistant") or ""), q),
-            }
-        )
+        rows, first, title_paths = found
+        convs = {row["conv"] for row in rows}
+        known = _first_turns_known(history_dir())
+        unknown = convs - known.keys()
+        if unknown and title_paths and not _first_turns(unknown, first, title_paths, gen):
+            return []
+        # Every month that can hold an earlier turn of these has now been looked at.
+        if len(known) + len(unknown) > _FIRST_TURN_CACHE_MAX:
+            known.clear()
+        for conv in convs:
+            if conv not in unknown and conv in known:
+                first[conv] = known[conv]
+            elif conv in first:
+                known[conv] = first[conv]
+    for row in rows:
+        entry = first.get(row["conv"])
+        if entry is not None:
+            row["title"] = entry[1]
+        row["title"] = row["title"] or "（附件）"
     return rows
+
+
+_Found = tuple[list[dict[str, Any]], dict[str, tuple[int, str]], list[Path]]
+
+
+def _newest_rows(best: dict[str, dict[str, Any]], limit: int) -> list[dict[str, Any]]:
+    return sorted(best.values(), key=lambda r: int(r.get("ts") or 0), reverse=True)[:limit]
+
+
+def _search_recent(files: list[Path], limit: int, gen: int | None) -> _Found | None:
+    """The most recent conversations, from the month summaries. Returns the rows, the
+    first turns known so far and the months that may hold earlier ones."""
+    best: dict[str, dict[str, Any]] = {}
+    first: dict[str, tuple[int, str]] = {}
+    rest: list[Path] = []
+    for idx, path in enumerate(files):
+        if _superseded(gen):
+            return None
+        summary = _summarize_month(path, gen)
+        if summary is None:
+            return None
+        newest, oldest = summary
+        for conv, row in newest.items():
+            prev = best.get(conv)
+            if prev is None or int(row.get("ts") or 0) > int(prev.get("ts") or 0):
+                best[conv] = row
+        for conv, entry in oldest.items():
+            if conv not in first or entry[0] < first[conv][0]:
+                first[conv] = entry
+        if len(best) >= limit:
+            rest = files[idx + 1 :]  # older months can only add older conversations
+            break
+    rows = [dict(row) for row in _newest_rows(best, limit)]  # copies: the kept rows stay as they are
+    return rows, first, rest
+
+
+def _search_matches(
+    files: list[Path], q: str, needle: str | None, probe: tuple[bytes, bool, list[bytes]] | None,
+    limit: int, gen: int | None,
+) -> _Found | None:
+    """Each conversation's newest turn that matches `q`. A conversation's first turn
+    may not match, so every month can still hold it."""
+    best: dict[str, dict[str, Any]] = {}  # conv -> its newest matching turn
+    for path in files:
+        if _superseded(gen):
+            return None
+        month = _month_lines(_read_bytes(path), needle, probe)
+        if month is None:
+            continue
+        lines, low_lines = month
+        for k in range(len(lines) - 1, -1, -1):
+            if k % _CHECK_EVERY == 0 and _superseded(gen):
+                return None
+            line = lines[k]
+            if not line:
+                continue
+            if low_lines is not None and needle not in low_lines[k]:
+                continue
+            rec = _parse(line)
+            if rec is None:
+                continue
+            user = str(rec.get("user") or "")
+            assistant = str(rec.get("assistant") or "")
+            if q not in user.lower() and q not in assistant.lower() and q not in str(rec.get("presetName") or "").lower():
+                continue
+            prev = best.get(rec["conv"])
+            if prev is None or int(rec.get("ts") or 0) > int(prev.get("ts") or 0):
+                best[rec["conv"]] = rec
+        del month, lines, low_lines
+        if len(best) >= limit:
+            break  # older months can only add older conversations
+    return [_row(rec, q) for rec in _newest_rows(best, limit)], {}, files
 
 
 _CONV_TIME_RE = re.compile(r"[0-9a-z]{1,12}")
@@ -373,19 +590,37 @@ def get_conversation(conv: str) -> list[dict[str, Any]]:
                 rec = _parse(line)
                 if rec is not None and rec["conv"] == conv:
                     turns.append(rec)
+    # Collected newest first; turned round so that turns saved in the same millisecond
+    # keep the order they were saved in (the sort is stable).
+    turns.reverse()
     return sorted(turns, key=lambda r: r.get("ts", 0))
 
 
 def delete(conv: str) -> int:
     """Delete one conversation, or everything with conv == "all". Returns turns removed."""
     removed = 0
+    is_all = conv == "all"
+    raw_needle = b"" if is_all else json.dumps(conv, ensure_ascii=False).encode("utf-8", "surrogatepass")
+    oldest = None if is_all else _oldest_month(conv)
     with _lock:
         for path in _month_files_newest_first():
+            if is_all:
+                raw = _read_bytes(path)
+                removed += sum(1 for ln in raw.splitlines() if ln.strip())
+                path.unlink(missing_ok=True)
+                continue
+            if oldest and _MONTH_RE.fullmatch(path.stem) and path.stem < oldest:
+                continue
+            raw = _read_bytes(path)
+            if raw_needle and raw_needle not in raw:
+                continue
             records = _read(path)
-            keep = [] if conv == "all" else [r for r in records if r["conv"] != conv]
+            keep = [r for r in records if r["conv"] != conv]
             if len(keep) != len(records):
                 removed += len(records) - len(keep)
                 _rewrite(path, keep)
+        if removed:
+            _invalidate_cache()
     return removed
 
 
@@ -403,7 +638,8 @@ def enforce_size_cap(max_bytes: int = MAX_TOTAL_BYTES, trim_to: int = TRIM_TO_BY
                 break
             size = path.stat().st_size
             if total - size >= trim_to:
-                removed += len(_read(path))
+                raw = _read_bytes(path)
+                removed += sum(1 for ln in raw.splitlines() if ln.strip())
                 path.unlink(missing_ok=True)
                 total -= size
                 continue
@@ -414,6 +650,8 @@ def enforce_size_cap(max_bytes: int = MAX_TOTAL_BYTES, trim_to: int = TRIM_TO_BY
                 keep_from += 1
             removed += keep_from
             _rewrite(path, records[keep_from:])
+        if removed:
+            _invalidate_cache()
     log.info("history: over %d MB, removed %d oldest turns", max_bytes // (1024 * 1024), removed)
     return removed
 
@@ -427,6 +665,16 @@ def maintain(retention_days: int, force: bool = False) -> None:
     _last_maintenance = now
     purge_older_than(retention_days)
     enforce_size_cap()
+
+
+def maintain_async(retention_days: int) -> None:
+    """Run periodic maintenance in the background so append_history never stalls."""
+    now = time.monotonic()
+    if _last_maintenance and now - _last_maintenance < MAINTENANCE_INTERVAL_S:
+        return
+    threading.Thread(
+        target=maintain, args=(retention_days, False), daemon=True, name="HistoryMaintain"
+    ).start()
 
 
 def purge_older_than(days: int) -> int:
@@ -445,6 +693,8 @@ def purge_older_than(days: int) -> int:
             if len(keep) != len(records):
                 removed += len(records) - len(keep)
                 _rewrite(path, keep)
+        if removed:
+            _invalidate_cache()
     if removed:
         log.info("history: purged %d turns older than %d days", removed, days)
     return removed

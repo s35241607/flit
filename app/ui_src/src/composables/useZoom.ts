@@ -57,12 +57,20 @@ export function useZoom(settings: Ref<AppSettings>, showToast: (msg: string) => 
   }
 
   function previewZoom(zoom: number, scaleWindow: boolean) {
+    if (persistTimer !== null) {
+      window.clearTimeout(persistTimer)
+      persistTimer = null
+    }
     zoomPreviewDirty.value = true
     applyZoom(zoom)
     void callApi('preview_zoom', zoom, scaleWindow)
   }
 
   function revertZoomPreview() {
+    if (persistTimer !== null) {
+      window.clearTimeout(persistTimer)
+      persistTimer = null
+    }
     if (!zoomPreviewDirty.value) return
     zoomPreviewDirty.value = false
     applyZoom(settings.value.uiZoom)

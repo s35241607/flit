@@ -31,7 +31,14 @@ function measure() {
   overflowing.value = el.scrollHeight > el.clientHeight + 1
 }
 
-watch(() => props.text, measure, { flush: 'post' })
+watch(
+  () => props.text,
+  () => {
+    expanded.value = false
+    measure()
+  },
+  { flush: 'post' }
+)
 // 收合 shows the first two lines again, wherever the expanded text was scrolled to.
 watch(expanded, (on) => {
   if (on || !previewEl.value) return
