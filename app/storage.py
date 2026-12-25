@@ -761,6 +761,15 @@ def save_settings(settings: dict[str, Any]) -> dict[str, Any]:
             on_disk[key] = protect_secret(str(settings.get(key) or ""))
         payload = json.dumps(on_disk, ensure_ascii=False, indent=2)
         tmp = path.with_name(f"settings.{os.getpid()}.{threading.get_ident()}.tmp")
-        tmp.write_text(payload, encoding="utf-8")
-        tmp.replace(path)
+        try:
+            with tmp.open("w", encoding="utf-8") as fh:
+                fh.write(payload)
+                fh.flush()
+                # On the disk before it takes the old file's place: after a power cut the
+                # new name could otherwise point at an empty file.
+                os.fsync(fh.fileno())
+            tmp.replace(path)
+        except OSError:
+            tmp.unlink(missing_ok=True)
+            raise
     return settings

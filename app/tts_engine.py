@@ -7,7 +7,7 @@ import re
 import ssl
 import threading
 from collections import OrderedDict
-from concurrent.futures import ThreadPoolExecutor
+from typing import Any
 
 import aiohttp
 import edge_tts
@@ -30,7 +30,6 @@ VOICE_MAP: dict[str, str] = {
 
 _CACHE_MAX = 64
 _CACHE_MAX_ITEM_BYTES = 300_000  # longer clips are not worth pinning
-PARTS_AT_ONCE = 3
 _cache_lock = threading.Lock()
 _AUDIO_CACHE: OrderedDict[tuple[str, str, str], bytes] = OrderedDict()
 
@@ -206,22 +205,16 @@ def synthesize_part(text: str, voice: str, rate: str = "+0%") -> bytes:
     return audio
 
 
-def synthesize_data_url(text: str, lang_hint: str = "", slow: bool = False) -> dict[str, str | bool]:
-    """The whole text as one clip, for the page. Its parts are made side by side; MP3
-    frames of the same format play one after another when joined."""
+def speech_clip(text: str, lang_hint: str = "", slow: bool = False, index: int = 0) -> dict[str, Any]:
+    """Part `index` of the text as a clip for the page, which asks for the next ones while
+    one plays (a page of text takes most of a minute as one clip). `parts` is what each
+    part says; `dataUrl` is empty when the voice has nothing to say for this one."""
     parts = speech_parts(text or "", lang_hint)
-    if not parts:
+    if not 0 <= index < len(parts):
         return {"ok": False, "error": "沒有可朗讀的文字"}
-    rate = "-25%" if slow else "+0%"
     try:
-        if len(parts) == 1:
-            made = [synthesize_part(*parts[0], rate)]
-        else:
-            with ThreadPoolExecutor(max_workers=PARTS_AT_ONCE, thread_name_prefix="Speech") as pool:
-                made = list(pool.map(lambda part: synthesize_part(*part, rate), parts))
+        audio = synthesize_part(*parts[index], "-25%" if slow else "+0%")
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
-    audio = b"".join(made)
-    if not audio:
-        return {"ok": False, "error": "語音合成結果為空"}
-    return {"ok": True, "dataUrl": "data:audio/mpeg;base64," + base64.b64encode(audio).decode("ascii"), "voice": parts[0][1]}
+    url = "data:audio/mpeg;base64," + base64.b64encode(audio).decode("ascii") if audio else ""
+    return {"ok": True, "dataUrl": url, "parts": [part for part, _voice in parts]}

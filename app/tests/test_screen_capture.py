@@ -244,6 +244,27 @@ def test_every_line_goes_to_a_voice_that_can_say_it() -> None:
     assert "".join(p for p, _v in long) == "目前本機有四個提交還沒上傳。" * 60
 
 
+def test_the_page_gets_speech_part_by_part(monkeypatch: pytest.MonkeyPatch) -> None:
+    tts = pytest.importorskip("tts_engine")
+    made: list[tuple[str, str]] = []
+
+    def make(part: str, _voice: str, rate: str) -> bytes:
+        made.append((part, rate))
+        return b"" if len(made) == 3 else b"mp3"
+
+    monkeypatch.setattr(tts, "synthesize_part", make)
+    text = "目前本機有四個提交還沒上傳。" * 60
+    parts = [p for p, _v in tts.speech_parts(text)]
+    first, second = tts.speech_clip(text), tts.speech_clip(text, slow=True, index=1)
+    assert first == {"ok": True, "dataUrl": "data:audio/mpeg;base64,bXAz", "parts": parts}
+    assert made == [(parts[0], "+0%"), (parts[1], "-25%")] and second["ok"]  # one part a call
+    assert tts.speech_clip(text, index=2)["dataUrl"] == ""  # a part without a sound is no error
+    for bad in (tts.speech_clip(text, index=len(parts)), tts.speech_clip(text, index=-1), tts.speech_clip("---")):
+        assert bad["ok"] is False
+    monkeypatch.setattr(tts, "synthesize_part", lambda *_a: 1 / 0)
+    assert tts.speech_clip(text)["ok"] is False
+
+
 def _line(y: float, *words: tuple[str, float, float], h: float = 20) -> screen_text.Line:
     return [(w, (x0, y, x1, y + h)) for w, x0, x1 in words]
 

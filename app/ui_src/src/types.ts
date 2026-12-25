@@ -816,8 +816,10 @@ export interface PyWebViewApi {
   synthesize_speech: (
     text: string,
     lang?: string,
-    slow?: boolean
-  ) => Promise<{ ok: boolean; dataUrl?: string; voice?: string; error?: string }>
+    slow?: boolean,
+    /** Which part of the text; `parts` is what each of them says. */
+    index?: number
+  ) => Promise<{ ok: boolean; dataUrl?: string; parts?: string[]; error?: string }>
 }
 
 declare global {

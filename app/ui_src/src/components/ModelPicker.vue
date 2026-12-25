@@ -605,7 +605,7 @@ onUnmounted(() => {
         </template>
       </template>
       <div v-else class="mp-empty">
-        {{ tab?.id === 'api' ? '到「設定 → 一般」填入 API Key，就會列出可用的模型' : '尚無可用模型' }}
+        {{ tab?.id === 'api' ? '到「設定 → 熱鍵與效能」填入 API Key，就會列出可用的模型' : '尚無可用模型' }}
       </div>
     </div>
 

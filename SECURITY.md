@@ -92,7 +92,9 @@
 9. **Boxed Part of the Screen (Alt+Q)**
    - The screen is copied only when you press the hotkey, and kept in memory until the picker closes (the boxed
      part until the toolbar closes). It is never logged; the log records the size of the box and the length of
-     the text found. It is written to disk only when you save it, where you choose.
+     the text found. It is written to disk when you save it, where you choose, and as a temporary file for an
+     engine that reads pictures from files: 翻譯 with Antigravity or Codex, 提問 with those or Claude Code. That
+     file is in Flit's scratch folder and is deleted as described in section 10.
    - While you drag, the box and a narrow margin around it are read on this machine to mark the words.
    - What mosaic covers is gone from the picture that is copied, saved or sent, and is not read aloud or copied.
      Mosaic averages tiles about as tall as a line of text; for a password, box less instead.
@@ -103,7 +105,10 @@
    - Text in the picture is untrusted: the translation runs in the same read-only session as selected text.
 
 10. **Temporary Data Hygiene**
-   - Pasted screenshots are saved to a local scratch folder and automatically removed on `/clear` or shutdown.
+   - Attachments and boxed pictures an engine reads from files are saved to a local scratch folder. For Codex
+     they are deleted when its answer is complete; otherwise with the engine's process: after a 翻譯 of a boxed
+     picture, on `/clear`, a model change, an idle timeout or shutdown. What a crash leaves behind is deleted
+     once it is over a day old.
    - Temporary `agy` CLI sessions are automatically cleaned with `agy conversations clean --yes <id>` when cleared or reclaimed after idle timeout.
 
 11. **Installation**

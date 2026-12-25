@@ -878,7 +878,7 @@ class AgyBridge:
             # turned into a link since it was picked.
             work_dir, reason = tool_policy.validate_work_folder(caps.work_folder)
             if not work_dir:
-                raise RuntimeError(f"操作電腦無法開始：{reason}。請到 設定 → 主題 重新選擇工作資料夾。")
+                raise RuntimeError(f"操作電腦無法開始：{reason}。請到 設定 → 主題與角色 重新選擇工作資料夾。")
             cwd = work_dir
         restricted_plain = False
         if engine == ENGINE_CLAUDE_CODE:
@@ -2160,7 +2160,7 @@ class AgyBridge:
         except anthropic.AuthenticationError:
             if not cancel_ev.is_set():
                 on_error(
-                    "Claude API 驗證失敗：請在「設定 → 一般」填入 Anthropic API Key，"
+                    "Claude API 驗證失敗：請在「設定 → 熱鍵與效能」填入 Anthropic API Key，"
                     "或在終端機執行 `ant auth login` 登入 Claude Console。"
                 )
             return
@@ -2187,7 +2187,7 @@ class AgyBridge:
         except anthropic.AnthropicError as exc:
             if not cancel_ev.is_set():
                 on_error(
-                    f"Claude API 無法使用：{exc}\n請在「設定 → 一般」填入 Anthropic API Key，或執行 `ant auth login`。"
+                    f"Claude API 無法使用：{exc}\n請在「設定 → 熱鍵與效能」填入 Anthropic API Key，或執行 `ant auth login`。"
                 )
             return
         except TypeError as exc:
@@ -2195,7 +2195,7 @@ class AgyBridge:
                 return
             if "authentication" in str(exc).lower():
                 on_error(
-                    "尚未設定 Claude API 金鑰：請在「設定 → 一般」填入 Anthropic API Key，"
+                    "尚未設定 Claude API 金鑰：請在「設定 → 熱鍵與效能」填入 Anthropic API Key，"
                     "或在終端機執行 `ant auth login` 登入 Claude Console。"
                 )
                 return
@@ -2560,7 +2560,7 @@ class AgyBridge:
         engine = split_engine(model)[0]
         self._turn_log.start(message_id, preset_id, model, private=caps != NO_CAPS)
         if engine == ENGINE_GEMINI_API and not (gemini_api_key or "").strip():
-            self._emit({"type": "error", "presetId": preset_id, "messageId": message_id, "error": "尚未設定 Gemini API 金鑰：請到 設定 → 一般 → Gemini API Key 填入，或改用其他模型。"})
+            self._emit({"type": "error", "presetId": preset_id, "messageId": message_id, "error": "尚未設定 Gemini API 金鑰：請到 設定 → 熱鍵與效能 → Gemini API Key 填入，或改用其他模型。"})
             return
         with self._lock:
             self._last_engine[preset_id] = engine
@@ -2738,7 +2738,7 @@ class AgyBridge:
             return
 
         if engine == ENGINE_GEMINI_API and not (gemini_api_key or "").strip():
-            on_complete("", "尚未設定 Gemini API 金鑰：請到 設定 → 一般 → Gemini API Key 填入，或改用其他模型。")
+            on_complete("", "尚未設定 Gemini API 金鑰：請到 設定 → 熱鍵與效能 → Gemini API Key 填入，或改用其他模型。")
             return
         if engine == ENGINE_GEMINI_API:
             api_model = split_engine(model)[1]

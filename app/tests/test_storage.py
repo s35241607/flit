@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import threading
 from pathlib import Path
 
@@ -144,6 +145,34 @@ def test_concurrent_saves_leave_valid_json(data_dir: Path) -> None:
         t.join()
     json.loads((data_dir / "settings.json").read_text(encoding="utf-8"))
     assert not list(data_dir.glob("*.tmp"))
+
+
+def test_settings_are_on_the_disk_before_they_replace_the_old_ones(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    s = storage.load_settings()
+    storage.save_settings(s)
+    path, before = data_dir / "settings.json", (data_dir / "settings.json").read_bytes()
+    synced: list[bool] = []
+    fsync = os.fsync
+
+    def checked(fd: int) -> None:
+        fsync(fd)
+        written = json.loads(next(data_dir.glob("*.tmp")).read_text(encoding="utf-8"))
+        synced.append(written["idleReclaimMinutes"] == 60 and path.read_bytes() == before)
+
+    monkeypatch.setattr(storage.os, "fsync", checked)
+    storage.save_settings({**s, "idleReclaimMinutes": 60})
+    assert synced == [True] and storage.load_settings()["idleReclaimMinutes"] == 60
+
+    def full(_fd: int) -> None:
+        raise OSError("disk full")
+
+    before = path.read_bytes()
+    monkeypatch.setattr(storage.os, "fsync", full)
+    with pytest.raises(OSError):
+        storage.save_settings({**s, "idleReclaimMinutes": 15})
+    assert path.read_bytes() == before and not list(data_dir.glob("*.tmp"))
 
 
 def test_only_three_corrupt_backups_are_kept(data_dir: Path) -> None:

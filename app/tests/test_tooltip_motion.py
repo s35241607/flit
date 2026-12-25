@@ -22,6 +22,21 @@ def test_resolve_motion_matches_the_page():
     assert st.resolve_motion("wild", "midnight", False) == "full"
 
 
+def test_a_run_with_nothing_new_for_a_minute_says_so():
+    tip = object.__new__(st.FloatingSelectionTooltip)
+    tip._streaming, tip._pending, tip._progress_at, tip._result_elapsed = True, True, 100.0, None
+    assert tip._result_suffix(100.0 + st.STALL_HINT_S - 1).startswith("思考中")
+    assert tip._result_suffix(175.4) == "已 75 秒沒有新內容"
+    tip._text_w = lambda _font, text: len(text) * 10
+    assert tip._result_suffix(175.4, 80) == "已等 75 秒"  # beside a long action name
+    tip._pending = False
+    assert tip._result_suffix(175.4, 300) == "已 75 秒沒有新內容"
+    tip._progress_at = 170.0  # words came
+    assert tip._result_suffix(175.4).startswith("回覆中")
+    tip._streaming, tip._result_elapsed = False, 80.0
+    assert tip._result_suffix(900.0) == "80.0s"
+
+
 def test_system_reduced_motion_is_a_bool():
     assert isinstance(st.system_reduced_motion(), bool)
 

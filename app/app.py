@@ -546,11 +546,11 @@ class JsApi:
         return self._app.create_example_plugin()
 
     def synthesize_speech(
-        self, text: str, lang: str = "", slow: bool = False
+        self, text: str, lang: str = "", slow: bool = False, index: int = 0
     ) -> dict[str, Any]:
-        from tts_engine import synthesize_data_url  # see FlitApp._warm_tts
+        from tts_engine import speech_clip  # see FlitApp._warm_tts
 
-        return synthesize_data_url(text, lang_hint=lang, slow=slow)
+        return speech_clip(text, lang_hint=lang, slow=slow, index=int(index))
 
     def refresh_quota(self) -> list[dict[str, Any]]:
         return self._app.refresh_quota()

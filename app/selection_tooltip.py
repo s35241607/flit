@@ -312,6 +312,8 @@ WARNING_LIGHT = "#B45309"
 # The selection hotkey: a capture still running after this long puts up the reading
 # pill, so the press shows at once; a faster one goes straight to the action bar.
 READING_DELAY_S = 0.12
+# A run without anything new for this long says so (the page's STALL_AFTER_MS).
+STALL_HINT_S = 60.0
 READING_TEXT = "讀取選取文字"
 EMPTY_TEXT = "沒有選到文字"
 # A completion notice (show_notice) stays this long, and this long again once the
@@ -1896,6 +1898,7 @@ class FloatingSelectionTooltip:
         self._stream_next: tuple[str, str, float | None] | None = None
         self._stream_posted = False
         self._busy_started: float = 0.0
+        self._progress_at: float = 0.0  # when the card's run started or last brought words
         self._last_actions: list[dict[str, Any]] = []
         self._last_action_id: str = ""
         self._skin_id: str = "midnight"
@@ -2163,10 +2166,11 @@ class FloatingSelectionTooltip:
         first words come, so the toolbar changes shape once."""
         self._drop_pending_stream()
         if card:
-            self._post(
-                lambda: self._show_result_on_ui_thread(action_name, "", True, None, pending=True),
-                "show_busy",
-            )
+            def _start() -> None:
+                self._progress_at = _now()
+                self._show_result_on_ui_thread(action_name, "", True, None, pending=True)
+
+            self._post(_start, "show_busy")
             return
         self._post(
             lambda: self._show_status_on_ui_thread("busy", f"正在執行「{action_name}」"),
@@ -3995,8 +3999,13 @@ class FloatingSelectionTooltip:
         """Design pixels to whole device pixels, at least one."""
         return max(1, int(round(v * self._dpi_scale)))
 
-    def _result_suffix(self, now: float) -> str:
+    def _result_suffix(self, now: float, room: int = 0) -> str:
+        """What follows the card's title; `room` (pixels) is what a long title leaves."""
         if self._streaming:
+            idle = now - self._progress_at
+            if idle >= STALL_HINT_S:
+                said = f"已 {int(idle)} 秒沒有新內容"  # the page's words too
+                return said if not room or self._text_w("label", said) <= room else f"已等 {int(idle)} 秒"
             # The page's words for the same two states (思考中, 回覆中).
             return ("思考中" if self._pending else "回覆中") + "." * (int(now / 0.4) % 3 + 1)
         if self._result_elapsed is not None:
@@ -4038,6 +4047,8 @@ class FloatingSelectionTooltip:
         self._hl = None
         self._mode = "result"
         self._status_text = title
+        if result != self._result_text:
+            self._progress_at = _now()  # (a card laid out again brings nothing new)
         self._result_text = result
         self._streaming = streaming
         self._pending = pending
@@ -4602,6 +4613,8 @@ class FloatingSelectionTooltip:
                 lead = RESULT_TITLE_DIP if mode == "result" else 16.0
                 tx = int(round(rx + lead * s))
                 main = self._status_text
+                if mode == "busy" and now - self._busy_started >= STALL_HINT_S:
+                    main = "還在等待回應"  # shorter than any action's text: the pill keeps its width
                 main_w = self._text_w("label", main)
                 avail = int(rw - (lead - 2.0) * s)
                 main_box = max(1, min(avail, main_w + int(2 * s)))
@@ -4611,14 +4624,14 @@ class FloatingSelectionTooltip:
                     texts.append(("label", main, tx, int(ry), tx + main_box, int(ry + rh),
                                   c_danger if mode == "error" else c_text,
                                   DT_LABEL if mode == "result" else DT_LABEL | DT_END_ELLIPSIS, None))
+                sx = tx + main_w + int(8 * s)
+                sw = int(rx + rw) - sx
                 suffix = ""
                 if mode == "busy":
                     suffix = f"{max(0.0, now - self._busy_started):.1f}s"
                 elif mode == "result":
-                    suffix = self._result_suffix(now)
+                    suffix = self._result_suffix(now, max(1, sw))
                 if suffix:
-                    sx = tx + main_w + int(8 * s)
-                    sw = int(rx + rw) - sx
                     if sw > 4:
                         texts.append(("label", suffix, sx, int(ry), sx + sw, int(ry + rh), c_muted,
                                       DT_LABEL | DT_END_ELLIPSIS, None))
