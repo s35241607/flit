@@ -341,3 +341,13 @@ def test_codex_error_without_an_answer_is_reported(bridge: AgyBridge, monkeypatc
         {"type": "turn.failed", "error": {"message": "model overloaded"}},
     ]))
     assert "done" not in out and "model overloaded" in out["error"]
+
+
+def test_codex_events_of_another_shape_keep_the_answer(bridge: AgyBridge, monkeypatch: pytest.MonkeyPatch) -> None:
+    out = _run_codex(bridge, monkeypatch, _CodexProc([
+        {"type": "item.completed", "item": "odd"},
+        {"type": "item.completed", "item": {"type": "agent_message", "text": ["odd"]}},
+        {"type": "item.completed", "item": {"type": "agent_message", "text": "答案"}},
+        {"type": "turn.completed", "usage": {"input_tokens": "x"}},
+    ]))
+    assert out["done"] == "答案" and "error" not in out

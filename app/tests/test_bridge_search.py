@@ -315,3 +315,36 @@ def test_log_counts_searches_without_queries(bridge: AgyBridge, caplog: pytest.L
     line = next(r.getMessage() for r in caplog.records if "chat turn ok" in r.getMessage())
     assert "searches=2" in line
     assert "秘密" not in caplog.text
+
+
+def _read(b: AgyBridge, session: PresetSession, *events: Any) -> None:
+    session.proc.stdout = io.StringIO("".join(json.dumps(e) + "\n" for e in events))  # type: ignore[attr-defined]
+    b._read_stdout(session)
+
+
+ODD = {"type": "assistant", "message": "changed"}
+RESULT = {"type": "result", "subtype": "success", "result": "晴", "usage": {"input_tokens": "x", "output_tokens": 4}}
+
+
+def test_a_progress_event_of_another_shape_does_not_end_the_reply(bridge: AgyBridge) -> None:
+    _read(bridge, _session(bridge), ODD, RESULT)
+    done = [e for e in bridge.events if e["type"] in ("done", "error")]  # type: ignore[attr-defined]
+    assert [(e["type"], e.get("text"), e.get("totalTokens")) for e in done] == [("done", "晴", 4)]
+
+
+@pytest.mark.parametrize("caps, odd", [
+    (SessionCaps(computer=True, work_folder="C:\\work"), ODD),
+    (SEARCH, {"type": "system", "subtype": "init", "tools": ["Read"], "permissionMode": "dontAsk"}),
+])
+def test_an_event_flit_cannot_check_ends_the_session(
+    bridge: AgyBridge, monkeypatch: pytest.MonkeyPatch, caps: SessionCaps, odd: dict[str, Any]
+) -> None:
+    def fail(*_a: Any) -> None:
+        raise TypeError("odd")
+
+    monkeypatch.setattr(bridge, "_check_claude_init", fail)
+    session = _session(bridge, caps=caps)
+    _read(bridge, session, odd, RESULT)
+    ends = [e["type"] for e in bridge.events if e["type"] in ("done", "error")]  # type: ignore[attr-defined]
+    assert ends == ["error"]
+    assert session.proc.terminated and "casual" not in bridge._sessions  # type: ignore[attr-defined]

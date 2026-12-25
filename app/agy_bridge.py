@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import threading
 import time
+import traceback
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -360,6 +361,14 @@ def _attachment_prompt(saved: list[tuple[Path, str, str]], text: str, tool: str 
     )
 
 
+def _token_count(usage: Any, *keys: str) -> int | None:
+    """The sum of a CLI's token counts, None without any. Only a note under the reply: a
+    count of another shape must not fail a turn that has its answer."""
+    if not isinstance(usage, dict):
+        return None
+    return sum(v for v in map(usage.get, keys) if type(v) is int) or None
+
+
 def _kill_quietly(proc: subprocess.Popen[str]) -> None:
     try:
         if proc.poll() is None:
@@ -367,6 +376,9 @@ def _kill_quietly(proc: subprocess.Popen[str]) -> None:
     except Exception:
         pass
 
+
+# Events of agy ("event") and Claude Code ("type") that only report progress.
+PROGRESS_EVENTS = ("step_update", "stream_event", "assistant", "user", "rate_limit_event")
 
 CLAUDE_API_IMAGE_TYPES = {"image/png", "image/jpeg", "image/gif", "image/webp"}
 
@@ -1128,10 +1140,9 @@ class AgyBridge:
                 return
             status = res.get("status")
             if status == "SUCCESS":
-                usage = res.get("usage") or {}
                 self._turn_finished(
                     session, True, str(res.get("response") or ""), "",
-                    usage.get("total_tokens"), res.get("duration_seconds"),
+                    _token_count(res.get("usage"), "total_tokens"), res.get("duration_seconds"),
                 )
             else:
                 err_msg = str(res.get("error") or "") or f"執行未成功（狀態：{status}）"
@@ -1650,15 +1661,12 @@ class AgyBridge:
                 # `result` holds only the text after the last tool call; the reply on
                 # screen (and so in the transcript) is every segment.
                 text = "".join(session.turn_text)
-            usage = event.get("usage") or {}
-            tokens = None
-            if usage:
-                tokens = sum(
-                    int(usage.get(k) or 0)
-                    for k in ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
-                )
             if ok:
-                self._turn_finished(session, True, text, "", tokens or None)
+                tokens = _token_count(
+                    event.get("usage"),
+                    "input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens",
+                )
+                self._turn_finished(session, True, text, "", tokens)
             else:
                 # `result` of a failed turn is the CLI's or the API's error; the last
                 # assistant text is the model's own words (logged by length only).
@@ -1680,6 +1688,7 @@ class AgyBridge:
             if session.engine == ENGINE_CLAUDE_CODE
             else self._handle_agy_event
         )
+        broken = False
         try:
             for raw_line in session.proc.stdout:
                 line = raw_line.strip()
@@ -1687,15 +1696,29 @@ class AgyBridge:
                     continue
                 try:
                     event = json.loads(line)
-                except json.JSONDecodeError:
+                except ValueError:
                     continue
                 # Any event (tool step, thinking, text) counts as progress for the
                 # stall watchdog in _reaper_loop.
                 session.last_activity = time.monotonic()
-                if isinstance(event, dict):
+                if not isinstance(event, dict):
+                    continue
+                try:
                     handler(session, event)
-        except Exception:
-            log.exception("stdout reader failed (%s)", session.engine)
+                except Exception as exc:
+                    # An update of the CLI may change a progress event: the reply goes on
+                    # (its end carries the whole text). Any other event ends the session,
+                    # and with computer access every one does: a call Flit did not see
+                    # would get past its checks.
+                    kind = event.get("type") or event.get("event")
+                    if session.caps.computer or kind not in PROGRESS_EVENTS:
+                        raise
+                    log.warning("%s event skipped: %s (%s)", session.engine, kind, type(exc).__name__)
+        except Exception as exc:
+            broken = True
+            # The type and place only: a message may quote the reply.
+            at = traceback.extract_tb(exc.__traceback__)[-1]
+            log.error("stdout reader failed (%s): %s at %s:%s", session.engine, type(exc).__name__, at.name, at.lineno)
         finally:
             if session.job is not None:
                 # The CLI is gone: nothing it started may outlive it.
@@ -1730,6 +1753,9 @@ class AgyBridge:
                         "statusText": "idle",
                     }
                 )
+            if broken:
+                # Out of _sessions with nobody reading it: end it here, or it stays behind.
+                self._terminate_session(session, auto_clean=self._auto_clean)
             try:
                 session.proc.wait(timeout=1.0)
             except Exception:
@@ -2316,16 +2342,16 @@ class AgyBridge:
                     continue
                 kind = ev.get("type")
                 if kind == "item.completed":
-                    item = ev.get("item") or {}
-                    if item.get("type") == "agent_message" and item.get("text"):
-                        piece = item["text"]
+                    item = ev.get("item")
+                    piece = item.get("text") if isinstance(item, dict) else None
+                    if piece and isinstance(piece, str) and item.get("type") == "agent_message":
                         on_delta(("\n\n" if texts else "") + piece)
                         texts.append(piece)
                 elif kind == "turn.completed":
-                    usage = ev.get("usage") or {}
-                    tokens = int(usage.get("input_tokens") or 0) + int(usage.get("output_tokens") or 0) or None
+                    tokens = _token_count(ev.get("usage"), "input_tokens", "output_tokens")
                 elif kind == "turn.failed":
-                    err = str((ev.get("error") or {}).get("message") or err or "Codex 執行失敗")
+                    why = ev.get("error")
+                    err = str((why.get("message") if isinstance(why, dict) else why) or err or "Codex 執行失敗")
                 elif kind == "error":
                     err = str(ev.get("message") or err or "Codex 執行失敗")
             try:
@@ -2338,6 +2364,7 @@ class AgyBridge:
                     pass
         except Exception as exc:
             err = str(exc)
+            _kill_quietly(proc)  # nobody reads it any more
         finally:
             done_watch.set()
             with self._lock:

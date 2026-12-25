@@ -471,3 +471,12 @@ def test_no_model_version_is_written_into_flit() -> None:
                 bad.append(f"{path.name}:{n}")
     assert not bad, bad
 
+
+
+def test_one_engine_with_an_odd_answer_does_not_hide_the_others(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(engines, "find_claude_executable", lambda: None)
+    monkeypatch.setattr(engines, "find_codex_executable", lambda: "codex.exe")
+    monkeypatch.setattr(engines, "_ask_codex", lambda _exe, _methods: {"model/list": {"data": ["odd"]}})
+    monkeypatch.setattr(engines, "gemini_api_models", lambda _key, _refresh: [{"slug": "gapi:x", "label": "x"}])
+    monkeypatch.setattr(engines, "claude_api_models", lambda _key, _refresh: [])
+    assert [m["slug"] for m in engines.extra_models("key", refresh=True)] == ["gapi:x"]

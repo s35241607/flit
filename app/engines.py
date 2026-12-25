@@ -805,6 +805,15 @@ def extra_models(
 ) -> list[dict[str, Any]]:
     """Model entries for the non-agy engines that are usable on this machine."""
     models: list[dict[str, Any]] = []
+
+    def ask(engine: str, fn: Any, *args: Any) -> list[dict[str, Any]]:
+        # An answer of another shape costs its own engine a refresh, never the others.
+        try:
+            return fn(*args, refresh)
+        except Exception as exc:
+            log.warning("%s model list failed: %s", engine, type(exc).__name__)
+            return model_store.load(engine)
+
     claude_exe = find_claude_executable()
     if claude_exe:
         # The page offers the 網路搜尋 / 操作電腦 switches only where the installed CLI
@@ -813,13 +822,13 @@ def extra_models(
         computer = claude_code_supports_computer(claude_exe)
         models += [
             {**m, "webSearch": searchable, "computerAccess": computer}
-            for m in claude_code_models(claude_exe, refresh)
+            for m in ask(ENGINE_CLAUDE_CODE, claude_code_models, claude_exe)
         ]
     codex_exe = find_codex_executable()
     if codex_exe:
-        models += codex_models(codex_exe, refresh)
-    models += gemini_api_models(gemini_api_key, refresh)
-    models += claude_api_models(anthropic_api_key, refresh)
+        models += ask(ENGINE_CODEX, codex_models, codex_exe)
+    models += ask(ENGINE_GEMINI_API, gemini_api_models, gemini_api_key)
+    models += ask(ENGINE_CLAUDE_API, claude_api_models, anthropic_api_key)
     return models
 
 
@@ -1112,7 +1121,7 @@ def friendly_codex_error(text: str) -> str:
 def parse_codex_line(line: str) -> dict[str, Any] | None:
     try:
         return json.loads(line)
-    except json.JSONDecodeError:
+    except ValueError:
         return None
 
 
