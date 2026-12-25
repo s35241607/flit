@@ -363,3 +363,23 @@ def test_words_near_a_line_are_found_as_among_all_of_them() -> None:
         )
         got = sorted(w for line in st.with_missing_words(lines, other, cjk=False) for w in line)
         assert got == sorted([w for line in lines for w in line] + missing)
+
+
+def test_a_maximized_window_dims_like_the_rest() -> None:
+    """Lit, it would leave the screen as it was when the picker opens and turn it dark at
+    once with the drag."""
+    screen = (0, 0, 3840, 2160)
+    assert sc.fills((0, 0, 3840, 2088), screen) and sc.fills(screen, screen)
+    assert sc.fills((-8, -8, 3848, 2096), screen)  # as Windows gives a maximized window
+    assert not sc.fills((600, 300, 2000, 1200), screen) and not sc.fills((0, 0, 1920, 2088), screen)
+    assert not sc.fills((3840, 0, 7680, 2160), screen)  # on the next monitor
+
+    picker = sc.RegionPicker(lambda: None)
+    small, big = (600, 300, 2000, 1200), (0, 0, 3840, 2088)
+    picker._window = small
+    assert picker._lit_part(small) == small and picker._lit_part((500, 200, 1900, 1100)) == (500, 200, 1900, 1100)
+    picker._window, picker._window_fills, picker._light_stays = big, True, True
+    assert picker._lit_part(small) is None and picker._lit_part(big) is None
+    # Gliding back: only the small window lights up, not all the outline still goes round.
+    picker._window, picker._window_fills = small, False
+    assert picker._lit_part(big) == small and picker._lit_part((2100, 0, 3000, 90)) is None

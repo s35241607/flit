@@ -121,6 +121,7 @@ DIM = 0.45
 HINT = "拖曳框選，或點一下選整個視窗　Esc 取消"
 BEAM_AREA = 700_000  # a box this large takes long enough to read for the light to run
 SPRING_SOFT = (300.0, 32.0)  # the light between windows: no overshoot past an edge
+WINDOW_FILLS = 0.8  # of its monitor: a window this large is not lit, or nothing would dim
 PULL_S = 0.05  # between two steps while a selection is held past the words
 WORDS_MAX_PX = 24000  # of the words drawn as one page
 SCAN_LIGHT = 56  # the reading light at its brightest, of 255
@@ -340,6 +341,13 @@ def handle_points(box: Rect) -> dict[str, tuple[int, int]]:
     }
 
 
+def fills(window: Rect, monitor: Rect) -> bool:
+    """A window (or the desktop) that takes nearly the whole monitor."""
+    w = min(window[2], monitor[2]) - max(window[0], monitor[0])
+    h = min(window[3], monitor[3]) - max(window[1], monitor[1])
+    return w > 0 and h > 0 and w * h >= WINDOW_FILLS * (monitor[2] - monitor[0]) * (monitor[3] - monitor[1])
+
+
 def handle_at(box: Rect, p: tuple[int, int], reach: int) -> str:
     """The handle under `p`: a corner first, then anywhere along an edge."""
     points = handle_points(box)
@@ -471,6 +479,8 @@ class RegionPicker:
         self._window: Rect | None = None
         self._glide: list[SpringValue] | None = None
         self._glide_shown: Rect | None = None
+        self._window_fills = False  # _window takes the whole monitor: outlined, not lit
+        self._light_stays = False  # gliding from or to such a window: only the outline moves
         # Motion: when each effect started (0.0: not running).
         self._light: Any = None  # the scan's gradient
         self._ring: Any = None  # the region being painted, during _paint_region
@@ -900,7 +910,13 @@ class RegionPicker:
             return
         now = _now()
         before = self._window_at(now)
+        light = self._lit_part(self._window_now(now))
+        filled, self._window_fills = self._window_fills, self._fills_monitor(found)
+        self._light_stays = filled or self._window_fills or (self._glide is not None and self._light_stays)
         self._window = found
+        if self._light_stays:  # the light goes out here and on there at once
+            self._invalidate(light)
+            self._invalidate(self._lit_part(found))
         if self._motion == "full" and before is not None:
             if self._glide is None:
                 self._glide = [SpringValue(v, SPRING_SOFT, now) for v in before]
@@ -912,6 +928,22 @@ class RegionPicker:
             self._invalidate(self._around(before))
             self._invalidate(self._around(found))
             self._glide_shown = found
+
+    def _fills_monitor(self, window: Rect) -> bool:
+        left, top = self._screen[:2]
+        middle = (window[0] + window[2]) // 2 + left, (window[1] + window[3]) // 2 + top
+        return fills(window, self._monitor_at(middle))
+
+    def _lit_part(self, outline: Rect | None) -> Rect | None:
+        """The part of the window outline that is not dimmed. Over a maximized window (or
+        the desktop) none is: the screen dims when the picker opens, not with the drag."""
+        if outline is None or self._window is None or self._window_fills:
+            return None
+        if not self._light_stays:
+            return outline
+        w = self._window
+        part = max(outline[0], w[0]), max(outline[1], w[1]), min(outline[2], w[2]), min(outline[3], w[3])
+        return part if part[0] < part[2] and part[1] < part[3] else None
 
     def _monitor_at(self, p: tuple[int, int]) -> Rect:
         """The whole monitor `p` is on, for the desktop itself."""
@@ -1213,7 +1245,8 @@ class RegionPicker:
         now = _now()
         x, y, w, h = int(clip.X), int(clip.Y), int(clip.Width), int(clip.Height)
         box = self._box
-        lit = box if box is not None else self._window_now(now)  # what is not dimmed
+        lit = box if box is not None else self._window_now(now)  # what is outlined
+        light = box if box is not None else self._lit_part(lit)  # what is not dimmed
         live = self._live
         ptr = g.GetHdc()
         try:
@@ -1221,9 +1254,9 @@ class RegionPicker:
             if self._ring:
                 _gdi32.SelectClipRgn(hdc, self._ring)  # only this is painted
             _gdi32.BitBlt(hdc, x, y, w, h, self._dim.hdc, x, y, SRCCOPY)
-            if lit is not None:
-                bx, by = max(x, lit[0]), max(y, lit[1])
-                bw, bh = min(x + w, lit[2]) - bx, min(y + h, lit[3]) - by
+            if light is not None:
+                bx, by = max(x, light[0]), max(y, light[1])
+                bw, bh = min(x + w, light[2]) - bx, min(y + h, light[3]) - by
                 if bw > 0 and bh > 0:
                     _gdi32.BitBlt(hdc, bx, by, bw, bh, self._shown.hdc, bx, by, SRCCOPY)
             if live is not None and live.kind == "mosaic" and live.drawn():
