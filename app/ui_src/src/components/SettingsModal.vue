@@ -49,7 +49,7 @@ const emit = defineEmits<{
   (e: 'preview-glass', on: boolean): void
   (e: 'preview-zoom', zoom: number, scaleWindow: boolean): void
   (e: 'reload-plugins'): void
-  (e: 'refresh-models'): void
+  (e: 'refresh-models', reason?: 'opened'): void
   (e: 'work-folder-picked', presetId: string, folder: string): void
   (e: 'history-cleared'): void
 }>()
@@ -155,7 +155,7 @@ provideSettingsContext({
   previewGlass: (on: boolean) => emit('preview-glass', on),
   previewZoom: (zoom: number, scaleWindow: boolean) => emit('preview-zoom', zoom, scaleWindow),
   reloadPlugins: () => emit('reload-plugins'),
-  refreshModels: () => emit('refresh-models'),
+  refreshModels: (reason) => emit('refresh-models', reason),
   savedPresetIds: computed(() => new Set(props.settings.presets.map((p) => p.id))),
   workFolderPicked: (presetId: string, folder: string) => emit('work-folder-picked', presetId, folder),
   historyCleared: () => emit('history-cleared'),

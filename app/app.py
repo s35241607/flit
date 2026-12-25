@@ -29,6 +29,7 @@ from engines import (
     ENGINE_GEMINI_API,
     MODEL_LIST_TTL_S,
     SessionCaps,
+    cli_stamps,
     engine_icons,
     engine_of,
     engine_quotas,
@@ -478,6 +479,9 @@ class JsApi:
     def refresh_models(self) -> list[dict[str, Any]]:
         return self._app.refresh_models()
 
+    def reload_changed_models(self) -> None:
+        self._app.reload_changed_models()
+
     def preview_theme(self, skin_id: str) -> None:
         self._app.preview_theme(skin_id)
 
@@ -516,6 +520,7 @@ class FlitApp:
         self.models: list[dict[str, Any]] = saved_models(*self._api_keys(), agy=self._agy_installed)
         self._models_lock = threading.Lock()
         self._models_checked_at = time.time()
+        self._cli_stamps: dict[str, str] | None = None
         self.quota: list[dict[str, Any]] = []
         self.window: webview.Window | None = None
         self.visible: bool = False
@@ -721,6 +726,7 @@ class FlitApp:
         the UI thread."""
         with self._models_lock:
             self._models_checked_at = time.time()
+            self._cli_stamps = cli_stamps(find_agy_executable())
             agy_models = fetch_available_models()
             try:
                 others = extra_models(*self._api_keys(), refresh=refresh)
@@ -745,6 +751,18 @@ class FlitApp:
         event), then the quota, which is returned."""
         self._load_models(refresh=True)
         return self.refresh_quota()
+
+    def reload_changed_models(self) -> None:
+        """The model picker opened: a CLI updated since the models were listed is asked
+        again (they arrive as a `models` event). Otherwise only a few file checks."""
+        if self._cli_stamps is None:  # the first listing is still to come
+            return
+        stamps = cli_stamps(find_agy_executable())
+        if stamps == self._cli_stamps:
+            return
+        self._cli_stamps = stamps
+        log.info("a CLI changed: listing the models again")
+        threading.Thread(target=self._load_models, daemon=True, name="FlitModelsChanged").start()
 
     def _reload_stale_models(self) -> None:
         """Flit can stay open for weeks: list the models again when the window is shown

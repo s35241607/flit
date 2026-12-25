@@ -36,7 +36,8 @@ const props = withDefaults(
 
 const emit = defineEmits<{
   (e: 'update:modelValue', slug: string): void
-  (e: 'refresh'): void
+  /** The reload button, or (`opened`) the popover opening: only what is out of date. */
+  (e: 'refresh', reason?: 'opened'): void
   (e: 'open-change', open: boolean): void
 }>()
 
@@ -178,6 +179,7 @@ function setOpen(next: boolean) {
   if (next) openedAt.value = performance.now()
   open.value = next
   emit('open-change', next)
+  if (next) emit('refresh', 'opened')
 }
 
 async function toggle() {

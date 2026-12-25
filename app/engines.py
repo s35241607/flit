@@ -21,6 +21,7 @@ import subprocess
 import threading
 import time
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -407,6 +408,13 @@ def claude_code_supports_computer(exe: str | None) -> bool:
         return False
     version = claude_code_version(exe)
     return version is not None and version >= COMPUTER_MIN_VERSION
+
+
+def cli_stamps(agy: str | None) -> dict[str, str]:
+    """Which build of each CLI is installed: an update replaces the executable, and with it
+    the models it knows. File checks only, nothing is started."""
+    exes = {ENGINE_AGY: agy, ENGINE_CLAUDE_CODE: find_claude_executable(), ENGINE_CODEX: find_codex_executable()}
+    return {engine: f"{exe}|{_exe_stamp(exe)}" if exe else "" for engine, exe in exes.items()}
 
 
 def claude_family(model: str) -> str:
@@ -1201,22 +1209,55 @@ def record_claude_rate_limit(info: dict[str, Any]) -> None:
         _atomic_write_json(path, data)
 
 
+def _ask_claude_usage(exe: str) -> str | None:
+    """Ask the CLI for the subscription's usage now (`get_usage`: no model turn, and it
+    counts what was used outside Flit too) and remember it. Returns the plan's name, or
+    None when there is no answer (an older CLI, signed out, offline)."""
+    answer = _ask_claude(exe, [{"subtype": "initialize"}, {"subtype": "get_usage"}]).get(1) or {}
+    usage = answer.get("response")
+    limits = usage.get("rate_limits") if isinstance(usage, dict) else None
+    if not isinstance(limits, dict):
+        return None
+    now = time.time()
+    data: dict[str, Any] = {}
+    for kind, info in limits.items():
+        used = info.get("utilization") if isinstance(info, dict) else None
+        if not isinstance(used, (int, float)) or not kind.startswith(("five_hour", "seven_day")):
+            continue
+        try:
+            resets = datetime.fromisoformat(str(info.get("resets_at"))).timestamp()
+        except ValueError:
+            resets = None
+        # Percent here, a fraction in the CLI's rate_limit_event: kept as the event has it.
+        data[kind] = {"utilization": used / 100, "resetsAt": resets, "_seenAt": now}
+    if not data:
+        return None
+    with _claude_rate_lock:
+        _atomic_write_json(_claude_rate_file(), data)
+    return str(usage.get("subscription_type") or "")
+
+
 def claude_code_quota() -> dict[str, Any]:
     exe = find_claude_executable()
     if not exe:
         return _group(ENGINE_CLAUDE_CODE, "Claude", "disconnected", [], "找不到 Claude Code CLI")
-    try:
-        res = subprocess.run(
-            [exe, "auth", "status", "--json"], capture_output=True, text=True,
-            encoding="utf-8", errors="replace", timeout=15, **_no_window_kwargs(),
-        )
-        parsed = json.loads(res.stdout or "{}")
-        status = parsed if isinstance(parsed, dict) else {}
-    except Exception:
-        status = {}
-    if not status.get("loggedIn"):
-        return _group(ENGINE_CLAUDE_CODE, "Claude", "disconnected", [], "未登入：在終端機執行 claude 後輸入 /login")
-    plan = str(status.get("subscriptionType") or status.get("authMethod") or "")
+    plan = _ask_claude_usage(exe)
+    if plan is None:
+        # No usage to be had: is it signed in at all? Then what the last reply reported.
+        try:
+            res = subprocess.run(
+                [exe, "auth", "status", "--json"], capture_output=True, text=True,
+                encoding="utf-8", errors="replace", timeout=15, **_no_window_kwargs(),
+            )
+            parsed = json.loads(res.stdout or "{}")
+            status = parsed if isinstance(parsed, dict) else {}
+        except Exception:
+            status = {}
+        if not status.get("loggedIn"):
+            return _group(
+                ENGINE_CLAUDE_CODE, "Claude", "disconnected", [], "未登入：在終端機執行 claude 後輸入 /login"
+            )
+        plan = str(status.get("subscriptionType") or status.get("authMethod") or "")
     try:
         loaded = json.loads(_claude_rate_file().read_text(encoding="utf-8"))
         data = loaded if isinstance(loaded, dict) else {}

@@ -400,6 +400,52 @@ def test_default_model_is_picked_from_what_is_there() -> None:
     assert engines.pick_default_model([]) == ""
 
 
+def test_claude_usage_is_asked_from_the_cli(tmp_path, monkeypatch) -> None:
+    exe = str(tmp_path / "claude.exe")
+    monkeypatch.setattr(engines, "find_claude_executable", lambda: exe)
+    monkeypatch.setattr(engines.subprocess, "run", lambda *a, **k: pytest.fail("signed in: no second process"))
+    engines.record_claude_rate_limit({"rateLimitType": "five_hour", "utilization": 0.0})  # an old reply's
+    limits = {
+        "five_hour": {"utilization": 15, "resets_at": "2027-01-01T10:00:00.5+00:00"},
+        "seven_day": {"utilization": 1, "resets_at": None},  # 1 is one percent here, not all of it
+        "seven_day_opus": None,
+        "extra_usage": {"utilization": 50},
+    }
+    monkeypatch.setattr(engines, "_ask_claude", lambda exe, requests, model="": {
+        1: {"response": {"subscription_type": "max", "rate_limits": limits}},
+    })
+    group = engines.claude_code_quota()
+    assert group["name"] == "Claude（Max 方案）"
+    assert [(b["window"], b["percent"]) for b in group["buckets"]] == [("5h", 85), ("weekly", 99)]
+    assert group["buckets"][0]["resetTime"] == "2027-01-01T10:00:00Z"
+
+
+def test_claude_usage_falls_back_to_the_last_reply(tmp_path, monkeypatch) -> None:
+    from types import SimpleNamespace as NS
+
+    monkeypatch.setattr(engines, "find_claude_executable", lambda: str(tmp_path / "claude.exe"))
+    monkeypatch.setattr(engines, "_ask_claude", lambda exe, requests, model="": {1: {"subtype": "error"}})
+    status = {"loggedIn": True, "subscriptionType": "pro"}
+    monkeypatch.setattr(engines.subprocess, "run", lambda *a, **k: NS(stdout=json.dumps(status)))
+    engines.record_claude_rate_limit({"rateLimitType": "five_hour", "utilization": 0.25})
+    group = engines.claude_code_quota()
+    assert (group["status"], [b["percent"] for b in group["buckets"]]) == ("ok", [75])
+    status["loggedIn"] = False
+    assert engines.claude_code_quota()["status"] == "disconnected"
+
+
+def test_cli_stamps_change_with_an_update(tmp_path, monkeypatch) -> None:
+    exe = tmp_path / "claude.exe"
+    exe.write_text("x")
+    monkeypatch.setattr(engines, "find_claude_executable", lambda: str(exe))
+    monkeypatch.setattr(engines, "find_codex_executable", lambda: None)
+    before = engines.cli_stamps(None)
+    assert before == engines.cli_stamps(None)
+    assert before[engines.ENGINE_CODEX] == before[engines.ENGINE_AGY] == ""
+    os.utime(exe, (1_000_000, 1_000_000))
+    assert engines.cli_stamps(None) != before
+
+
 def test_no_model_version_is_written_into_flit() -> None:
     """Every list is dynamic: a model name in the source would go stale. Comments and
     docstrings may give examples; tests may too."""

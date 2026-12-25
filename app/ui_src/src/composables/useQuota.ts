@@ -2,6 +2,9 @@ import { ref } from 'vue'
 import type { QuotaGroup } from '../types'
 import { callApi, hasBridge } from '../utils/bridge'
 
+/** Opening the model picker asks for the quota again once it is this old. */
+export const QUOTA_STALE_MS = 60_000
+
 /** Quota of every engine; ModelSelect picks the group that applies to its model. */
 export function useQuota() {
   const quotaGroups = ref<QuotaGroup[]>([])
@@ -30,8 +33,14 @@ export function useQuota() {
   }
 
   const handleRefreshQuota = () => refresh('refresh_quota')
-  /** The picker's reload button: models too (they arrive as a `models` event). */
-  const handleRefreshModels = () => refresh('refresh_models')
+  /** The picker's reload button: models too (they arrive as a `models` event). Opening
+   *  the picker (`opened`) asks only for what is out of date. */
+  function handleRefreshModels(reason?: 'opened') {
+    if (reason !== 'opened') return refresh('refresh_models')
+    if (!hasBridge()) return
+    void callApi('reload_changed_models')
+    if (quotaAgeMs() > QUOTA_STALE_MS) return refresh('refresh_quota')
+  }
 
   return {
     quotaGroups,

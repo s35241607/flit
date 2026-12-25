@@ -766,6 +766,8 @@ export interface PyWebViewApi {
   refresh_quota: () => Promise<QuotaGroup[]>
   /** Lists every engine's models again (sent as a `models` event), then the quota. */
   refresh_models: () => Promise<QuotaGroup[]>
+  /** The model picker opened: lists the models again only if a CLI was updated. */
+  reload_changed_models: () => Promise<void>
   toggle_window_mode: (mode: WindowMode) => Promise<{ mode: WindowMode }>
   set_window_mode: (mode: WindowMode) => Promise<{ mode: WindowMode }>
   start_resize?: (edge: string) => Promise<void>
