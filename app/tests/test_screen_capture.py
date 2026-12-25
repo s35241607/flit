@@ -383,3 +383,71 @@ def test_a_maximized_window_dims_like_the_rest() -> None:
     # Gliding back: only the small window lights up, not all the outline still goes round.
     picker._window, picker._window_fills = small, False
     assert picker._lit_part(big) == small and picker._lit_part((2100, 0, 3000, 90)) is None
+
+
+def _cjk_line(text: str, x: float = 0, width: float = 20) -> list:
+    """Characters side by side, each in its own box; a space is one that was not read."""
+    return [(ch, (x + i * width, 0, x + (i + 1) * width - 2, 20)) for i, ch in enumerate(text) if ch != " "]
+
+
+def test_ink_no_word_covers_is_a_gap():
+    line = _cjk_line("真的 好")  # nothing was read at 40-60
+    row = [0] * 140
+    for x in (*range(0, 38), *range(48, 53), *range(60, 78)):
+        row[x] = 255
+    assert screen_text.ink_between(row, 0, line) == [(0, 1, [(48, 53)])]
+    row[90:94] = [255] * 4  # a mark after the last word
+    row[130:138] = [255] * 8  # an icon further off
+    assert screen_text.ink_between(row, 0, line)[1:] == [(0, 2, [(90, 94)])]
+
+
+def test_what_the_second_reading_finds_fills_the_gaps():
+    line = _cjk_line("真的 好")
+    middle, end = (0, 1, [(48.0, 53.0)]), (0, 2, [(90.0, 94.0)])
+    # Each gap has a strip of its own, here at the size of the picture, 100 below the other.
+    places = [(middle, 1.0, 0, 100, 0, 0, 120), (end, 1.0, 0, 200, 0, 0, 220)]
+
+    def fill(*words: tuple) -> str:
+        placed = [(w, (x0, top + y0, x1, top + y1)) for w, top, (x0, y0, x1, y1) in words]
+        return "".join(w for w, _r in screen_text.fill_gaps([line], places, placed)[0])
+
+    comma, dot = (48, 12, 53, 18), (89, 13, 95, 19)
+    assert fill(("，", 100, comma)) == "真的，好"
+    assert fill(("亅", 100, comma)) == "真的」好"
+    assert fill(("是", 100, (41, 0, 59, 20))) == "真的是好"
+    assert fill(("0", 200, dot)) == "真的好。"  # a small round mark that ends a line
+    assert fill(("0", 200, (84, 0, 96, 20))) == "真的好"  # as tall as the line: an icon
+    assert fill(("回", 200, (84, 0, 98, 20))) == "真的好"
+    assert fill(("好", 100, (60, 0, 78, 20))) == "真的好"  # read already
+    # The first of two readings of a gap is kept.
+    twice = [*places, (middle, 1.0, 0, 300, 0, 0, 320)]
+    words = [("，", (48, 112, 53, 118)), ("、", (48, 312, 53, 318))]
+    assert "".join(w for w, _r in screen_text.fill_gaps([line], twice, words)[0]) == "真的，好"
+    assert line == _cjk_line("真的 好")
+
+
+def test_the_gaps_are_put_together_in_one_picture():
+    image = pytest.importorskip("PIL.Image")
+    gray = image.new("L", (400, 40), 30)
+    line = _cjk_line("真的 好")
+    for x0, x1 in ((0, 38), (48, 53), (60, 78)):
+        gray.paste(230, (x0, 2, x1, 18))
+    gaps = screen_text.find_gaps(gray, [line])
+    assert [(n, i) for n, i, _ink in gaps] == [(0, 1)]
+    sheet, places = screen_text.gap_sheet(gray, [line], gaps)
+    assert len(places) == len(screen_text.GAP_READINGS)
+    for (_gap, scale, left, top, x0, y0, bottom) in places:  # the mark is where its place says
+        x, y = left + (50 - x0) * scale, top + (10 - y0) * scale
+        assert top < y < bottom and sheet.getpixel((int(x), int(y))) > 200
+    # English lines are left alone, and so is a line that was read whole.
+    assert screen_text.find_gaps(gray, [[("ab", (0, 0, 38, 20)), ("c", (60, 0, 78, 20))]]) == []
+    assert screen_text.find_gaps(gray, [_cjk_line("真的，好")]) == []
+
+
+def test_the_second_picture_stays_small():
+    image = pytest.importorskip("PIL.Image")
+    gray = image.new("L", (4000, 4000), 30)
+    line = _cjk_line("真" * 190)
+    sheet, places = screen_text.gap_sheet(gray, [line], [(0, i % 189, [(5.0, 9.0)]) for i in range(4000)])
+    assert 0 < len(places) < 8000
+    assert sheet.width * sheet.height < 1.3 * screen_text.GAP_AREA and max(sheet.size) <= screen_text.OCR_MAX_SIDE
