@@ -148,7 +148,7 @@ const idleOptions: SelectOption[] = [
           </span>
           <HotkeyRecorder v-model="draft.captureHotkey" :allow-empty="true" />
           <small v-if="captureHotkeyError" class="hint-error">{{ captureHotkeyError }}</small>
-          <small v-else class="toggle-desc">框一塊畫面來翻譯、朗讀或提問；清空即停用熱鍵</small>
+          <small v-else class="toggle-desc">框一塊畫面來翻譯、朗讀、提問或編輯；清空即停用</small>
         </div>
       </div>
     </div>

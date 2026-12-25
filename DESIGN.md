@@ -185,8 +185,12 @@ How to check: at full motion, press each control and sample `getBoundingClientRe
 
 ### Boxing the Screen (`Alt+Q`)
 - The screen freezes and dims (`45%` black) at once, on every monitor, with a cross pointer and one hint at the top of the pointer's monitor (`拖曳框選畫面　Esc 取消`), gone once the drag starts. The box shows the picture undimmed with a `2px` accent line outside it, so the line never covers what is boxed. No animation: the freeze must not lag behind the key.
-- `Esc`, a right click or the hotkey again closes it and gives the focus back; a box under `6px` is a slip and leaves it open.
-- Releasing the mouse opens the toolbar at the box with four fixed actions: `翻譯` (primary, `Enter`), `朗讀`, `複製文字`, `提問`; no `自訂…`. `提問` opens the main window with the picture attached and the composer focused, and sends nothing by itself.
+- **What was boxed is marked on the picture**: each run of recognised words gets an accent wash (`22%`) and an accent underline, already while dragging. A word more than half outside the box is not marked and is not used. The marks step aside while a drawing tool is on, and are never in the picture that is copied, saved or sent.
+- **The box can be changed**: eight handles, dragging inside moves it, dragging outside starts another, arrow keys move it by a pixel (`Shift`: its size). A click alone never moves or loses it. The panel leaves while the box changes and comes back at its new place.
+- **The panel** (`640px`, under the box, else above, beside, or over its bottom edge; always on the box's monitor): `框到 N 個字` with the words (two lines) and a hint for whatever the pointer is on; the actions `翻譯` (primary, `Enter`), `朗讀`, `複製文字`, `提問` (`1`-`4`); then the tools 方框 `R`, 箭頭 `A`, 畫筆 `P`, 文字 `T`, 馬賽克 `M`, the size, six colours, undo, redo, `複製圖片` `Ctrl+C`, `儲存` `Ctrl+S` and close. Every button has one fixed place whatever the text says.
+- Marks are drawn at the monitor's scale, not the interface zoom. Words under mosaic are not marked, read aloud or copied.
+- `Esc` or a right click goes back one layer: the text being typed, the tool, the picker. The hotkey again closes it. A box under `6px` is a slip and leaves it open.
+- An action closes the picker and opens the result card at the box; `換動作` there offers the same four. `提問` opens the main window with the picture attached and the composer focused, and sends nothing by itself.
 
 ### Toolbar Speech
 - The result card has `朗讀` in the header (the result; `S`) and `朗讀原文` in the footer. While a clip is made or played its button reads `停止`; when it fails, `失敗` for `2` s. The button keeps the width of its resting label. Closing the card stops the sound.

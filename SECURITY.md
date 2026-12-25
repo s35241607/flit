@@ -90,8 +90,12 @@
      Flit never retries with elevated rights when Windows blocks it (for example, an administrator window).
 
 9. **Boxed Part of the Screen (Alt+Q)**
-   - The screen is copied only when you press the hotkey, and kept in memory until the toolbar closes. It is
-     never logged; the log records the size of the box and the length of the text found.
+   - The screen is copied only when you press the hotkey, and kept in memory until the picker closes (the boxed
+     part until the toolbar closes). It is never logged; the log records the size of the box and the length of
+     the text found. It is written to disk only when you save it, where you choose.
+   - While you drag, the box and a narrow margin around it are read on this machine to mark the words.
+   - What mosaic covers is gone from the picture that is copied, saved or sent, and is not read aloud or copied.
+     Mosaic averages tiles about as tall as a line of text; for a password, box less instead.
    - 朗讀 and 複製文字 read the text on this machine with Windows' own text recognition; the picture is not
      sent anywhere. 朗讀 sends the text to Microsoft's speech service, like every other 朗讀 button.
    - 翻譯 sends the boxed picture to the engine of your 翻譯 preset. 提問 attaches it to a new question, which

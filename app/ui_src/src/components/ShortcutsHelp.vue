@@ -39,7 +39,7 @@ const groups = computed<{ title: string; note?: string; rows: Row[] }[]>(() => [
         ? [{ keys: [split(props.switchHotkey)], label: '打字切換視窗（再按一次往下選）' }]
         : []),
       ...(props.captureHotkey
-        ? [{ keys: [split(props.captureHotkey)], label: '框選畫面來翻譯、朗讀、複製文字或提問' }]
+        ? [{ keys: [split(props.captureHotkey)], label: '框選畫面：標出文字、編輯圖片、翻譯或提問' }]
         : []),
     ],
   },

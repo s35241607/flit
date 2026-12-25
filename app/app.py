@@ -89,12 +89,14 @@ from hotkey import (
     set_window_rect,
     notice_anchor,
     region_anchor,
+    set_clipboard_image,
     user_is_busy,
 )
 from notices import NoticeTracker
 from plugin_loader import PluginManager
 from tool_policy import validate_work_folder
-from screen_capture import RegionPicker, encode_image
+from screen_capture import ACTIONS as PICTURE_ACTIONS
+from screen_capture import Picked, RegionPicker, encode_image, picture_file, picture_for_clipboard
 from screen_text import OcrUnavailable, read_text
 from selection_tooltip import (
     READING_DELAY_S,
@@ -313,10 +315,7 @@ STARTUP_WAIT_S = 30.0
 
 # What the toolbar offers for a boxed part of the screen (not in the user's settings).
 CAPTURE_ACTIONS: list[dict[str, Any]] = [
-    {"id": "__cap_translate__", "name": "翻譯", "icon": "languages"},
-    {"id": "__cap_speak__", "name": "朗讀", "icon": "volume-2"},
-    {"id": "__cap_copy__", "name": "複製文字", "icon": "copy"},
-    {"id": "__cap_ask__", "name": "提問", "icon": "message-circle"},
+    {"id": f"__cap_{name}__", "name": label, "icon": icon} for name, label, icon in PICTURE_ACTIONS
 ]
 CAPTURE_ACTION_IDS = frozenset(a["id"] for a in CAPTURE_ACTIONS)
 CAPTURE_READ_WAIT_S = 8.0
@@ -331,11 +330,13 @@ CAPTURE_TRANSLATE_PROMPT = (
 class ScreenPart:
     """A boxed part of the screen: its picture and the text Windows read in it."""
 
-    def __init__(self, picture: Any) -> None:
+    def __init__(self, picture: Any, text: str | None = None) -> None:
         self.picture = picture
-        self.text = ""
+        self.text = text or ""
         self.no_ocr = False
         self.ready = threading.Event()
+        if text is not None:  # the picker has read it
+            self.ready.set()
 
     def read(self) -> None:
         try:
@@ -348,6 +349,20 @@ class ScreenPart:
             log.exception("screen capture: reading the text failed")
         finally:
             self.ready.set()
+
+
+def _copy_picture(picture: Any) -> tuple[bool, str]:
+    png, dib = picture_for_clipboard(picture)
+    return (True, "已複製圖片") if set_clipboard_image(png, dib) else (False, "剪貼簿被其他程式占用，請再試一次")
+
+
+def _save_picture(picture: Any, path: Path) -> tuple[bool, str]:
+    """To the path picked in the save dialog; never logged (it holds the user name)."""
+    try:
+        path.write_bytes(picture_file(picture, path.suffix))
+    except OSError as exc:
+        return False, f"無法儲存圖片：{exc.strerror or exc}"
+    return True, "已儲存圖片"
 
 
 def _synthesize(text: str) -> dict[str, Any]:
@@ -2292,8 +2307,8 @@ class FlitApp:
         self._capture = None
 
     def trigger_screen_capture(self) -> None:
-        """Capture hotkey: box a part of the screen, then the toolbar for it. Pressed
-        again while boxing, it closes the picker."""
+        """Capture hotkey: box a part of the screen, look at what was boxed, draw on it,
+        then choose what to do with it. Pressed again, it closes the picker."""
         if self.picker.is_open:
             self.picker.cancel()
             return
@@ -2309,31 +2324,42 @@ class FlitApp:
 
         # The toolbar of an earlier selection leaves once the screen has been copied (it
         # may be what the user wants in the picture).
-        self.picker.open(palette, self._on_screen_part, _cancelled, on_grabbed=self.selection_tooltip.hide)
+        self.picker.open(
+            palette, self._on_screen_part, _cancelled, on_grabbed=self.selection_tooltip.hide,
+            zoom=clamp_ui_zoom(self.settings.get("uiZoom", 100)) / 100.0,
+        )
+        self.prewarm_inline()
 
-    def _on_screen_part(self, box: tuple[int, int, int, int], picture: Any) -> None:
+    def _on_screen_part(self, picked: Picked) -> None:
+        """Something was chosen in the picker's panel (worker thread, the picker is gone)."""
         if self._inline_cancel is not None:
             self._on_tooltip_cancel_busy()
-        part = self._capture = ScreenPart(picture)
-        anchor = region_anchor(box)
+        part = self._capture = ScreenPart(picked.picture, picked.text)
+        anchor = region_anchor(picked.box)
         self._selection_anchor_pt = _monitor_point(anchor)
         self._selection_in_place = False
         self._auto_selected_text = False
-        self.selection_tooltip.show(
-            "", CAPTURE_ACTIONS, anchor,
+        action_id = f"__cap_{picked.action}__"
+        self.selection_tooltip.prepare(
+            part.text, CAPTURE_ACTIONS, anchor, action_id,
             skin_id=str(self.settings.get("theme") or "midnight"),
             ui_zoom=clamp_ui_zoom(self.settings.get("uiZoom", 100)),
-            custom=False,
         )
-        self.prewarm_inline()
-        t0 = time.perf_counter()
-        part.read()
-        log.info(
-            "screen capture: text read in %.0fms (chars=%d%s)",
-            (time.perf_counter() - t0) * 1000, len(part.text), ", no OCR language" if part.no_ocr else "",
-        )
-        if part.text:
-            self.selection_tooltip.set_original(part.text, lambda: self._capture is part)
+        if picked.action in ("image", "save"):
+            self._capture = None
+            if self._prev_hwnd:
+                activate_window(self._prev_hwnd)
+            ok, message = _copy_picture(picked.picture) if picked.action == "image" else _save_picture(
+                picked.picture, Path(picked.path)
+            )
+            self.selection_tooltip.show_toast(message, "success" if ok else "error", 1.6 if ok else 3.0)
+            return
+        self._run_capture_action(action_id)
+        if not part.ready.is_set():  # chosen before the picker had read the words
+            part.read()
+            log.info("screen capture: text read (chars=%d)", len(part.text))
+            if part.text:
+                self.selection_tooltip.set_original(part.text, lambda: self._capture is part)
 
     def _run_capture_action(self, action_id: str) -> None:
         part = self._capture

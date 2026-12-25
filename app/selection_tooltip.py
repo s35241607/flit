@@ -1955,6 +1955,32 @@ class FloatingSelectionTooltip:
 
         return self._post(_ui_show, "show")
 
+    def prepare(
+        self,
+        text: str,
+        actions: list[dict[str, Any]],
+        anchor: dict[str, int],
+        action_id: str,
+        skin_id: str = "midnight",
+        ui_zoom: int = 100,
+    ) -> bool:
+        """The action was chosen elsewhere (the capture panel): set the toolbar up for it
+        without showing the action bar. show_busy, show_result or show_toast then opens it
+        at the anchor; 重新生成 runs `action_id` and 換動作 offers `actions`."""
+
+        def _ui_prepare() -> None:
+            self._stop_speech()
+            self._show_custom = False
+            self._orig_expanded = False
+            self._result_elapsed = None
+            self._result_text = ""
+            self._text = text
+            self._last_actions = [dict(a) for a in actions]
+            self._last_action_id = action_id
+            self._set_look(anchor, skin_id, ui_zoom)
+
+        return self._post(_ui_prepare, "prepare")
+
     def set_original(self, text: str, still: Callable[[], bool] = lambda: True) -> None:
         """The original text came after the toolbar was up (text read from a picture):
         what 原文 and 朗讀原文 use from now on. Ignored unless `still()`."""

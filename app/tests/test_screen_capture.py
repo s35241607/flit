@@ -99,14 +99,14 @@ def test_tidy_line(line: str, tidy: str) -> None:
 def test_the_reading_of_the_right_language_is_kept() -> None:
     # As Windows' engines answered for the same pictures.
     en = {"en": "The deployment rolled back", "zh": "The deployment rolled back", "ja": "The deployment r0lled back"}
-    assert screen_text.pick_reading(en) == en["en"]
+    assert screen_text.pick_language(en) == "en"
     zh = {"en": "API timeout 30 VJ", "zh": "請把 API timeout 調成 30 秒", "ja": "請把 API timeout 調成 30 秒与"}
-    assert screen_text.pick_reading(zh) == zh["zh"]
+    assert screen_text.pick_language(zh) == "zh"
     ja = {"en": "C tzo", "zh": "口亻自動的元戻乚。", "ja": "デプロイは自動的に元に戻されました。"}
-    assert screen_text.pick_reading(ja) == ja["ja"]
+    assert screen_text.pick_language(ja) == "ja"
     icon = {"en": "Settings and more options", "zh": "口 二 Settings and more options"}
-    assert screen_text.pick_reading(icon) == icon["en"]
-    assert screen_text.pick_reading({"en": "", "zh": ""}) == ""
+    assert screen_text.pick_language(icon) == "en"
+    assert screen_text.pick_language({"en": "", "zh": ""}) == "en"
 
 
 def test_split_picture_answer() -> None:

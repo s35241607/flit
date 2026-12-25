@@ -85,6 +85,7 @@ MONITOR_DEFAULTTONEAREST = 2
 ASFW_ANY = 0xFFFFFFFF
 
 CF_UNICODETEXT = 13
+CF_DIB = 8
 GMEM_MOVEABLE = 0x0002
 
 VK_CONTROL = 0x11
@@ -569,6 +570,25 @@ def set_clipboard_text(text: str, private: bool = False) -> bool:
                 fmt = user32.RegisterClipboardFormatW(name)
                 if fmt:
                     _set_clipboard_bytes(fmt, value.to_bytes(4, "little"))
+        return True
+    except Exception:
+        return False
+    finally:
+        user32.CloseClipboard()
+
+
+def set_clipboard_image(png: bytes, dib: bytes) -> bool:
+    """Replace the clipboard with a picture: CF_DIB for every program, and "PNG" for the
+    ones that take it (browsers, Office)."""
+    if not _open_clipboard():
+        return False
+    try:
+        user32.EmptyClipboard()
+        if not _set_clipboard_bytes(CF_DIB, dib):
+            return False
+        fmt = user32.RegisterClipboardFormatW("PNG")
+        if fmt:
+            _set_clipboard_bytes(fmt, png)
         return True
     except Exception:
         return False
