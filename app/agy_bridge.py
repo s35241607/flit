@@ -47,7 +47,7 @@ from engines import (
 import job_guard
 import model_store
 import tool_policy
-from storage import get_scratch_dir
+from storage import get_scratch_dir, whole_text
 
 log = logging.getLogger("flit")
 
@@ -2557,6 +2557,7 @@ class AgyBridge:
         caps: SessionCaps = NO_CAPS,
     ) -> None:
         img_list = images or []
+        text, system_prompt = whole_text(text), whole_text(system_prompt)
         engine = split_engine(model)[0]
         self._turn_log.start(message_id, preset_id, model, private=caps != NO_CAPS)
         if engine == ENGINE_GEMINI_API and not (gemini_api_key or "").strip():
@@ -2731,6 +2732,7 @@ class AgyBridge:
         (a boxed part of the screen): in the message itself where the engine takes them
         there (Claude Code answers about 1 s sooner than when it reads a file first)."""
         pictures = list(images or [])
+        prompt_text, system_prompt = whole_text(prompt_text), whole_text(system_prompt)
 
         engine = split_engine(model)[0]
         if engine in (ENGINE_CLAUDE_API, ENGINE_CODEX):

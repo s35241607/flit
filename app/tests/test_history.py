@@ -490,3 +490,8 @@ def test_a_newer_search_stops_the_title_lookup(monkeypatch: pytest.MonkeyPatch) 
 
     monkeypatch.setattr(history, "_first_turns", _superseded_meanwhile)
     assert history.search("needle") == []
+
+
+def test_half_an_emoji_does_not_lose_the_turn() -> None:
+    assert history.append({"conv": "half", "user": "看\ud83d", "assistant": "好"})
+    assert history.get_conversation("half")[0]["user"] == "看?"

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import json
 import os
 import threading
@@ -252,3 +253,31 @@ def test_translate_prompt_upgrades_from_earlier_defaults() -> None:
     assert "每一則訊息都是要翻譯的原文" in storage.NEW_TRANSLATE_PROMPT
     edited = storage._normalize_presets([{"id": "translate", "icon": "languages", "systemPrompt": "我的翻譯規則"}])
     assert edited[0]["systemPrompt"] == "我的翻譯規則"  # a prompt the user wrote is kept
+
+
+def test_wrong_types_become_the_defaults() -> None:
+    """A hand-edited or half-merged file: every field keeps the type the app relies on."""
+    junk = [None, 5, float("inf"), [], {}, [None, {"id": ["x"]}], {"a": 1}, "\x00"]
+    for bad in junk:
+        out = storage._normalize({key: copy.deepcopy(bad) for key in storage.DEFAULT_SETTINGS})
+        for key, default in storage.DEFAULT_SETTINGS.items():
+            assert isinstance(out[key], type(default)), (key, bad)
+        assert out == storage._normalize(copy.deepcopy(out))
+
+
+def test_repeated_ids_are_told_apart() -> None:
+    out = storage._normalize({
+        "presets": [{"id": 7, "name": " ", "model": 3, "starters": 5}, {"id": "7", "starters": ["a", 1]}],
+        "selectionActions": [{"id": "a", "name": "一"}, {"id": "a", "name": "二"}],
+    })
+    assert [(p["id"], p["name"]) for p in out["presets"]] == [("7", "7"), ("7-2", "7-2")]
+    assert (out["presets"][0]["model"], out["presets"][0]["starters"], out["presets"][1]["starters"]) == ("", [], ["a"])
+    assert [a["id"] for a in out["selectionActions"]] == ["a", "a-2"]
+
+
+def test_half_an_emoji_does_not_stop_a_save() -> None:
+    settings = storage.load_settings()
+    settings["presets"][0]["systemPrompt"] = "x\ud83d"
+    storage.save_settings(settings)
+    assert storage.load_settings()["presets"][0]["systemPrompt"] == "x?"
+    assert storage.whole_text("好😀\ude00") == "好😀?"

@@ -1,5 +1,11 @@
 import type { SelectionAction, WebShortcut } from '../types'
 
+/** `text` with half an emoji (text cut through one) as U+FFFD: encodeURIComponent and
+ *  encodeURI throw on it. */
+export function wellFormed(text: string): string {
+  return text.replace(/\p{Surrogate}/gu, '\ufffd')
+}
+
 export const DEFAULT_WEB_SHORTCUTS: WebShortcut[] = [
   {
     id: 'ws-google',
@@ -141,7 +147,7 @@ export function deriveOriginUrl(urlTemplate: string): string {
 }
 
 export function resolveShortcutUrl(shortcut: WebShortcut, rawQuery: string): string {
-  const q = rawQuery.trim()
+  const q = wellFormed(rawQuery.trim())
   if (!q) {
     return shortcut.homeUrl?.trim() || deriveOriginUrl(shortcut.urlTemplate)
   }
@@ -149,7 +155,7 @@ export function resolveShortcutUrl(shortcut: WebShortcut, rawQuery: string): str
   const encoded = encodeURIComponent(q)
   const rawCleaned = q.startsWith('#') && tpl.includes('/issues/{raw}') ? q.slice(1) : q
   if (tpl.includes('{q}') || tpl.includes('{raw}')) {
-    return tpl.replace(/\{q\}/g, encoded).replace(/\{raw\}/g, encodeURI(rawCleaned))
+    return tpl.replace(/\{q\}/g, encoded).replace(/\{raw\}/g, () => encodeURI(rawCleaned))
   }
   return tpl + encoded
 }

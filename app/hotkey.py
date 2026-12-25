@@ -574,7 +574,7 @@ def set_clipboard_text(text: str, private: bool = False) -> bool:
         return False
     try:
         user32.EmptyClipboard()
-        if not _set_clipboard_bytes(CF_UNICODETEXT, (text + "\0").encode("utf-16le")):
+        if not _set_clipboard_bytes(CF_UNICODETEXT, (text + "\0").encode("utf-16le", errors="surrogatepass")):
             return False
         if private:
             for name, value in PRIVATE_CLIPBOARD_FORMATS:
@@ -2286,7 +2286,7 @@ def copy_to_clipboard(text: str, private: bool = False) -> None:
     try:
         subprocess.run(
             ["clip"],
-            input=text.encode("utf-16"),
+            input=text.encode("utf-16", errors="surrogatepass"),
             creationflags=subprocess.CREATE_NO_WINDOW,
             check=False,
             timeout=3,

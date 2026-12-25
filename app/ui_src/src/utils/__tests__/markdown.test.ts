@@ -157,3 +157,9 @@ describe('fenceClosed', () => {
     expect(fenceClosed(raw)).toBe(closed)
   })
 })
+
+describe('a reply cut through an emoji', () => {
+  it('still renders its code block', () => {
+    expect(renderMarkdown('```js\nx \ud83d\n```')).toContain('code-block')
+  })
+})

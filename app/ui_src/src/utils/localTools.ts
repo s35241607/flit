@@ -1,5 +1,5 @@
 import type { CustomSlashPlugin, InstantSuggestion, LocalToolItem, LocalToolResult, WebShortcut } from '../types'
-import { isRawHttpUrl, matchAutoPatternShortcut } from './webShortcuts'
+import { isRawHttpUrl, matchAutoPatternShortcut, wellFormed } from './webShortcuts'
 
 export const STARTER_CUSTOM_PLUGINS: Omit<CustomSlashPlugin, 'id'>[] = [
   {
@@ -637,8 +637,8 @@ export function analyzeJson(raw: string, showError = false): LocalToolResult | n
 // 6. URL Encode / Decode & Query Params Parser
 // ============================================================
 export function buildUrlEncodeResult(text: string): LocalToolResult {
-  const component = encodeURIComponent(text)
-  const full = encodeURI(text)
+  const component = encodeURIComponent(wellFormed(text))
+  const full = encodeURI(wellFormed(text))
   const items: LocalToolItem[] = [{ label: 'encodeURIComponent（參數用）', value: component, mono: true }]
   if (full !== component) {
     items.push({ label: 'encodeURI（完整網址用）', value: full, mono: true })

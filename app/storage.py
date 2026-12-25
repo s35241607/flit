@@ -422,8 +422,39 @@ def settings_path() -> Path:
     return get_data_dir() / "settings.json"
 
 
+def whole_text(text: str) -> str:
+    """`text` as UTF-8 can hold it: half an emoji (cut by the page or another program)
+    becomes "?", instead of failing the write of everything around it."""
+    return text.encode("utf-8", errors="replace").decode("utf-8")
+
+
+def _name(value: Any, fallback: Any) -> str:
+    """A name or description as it is shown: no full-width slash, never blank by accident."""
+    return str(value or "").replace("／", " / ").strip() or str(fallback)
+
+
+def _with_own_ids(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Ids are text and each its own: a hand-edited or merged file can repeat one, and
+    the page and the engine sessions find a preset or action by it."""
+    seen: set[str] = set()
+    for item in items:
+        base = own = str(item["id"]).strip() or "item"
+        n = 2
+        while own in seen:
+            own, n = f"{base}-{n}", n + 1
+        seen.add(own)
+        item["id"] = own
+    return items
+
+
 def _normalize_presets(presets: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    for p in presets:
+    for p in _with_own_ids(presets):
+        for key in ("model", "accent"):
+            if key in p and not isinstance(p[key], str):
+                p[key] = ""
+        if "starters" in p:
+            starters = p["starters"]
+            p["starters"] = [s for s in starters if isinstance(s, str)] if isinstance(starters, list) else []
         # Opt-in per preset: anything but a real true (e.g. a hand-typed "false") is off.
         p["webSearch"] = p.get("webSearch") is True
         p["computerAccess"] = p.get("computerAccess") is True
@@ -436,7 +467,7 @@ def _normalize_presets(presets: list[dict[str, Any]]) -> list[dict[str, Any]]:
             p["icon"] = EMOJI_TO_ICON[icon]
         elif not icon or any(ord(ch) > 127 for ch in icon):
             p["icon"] = "sparkles"
-        p["name"] = str(p.get("name") or p.get("id") or "新主題").strip()
+        p["name"] = str(p.get("name") or "").strip() or p["id"]
         p["description"] = str(p.get("description") or "")
         sys_prompt = str(p.get("systemPrompt") or "")
         p["systemPrompt"] = sys_prompt
@@ -479,7 +510,7 @@ def _sanitize_web_shortcuts(items: Any) -> list[dict[str, Any]]:
             {
                 "id": str(item.get("id") or f"ws-{idx}-{kw}"),
                 "keyword": kw,
-                "name": str(item.get("name") or kw).strip(),
+                "name": str(item.get("name") or "").strip() or kw,
                 "urlTemplate": tpl,
                 "homeUrl": str(item.get("homeUrl") or "").strip(),
                 "autoPattern": str(item.get("autoPattern") or "").strip(),
@@ -514,7 +545,7 @@ def _merge_legacy_translate_actions(items: list[Any]) -> list[Any]:
         i
         for i, it in enumerate(items)
         if isinstance(it, dict)
-        and it.get("id") in _LEGACY_TRANSLATE_PROMPTS
+        and str(it.get("id")) in _LEGACY_TRANSLATE_PROMPTS
         and str(it.get("prompt") or "").strip() == _LEGACY_TRANSLATE_PROMPTS[str(it.get("id"))]
     ]
     if len(legacy_idx) < 2:
@@ -552,14 +583,14 @@ def _sanitize_selection_actions(items: Any) -> list[dict[str, Any]]:
             {
                 "id": aid,
                 "name": name,
-                "description": str(item.get("description") or "").replace("／", " / ").strip(),
-                "icon": str(item.get("icon") or "sparkles").strip(),
-                "presetId": str(item.get("presetId") or "translate").strip(),
+                "description": _name(item.get("description"), ""),
+                "icon": str(item.get("icon") or "").strip() or "sparkles",
+                "presetId": str(item.get("presetId") or "").strip() or "translate",
                 "outputMode": out_mode,
                 "prompt": str(item.get("prompt") or ""),
             }
         )
-    return cleaned or copy.deepcopy(DEFAULT_SELECTION_ACTIONS)
+    return _with_own_ids(cleaned) or copy.deepcopy(DEFAULT_SELECTION_ACTIONS)
 
 
 def _sanitize_disabled_tools(items: Any) -> list[str]:
@@ -590,11 +621,11 @@ def _sanitize_custom_plugins(items: Any) -> list[dict[str, Any]]:
             {
                 "id": str(item.get("id") or f"plug-{idx}-{cmd}"),
                 "cmd": cmd,
-                "name": str(item.get("name") or cmd).replace("／", " / ").strip(),
-                "description": str(item.get("description") or "").replace("／", " / ").strip(),
+                "name": _name(item.get("name"), cmd),
+                "description": _name(item.get("description"), ""),
                 "kind": kind,
                 "enabled": bool(item.get("enabled", True)),
-                "presetId": str(item.get("presetId") or "casual").strip(),
+                "presetId": str(item.get("presetId") or "").strip() or "casual",
                 "template": str(item.get("template") or ""),
                 "autoCopy": bool(item.get("autoCopy", True)),
             }
@@ -613,14 +644,24 @@ def _sanitize_window_dim(val: Any, min_v: int, max_v: int) -> int:
     return max(min_v, min(max_v, n))
 
 
+# Text and switches with no rule of their own: another type becomes the default.
+_PLAIN_KEYS = (
+    "hotkey", "translateHotkey", "switchHotkey", "captureHotkey", "defaultModel", "activePresetId",
+    *SECRET_KEYS, "alwaysOnTop", "hideOnBlur", "hideAfterCopy", "autoSpeakWord", "launchAtLogin",
+    "autoCleanConversations", "prewarmEnabled",
+)
+
+
 def _normalize(settings: dict[str, Any]) -> dict[str, Any]:
     """Coerce every field the app relies on. Shared by load and save so a hand-edited
     or half-written settings.json can never crash startup."""
     theme = settings.get("theme")
     if not isinstance(theme, str) or theme not in VALID_SKINS:
         settings["theme"] = "midnight"
-    if not isinstance(settings.get("defaultModel"), str):
-        settings["defaultModel"] = ""
+    for key in _PLAIN_KEYS:
+        default = DEFAULT_SETTINGS[key]
+        if not isinstance(settings.get(key), type(default)):
+            settings[key] = default
     settings["uiZoom"] = clamp_ui_zoom(settings.get("uiZoom", DEFAULT_UI_ZOOM))
     settings["scaleWindowWithZoom"] = bool(settings.get("scaleWindowWithZoom", True))
     motion = settings.get("motionLevel")
@@ -630,9 +671,7 @@ def _normalize(settings: dict[str, Any]) -> dict[str, Any]:
     settings["ambientEffects"] = settings.get("ambientEffects") is True
     settings["glassBackdrop"] = settings.get("glassBackdrop") is True
     settings["computerIntroSeen"] = settings.get("computerIntroSeen") is True
-    for key in ("switchHotkey", "captureHotkey"):
-        if not isinstance(settings.get(key), str):
-            settings[key] = DEFAULT_SETTINGS[key]
+    for key in ("hotkey", "translateHotkey", "switchHotkey", "captureHotkey"):
         settings[key] = settings[key].strip()[:64]
     settings["windowWidth"] = _sanitize_window_dim(settings.get("windowWidth", 0), 420, 3840)
     settings["windowHeight"] = _sanitize_window_dim(settings.get("windowHeight", 0), 340, 2160)
@@ -641,14 +680,14 @@ def _normalize(settings: dict[str, Any]) -> dict[str, Any]:
         settings["selectionActionMode"] = "tooltip"
     try:
         settings["idleReclaimMinutes"] = max(0, int(settings.get("idleReclaimMinutes", 30)))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):  # (Infinity is a number to json.loads)
         settings["idleReclaimMinutes"] = 30
     settings["saveHistory"] = bool(settings.get("saveHistory", True))
     settings["historySidebar"] = settings.get("historySidebar", True) is not False
     settings["notifyWhenDone"] = settings.get("notifyWhenDone", True) is not False
     try:
         settings["historyRetentionDays"] = min(3650, max(0, int(settings.get("historyRetentionDays", 30))))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         settings["historyRetentionDays"] = 30
     if "webShortcuts" in settings:
         settings["webShortcuts"] = _sanitize_web_shortcuts(settings.get("webShortcuts"))
@@ -762,7 +801,8 @@ def save_settings(settings: dict[str, Any]) -> dict[str, Any]:
         payload = json.dumps(on_disk, ensure_ascii=False, indent=2)
         tmp = path.with_name(f"settings.{os.getpid()}.{threading.get_ident()}.tmp")
         try:
-            with tmp.open("w", encoding="utf-8") as fh:
+            # (half an emoji, which UTF-8 cannot hold, is written as "?")
+            with tmp.open("w", encoding="utf-8", errors="replace") as fh:
                 fh.write(payload)
                 fh.flush()
                 # On the disk before it takes the old file's place: after a power cut the

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { WebShortcut } from '../../types'
-import { isRawHttpUrl, matchAutoPatternShortcut, resolveShortcutUrl } from '../webShortcuts'
+import { isRawHttpUrl, matchAutoPatternShortcut, resolveShortcutUrl, wellFormed } from '../webShortcuts'
 
 const sc = (over: Partial<WebShortcut>): WebShortcut => ({
   id: 'x',
@@ -49,5 +49,18 @@ describe('isRawHttpUrl', () => {
     expect(isRawHttpUrl('javascript:alert(1)')).toBe(false)
     expect(isRawHttpUrl('file:///C:/x')).toBe(false)
     expect(isRawHttpUrl('see https://example.com')).toBe(false)
+  })
+})
+
+describe('odd text in a query', () => {
+  const raw = { id: 'r', keyword: 'r', name: 'r', urlTemplate: 'https://a.b/{raw}', homeUrl: '', autoPattern: '' }
+
+  it('encodes text cut through an emoji instead of throwing', () => {
+    expect(wellFormed('a😀\ud83d')).toBe('a😀\ufffd')
+    expect(resolveShortcutUrl(raw, 'x\ud83d')).toBe('https://a.b/x%EF%BF%BD')
+  })
+
+  it('takes $& in a raw query as it is', () => {
+    expect(resolveShortcutUrl(raw, '$&1')).toBe('https://a.b/$&1')
   })
 })

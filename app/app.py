@@ -1468,13 +1468,13 @@ class FlitApp:
         ext = Path(suggested_name).suffix.lower()
         if ext not in EXPORT_FILE_TYPES:
             return {"ok": False, "error": "不能存成這種檔案類型"}
-        data = text.encode("utf-8")
+        data = text.encode("utf-8", errors="replace")
         if len(data) > MAX_EXPORT_BYTES:
             return {"ok": False, "error": "內容太大，無法匯出"}
         return self._write_export(suggested_name, data, ext)
 
     def export_settings(self) -> dict[str, Any]:
-        data = json.dumps(export_payload(self.settings), ensure_ascii=False, indent=2).encode("utf-8")
+        data = json.dumps(export_payload(self.settings), ensure_ascii=False, indent=2).encode("utf-8", errors="replace")
         return self._write_export(f"Flit-settings-{time.strftime('%Y%m%d')}.json", data, ".json")
 
     def import_settings(self) -> dict[str, Any]:

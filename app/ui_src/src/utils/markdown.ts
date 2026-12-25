@@ -2,6 +2,7 @@ import { Marked, type Token, type Tokens } from 'marked'
 import { TABLE_FILTER_MIN_ROWS } from './replyTable'
 import { chartable } from './replyChart'
 import { FOLD_MIN_LINES, LINE_NUMBERS_MIN, codeExtension, lineCount, lineNumbers } from './codeBlock'
+import { wellFormed } from './webShortcuts'
 // highlight.js core with the languages registered below, instead of its "common" build
 // (37) or the full import (190): a smaller single-file bundle. A block that names no
 // language is detected among AUTO_LANGUAGES only (detection tries every grammar it is
@@ -286,7 +287,7 @@ marked.use({
       const language = (lang || '').trim().split(/\s+/)[0]
       const highlighted = plainCode ? escapeHtml(text) : highlight(text, language)
       const displayLang = escapeHtml(language || 'text')
-      const encodedRaw = encodeURIComponent(text)
+      const encodedRaw = encodeURIComponent(wellFormed(text))
       const lines = lineCount(text)
       const gutter = lines >= LINE_NUMBERS_MIN ? ` data-ln="${lineNumbers(lines)}"` : ''
       const long = !plainCode && lines > FOLD_MIN_LINES

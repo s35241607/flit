@@ -109,7 +109,7 @@ def _rewrite(path: Path, records: list[dict[str, Any]]) -> None:
     tmp = path.with_name(f"{path.stem}.{threading.get_ident()}.tmp")
     try:
         tmp.write_text(
-            "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in records), encoding="utf-8"
+            "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in records), encoding="utf-8", errors="replace"
         )
         tmp.replace(path)
     except OSError:
@@ -170,7 +170,8 @@ def append(record: dict[str, Any]) -> bool:
     folder = history_dir()
     path = folder / f"{datetime.fromtimestamp(ts / 1000):%Y-%m}.jsonl"
     with _lock:
-        with path.open("a", encoding="utf-8") as fh:
+        # Half an emoji (text cut in the page or by another program) must not lose the turn.
+        with path.open("a", encoding="utf-8", errors="replace") as fh:
             fh.write(json.dumps(clean, ensure_ascii=False) + "\n")
         _invalidate_cache(path)
         known = _first_turns_known(folder)
