@@ -161,7 +161,10 @@ export function approvalFrom(payload: StreamEventPayload): PendingApproval | nul
     card: cardFrom(payload.card),
     labels: labelsOf(payload.labels),
     remember,
-    expiresAt: typeof payload.expiresAt === 'number' ? payload.expiresAt : Date.now() + 5 * 60_000,
+    expiresAt:
+      typeof payload.expiresAt === 'number' && Number.isFinite(payload.expiresAt)
+        ? payload.expiresAt
+        : Date.now() + 5 * 60_000,
   }
 }
 
@@ -215,10 +218,13 @@ export interface TextSegment {
   mark?: boolean
 }
 
-/** Three or more blank lines in a row, invisible and direction characters, or a long run
- *  of spaces on one line (in that order of preference). */
+/** Three or more blank lines in a row, invisible / control / direction / unusual space
+ *  characters, or a long run of spaces on one line (in that order of preference). The
+ *  full-width space (U+3000) and the no-break space (U+00A0) are everyday in Chinese
+ *  text: one of them is left as written, and they count as spaces in a run or a blank
+ *  line. */
 const HIDING =
-  /((?:^|(?<=\n))(?:[ \t\r]*\n){3,})|([­؜᠎​-‏‪-‮⁠-⁤⁦-⁩﻿])|([ \t]{80,})/g
+  /((?:^|(?<=\n))(?:[ \t\r\u00A0\u3000]*\n){3,})|([\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u00AD\u034F\u061C\u115F\u1160\u1680\u180E\u2000-\u200F\u2028-\u202F\u205F-\u2069\u2800\u3164\uFEFF\uFFA0\u{E0000}-\u{E007F}])|([ \t\u00A0\u3000]{80,})/gu
 
 /**
  * Card text with what would hide part of it made visible: invisible and direction

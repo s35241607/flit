@@ -132,6 +132,22 @@ def test_live_listing_shape_and_hwnd_check(tmp_path: Path) -> None:
     assert switcher.checked(123456789) == 0  # never listed
 
 
+def test_icons_are_read_again_from_the_window(tmp_path: Path, monkeypatch) -> None:
+    """The list shows the icon remembered for a window; the second call asks the window,
+    so one that changed since is not shown stale for as long as the window lives."""
+    switcher = WindowSwitcher(os.getpid(), tmp_path / "switcher_stats.json")
+    switcher._listed = {10: ("C:/a.exe", 111), 11: ("C:/b.exe", None)}
+    switcher._hwnd_hicon = {10: 111}
+    switcher._icons.put(("c:/a.exe", 111), "OLD")
+    handles = {10: 222, 11: 333}
+    monkeypatch.setattr(ws, "_icon_handle", lambda hwnd: handles[hwnd])
+    monkeypatch.setattr(ws, "_icon_data_url", lambda hicon, exe: f"ICON{hicon}")
+    assert switcher.icons([10, 11, 99, "x"]) == {"10": "ICON222", "11": "ICON333"}
+    assert switcher._hwnd_hicon == {10: 222, 11: 333}  # what the next listing shows at once
+    handles[10] = 111
+    assert switcher.icons([10]) == {"10": "OLD"}  # conversions stay cached by handle
+
+
 class _FakeWindow:
     """IsIconic / IsZoomed / ShowWindow of one window, minimized from maximized."""
 

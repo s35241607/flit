@@ -136,11 +136,15 @@ class SessionJob:
         owned = None
         if handle is None:
             owned = k32.OpenProcess(_PROCESS_SET_QUOTA | _PROCESS_TERMINATE | _PROCESS_SUSPEND_RESUME, False, proc.pid)
+            if not owned:
+                raise OSError(ctypes.get_last_error(), "OpenProcess failed")
             handle = owned
         try:
             with self._lock:
                 job = self._handle
-                if not job or not k32.AssignProcessToJobObject(job, int(handle)):
+                if not job:
+                    raise OSError(0, "Job object is closed")
+                if not k32.AssignProcessToJobObject(job, int(handle)):
                     raise OSError(ctypes.get_last_error(), "AssignProcessToJobObject failed")
             status = ntdll.NtResumeProcess(int(handle))
             if status != 0:
@@ -173,6 +177,12 @@ class SessionJob:
         if handle:
             k32.CloseHandle(handle)
 
+    def __del__(self) -> None:
+        try:
+            self.close()
+        except Exception:
+            pass
+
     @property
     def open(self) -> bool:
         return bool(self._handle)
@@ -188,5 +198,15 @@ def popen_in_job(cmd: list[str], job: SessionJob, creationflags: int = 0, **kwar
             proc.kill()
         except OSError:
             pass
+        try:
+            proc.wait(timeout=2)
+        except Exception:
+            pass
+        for pipe in (proc.stdin, proc.stdout, proc.stderr):
+            if pipe is not None:
+                try:
+                    pipe.close()
+                except OSError:
+                    pass
         raise
     return proc

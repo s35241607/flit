@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { Check, ChevronRight, Code2, Languages, Link2, Plus, Table2 } from 'lucide-vue-next'
 import {
   OUTPUT_COMPONENTS,
@@ -23,12 +23,19 @@ const ICONS: Record<OutputComponentId, typeof Table2> = {
 // Open for the time Settings is; most people read it once.
 const helpOpen = ref(false)
 
-function chipTitle(c: OutputComponent): string {
-  const state = snippetState(prompt.value, c)
-  if (state === 'on') return `從 Prompt 拿掉「${c.name}」這一行`
-  if (state === 'covered') return `Prompt 裡已經有${c.name}的寫法；再加一行標準寫法`
-  return `在 Prompt 最後加一行，請模型用${c.name}回覆`
-}
+const chipItems = computed(() => {
+  const text = prompt.value || ''
+  return OUTPUT_COMPONENTS.map((c) => {
+    const state = snippetState(text, c)
+    const title =
+      state === 'on'
+        ? `從 Prompt 拿掉「${c.name}」這一行`
+        : state === 'covered'
+          ? `Prompt 裡已經有${c.name}的寫法；再加一行標準寫法`
+          : `在 Prompt 最後加一行，請模型用${c.name}回覆`
+    return { c, state, title }
+  })
+})
 
 function toggle(c: OutputComponent) {
   prompt.value = toggleSnippet(prompt.value || '', c.snippet)
@@ -40,19 +47,19 @@ function toggle(c: OutputComponent) {
     <div class="pc-row">
       <span class="pc-label">回覆元件</span>
       <button
-        v-for="c in OUTPUT_COMPONENTS"
-        :key="c.id"
+        v-for="item in chipItems"
+        :key="item.c.id"
         type="button"
         class="pc-chip"
-        :class="snippetState(prompt || '', c)"
-        :aria-pressed="snippetState(prompt || '', c) === 'on'"
-        :title="chipTitle(c)"
-        @click="toggle(c)"
+        :class="item.state"
+        :aria-pressed="item.state === 'on'"
+        :title="item.title"
+        @click="toggle(item.c)"
       >
-        <Check v-if="snippetState(prompt || '', c) !== 'off'" :size="11" :stroke-width="2.5" />
+        <Check v-if="item.state !== 'off'" :size="11" :stroke-width="2.5" />
         <Plus v-else :size="11" :stroke-width="2.5" />
-        <component :is="ICONS[c.id]" :size="12" />
-        <span>{{ c.name }}</span>
+        <component :is="ICONS[item.c.id]" :size="12" />
+        <span>{{ item.c.name }}</span>
       </button>
       <button
         type="button"

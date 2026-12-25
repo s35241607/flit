@@ -41,6 +41,8 @@ export interface SettingsContext {
   savedPresetIds: ComputedRef<Set<string>>
   /** The host saved a preset's work folder at once (outside the draft's save / cancel). */
   workFolderPicked: (presetId: string, folder: string) => void
+  /** All saved history was cleared from Settings → General. */
+  historyCleared: () => void
 }
 
 const SETTINGS_CONTEXT: InjectionKey<SettingsContext> = Symbol('settings-context')

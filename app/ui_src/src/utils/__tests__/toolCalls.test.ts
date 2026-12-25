@@ -157,6 +157,16 @@ describe('approval card safety', () => {
     expect(revealText(code)).toEqual([{ text: code }])
     expect(revealText('')).toEqual([])
     expect(shown('npm test && echo ok')).toBe('npm test && echo ok')
+    // Full-width and no-break spaces are ordinary in Chinese text and in prices.
+    expect(shown('　第一段\n　第二段，NT$ 300')).toBe('　第一段\n　第二段，NT$ 300')
+  })
+
+  it('shows control, tag and unusual space characters, and long runs of any space', () => {
+    expect(shown('Get-Date\u0008\u001b[2K')).toBe('Get-Date[<U+0008>][<U+001B>][2K')
+    expect(shown('a bㅤc')).toBe('a[<U+2003>]b[<U+3164>]c')
+    expect(shown('ok\u{e0041}')).toBe('ok[<U+E0041>]')
+    expect(shown('echo a' + '　'.repeat(90) + '; rm b')).toBe('echo a[⋯ 90 個空白 ⋯]; rm b')
+    expect(shown('a\n　\n \n \nb')).toBe('a\n[⋯ 3 行空白 ⋯]\nb')
   })
 
   it('never returns markup: text stays text', () => {

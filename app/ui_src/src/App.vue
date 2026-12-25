@@ -145,6 +145,7 @@ const {
   handleDragOver,
   handleDrop,
   removePendingImage,
+  clearPendingImages,
 } = useImageAttachments({ showToast, focusInput })
 const isMultiline = ref(false)
 const showSettings = ref(false)
@@ -596,10 +597,6 @@ watch(
   },
   { immediate: true }
 )
-watch(
-  () => isStreaming.value && effectiveMotion.value === 'full',
-  (on) => (on ? framePacer.start() : framePacer.stop())
-)
 // The same graphics also drop backdrop blurs (main.css): without the GPU, each one
 // blurs everything behind it again on the CPU whenever anything there changes.
 watch(
@@ -641,6 +638,13 @@ function handleWindowFocus() {
 function handleWindowBlur() {
   windowFocused.value = false
 }
+// Frame pacing is sampled only with the window in front: behind another window (a
+// hidden one has no focus either) the frame loop would run for as long as the reply
+// streams, measuring nothing.
+watch(
+  () => isStreaming.value && effectiveMotion.value === 'full' && windowFocused.value,
+  (on) => (on ? framePacer.start() : framePacer.stop())
+)
 
 function handlePreviewAmbience(on: boolean) {
   ambiencePreview.value = on
@@ -835,7 +839,10 @@ function selectModel(slug: string, toastMsg = '已切換模型') {
   const pid = activePreset.value?.id || ''
   modelOverrideByPreset[pid] = slug
   warmStateByPreset[pid] = 'idle'
-  void callApi('clear_session', pid)
+  // The conversation stays: the host ends the idle process and the next turn replays
+  // the transcript into the new model (clear_session here made the engine forget a
+  // chat that was still on screen).
+  void callApi('switch_model', pid, slug)
   showToast(toastMsg)
 }
 
@@ -1155,7 +1162,7 @@ async function handleClear() {
   warmStateByPreset[pid] = 'idle'
   delete conversationIdByPreset[pid]
   inputText.value = ''
-  pendingImages.value = []
+  clearPendingImages()
   resizeTextarea()
   await callApi('clear_session', pid)
   showToast(`已清空「${activePreset.value.name}」`)
@@ -1234,6 +1241,23 @@ async function loadResumeCandidates() {
   const next: Record<string, HistoryRow> = {}
   for (const row of rows) if (row.preset && !next[row.preset]) next[row.preset] = row // newest first
   lastConvByPreset.value = next
+}
+
+/** A saved conversation was deleted in the sidebar. A chat from it that is still on
+ *  screen starts a new saved conversation with its next turn (it would write the deleted
+ *  one back otherwise), and the empty state stops offering it. */
+function handleHistoryDeleted(conv: string) {
+  for (const pid of Object.keys(conversationIdByPreset)) {
+    if (conversationIdByPreset[pid] === conv) delete conversationIdByPreset[pid]
+  }
+  void loadResumeCandidates()
+}
+
+/** 清除全部紀錄 in Settings: nothing saved is left to continue or to list. */
+function handleHistoryCleared() {
+  for (const pid of Object.keys(conversationIdByPreset)) delete conversationIdByPreset[pid]
+  lastConvByPreset.value = {}
+  historyPanelRef.value?.refresh()
 }
 
 /** Saved conversation offered in the active preset's empty state, if any. */
@@ -1354,8 +1378,23 @@ async function openExternalUrl(url: string, label = '網頁') {
   }
 }
 
-function appendLocalToolCard(userLabel: string, result: LocalToolResult) {
-  const pid = activePreset.value.id
+/** `presetId` when it is known and still exists, else the preset on screen. */
+function targetPresetId(presetId?: string): string {
+  return presetId && settings.value.presets.some((p) => p.id === presetId) ? presetId : activePreset.value.id
+}
+
+function modelSlugOf(pid: string): string {
+  return (
+    modelOverrideByPreset[pid] ||
+    settings.value.presets.find((p) => p.id === pid)?.model ||
+    settings.value.defaultModel
+  )
+}
+
+// `presetId`: the preset a plugin was started from (it may run for seconds, and the
+// user may have moved to another preset by the time its card arrives).
+function appendLocalToolCard(userLabel: string, result: LocalToolResult, presetId?: string) {
+  const pid = targetPresetId(presetId)
   if (!messagesByPreset[pid]) messagesByPreset[pid] = []
   messagesByPreset[pid].push(
     {
@@ -1373,7 +1412,7 @@ function appendLocalToolCard(userLabel: string, result: LocalToolResult) {
       timestamp: Date.now(),
     }
   )
-  scrollToBottom(true)
+  if (pid === activePreset.value.id) scrollToBottom(true)
 }
 
 async function handleInstantOpen(s: InstantSuggestion) {
@@ -1410,6 +1449,22 @@ async function handleReloadPlugins() {
 }
 
 
+/**
+ * Attachments stay in memory as base64 data URLs (up to 5 x 20 MB a message). Only the
+ * newest exchange can be sent again, so once another message follows, an earlier one
+ * keeps what it shows: an image's thumbnail, and of any other file its name without
+ * the data. Like a turn restored from history, it can then no longer be regenerated.
+ */
+function releaseSentAttachments(list: ChatMessage[]) {
+  for (const m of list) {
+    if (m.role !== 'user' || !m.images?.length) continue
+    if (m.request?.images?.length) m.request = undefined
+    if (m.images.some((a) => (a.kind ?? 'image') !== 'image' && a.dataUrl)) {
+      m.images = m.images.map((a) => ((a.kind ?? 'image') === 'image' ? a : { ...a, dataUrl: '' }))
+    }
+  }
+}
+
 // The composer's placeholder waits until the sent text has flown off (it would show
 // through the departing text) and then fades in.
 const composerSent = ref(false)
@@ -1417,7 +1472,7 @@ let composerSentTimer = 0
 
 async function handleSend(
   prefill?: string,
-  options?: { displayContent?: string; actionLabel?: string; images?: ImageAttachment[] }
+  options?: { displayContent?: string; actionLabel?: string; images?: ImageAttachment[]; presetId?: string }
 ) {
   // "/w …" is the window switcher's search box, never a message (e.g. the send button).
   if (prefill === undefined && windowSwitcher.active.value) {
@@ -1460,7 +1515,9 @@ async function handleSend(
     pendingSelection.value = ''
   }
 
-  const pid = activePreset.value.id
+  // A prompt plugin names its preset: the turn goes there even when the preset on screen
+  // changed before this ran.
+  const pid = targetPresetId(options?.presetId)
   if (streamingByPreset[pid]) return
 
   const effectiveText =
@@ -1524,11 +1581,12 @@ async function handleSend(
     window.clearTimeout(composerSentTimer)
     composerSentTimer = window.setTimeout(() => (composerSent.value = false), 320)
   }
+  releaseSentAttachments(messagesByPreset[pid])
   messagesByPreset[pid].push(userMsg, assistantMsg)
   streamingByPreset[pid] = true
   needsLogin.value = false
   inputText.value = ''
-  pendingImages.value = []
+  clearPendingImages() // (a file still being read no longer joins the next message)
   resizeTextarea()
   scrollToBottom(true)
 
@@ -1546,7 +1604,7 @@ async function handleSend(
       pid,
       assistantMsgId,
       effectiveText,
-      activeModelSlug.value,
+      modelSlugOf(pid),
       attached
     )
     if (!res.ok) {
@@ -1746,6 +1804,14 @@ function handleStreamEvent(payload: StreamEventPayload) {
   }
   if (payload.type === 'plugins') {
     if (Array.isArray(payload.plugins)) externalPlugins.value = payload.plugins
+    return
+  }
+  if (payload.type === 'hotkeys') {
+    // The hotkeys finished registering after the page had read its first state (which
+    // then said nothing about a key another program holds).
+    hotkeyError.value = payload.hotkeyError ?? null
+    translateHotkeyError.value = payload.translateHotkeyError ?? null
+    switchHotkeyError.value = payload.switchHotkeyError ?? null
     return
   }
   const pid = payload.presetId
@@ -2148,10 +2214,15 @@ function handleEditMessage(userId: string) {
   const msg = currentMessages.value.find((m) => m.id === userId)
   if (!msg) return
   inputText.value = msg.content
-  if (msg.images?.length) pendingImages.value = [...msg.images]
+  const kept = (msg.images ?? []).filter((a) => a.dataUrl)
+  if (kept.length) pendingImages.value = kept
   resizeTextarea()
   focusInput()
-  showToast('已放回輸入框，修改後按 Enter 送出')
+  showToast(
+    kept.length < (msg.images?.length ?? 0)
+      ? '已放回輸入框；較早訊息的附加檔案請重新加入'
+      : '已放回輸入框，修改後按 Enter 送出'
+  )
 }
 
 async function handleHide() {
@@ -2706,6 +2777,7 @@ onUnmounted(() => {
             @open="openHistoryConversation"
             @new="handleClear"
             @export="exportHistoryConversation"
+            @deleted="handleHistoryDeleted"
           />
         </aside>
       </transition>
@@ -3379,6 +3451,7 @@ onUnmounted(() => {
       @reload-plugins="handleReloadPlugins"
       @refresh-models="handleRefreshModels"
       @work-folder-picked="applyWorkFolder"
+      @history-cleared="handleHistoryCleared"
     />
   </div>
 </template>

@@ -15,6 +15,7 @@ const TEXT_EXTENSIONS = new Set([
   'bat', 'cmd', 'sql', 'graphql', 'gql', 'proto', 'gradle', 'tf', 'hcl', 'dockerfile', 'makefile',
   'env', 'gitignore', 'editorconfig', 'diff', 'patch', 'tex', 'rst', 'adoc',
 ])
+const IMAGE_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'ico', 'avif', 'heic', 'heif'])
 const AUDIO_EXTENSIONS = new Set(['mp3', 'wav', 'm4a', 'aac', 'flac', 'ogg', 'opus', 'aiff', 'weba'])
 const VIDEO_EXTENSIONS = new Set(['mp4', 'mov', 'webm', 'mpeg', 'mpg', 'avi', 'wmv', 'flv', '3gp', 'mkv'])
 const OFFICE_EXTENSIONS = new Set(['doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'odt', 'ods', 'odp', 'rtf', 'pages', 'numbers', 'key'])
@@ -47,7 +48,7 @@ function extOf(name: string): string {
 export function detectAttachmentKind(file: File): AttachmentKind | 'office' | null {
   const type = (file.type || '').toLowerCase()
   const ext = extOf(file.name || '')
-  if (type.startsWith('image/')) return 'image'
+  if (type.startsWith('image/') || IMAGE_EXTENSIONS.has(ext)) return 'image'
   if (type === 'application/pdf' || ext === 'pdf') return 'pdf'
   if (type.startsWith('audio/') || AUDIO_EXTENSIONS.has(ext)) return 'audio'
   if (type.startsWith('video/') || VIDEO_EXTENSIONS.has(ext)) return 'video'
@@ -90,9 +91,9 @@ export function useImageAttachments(opts: {
     focusInput()
   }
 
-  // The native file picker steals focus; tell the host so hide-on-blur doesn't
-  // close the window while the user is choosing a file.
-  function openFilePicker() {
+  // The native file picker steals focus; tell the host first so hide-on-blur is already
+  // suspended before the dialog opens.
+  async function openFilePicker() {
     const input = fileInputRef.value
     if (!input) return
     let finished = false
@@ -105,7 +106,7 @@ export function useImageAttachments(opts: {
       void callApi('set_file_dialog_open', false)
       focusInput()
     }
-    void callApi('set_file_dialog_open', true)
+    await callApi('set_file_dialog_open', true)
     input.addEventListener('cancel', done)
     input.addEventListener('change', done)
     window.addEventListener('focus', done)
@@ -113,6 +114,12 @@ export function useImageAttachments(opts: {
   }
 
   let reading = 0
+  let attachGen = 0
+
+  function clearPendingImages() {
+    attachGen++
+    pendingImages.value = []
+  }
 
   function addFile(file: File) {
     const kind = detectAttachmentKind(file)
@@ -134,13 +141,17 @@ export function useImageAttachments(opts: {
       showToast(`「${file.name}」超過 ${formatBytes(MAX_ATTACHMENT_BYTES)} 上限`)
       return
     }
+    const gen = attachGen
     const reader = new FileReader()
     reading++
     reader.onloadend = () => {
       reading--
     }
-    reader.onerror = () => showToast(`無法讀取「${file.name}」`)
+    reader.onerror = () => {
+      if (gen === attachGen) showToast(`無法讀取「${file.name}」`)
+    }
     reader.onload = () => {
+      if (gen !== attachGen) return // cleared or sent while file was still reading
       let dataUrl = String(reader.result || '')
       if (!dataUrl) return
       // Unknown text types (e.g. .vue / .ps1) come through as an empty or octet mime.
@@ -208,5 +219,6 @@ export function useImageAttachments(opts: {
     handleDragOver,
     handleDrop,
     removePendingImage,
+    clearPendingImages,
   }
 }

@@ -227,6 +227,9 @@ def path_form(path: str | Path) -> tuple[str, str]:
     # A colon anywhere but after a drive letter names a stream (file:x, dir::$INDEX_ALLOCATION).
     if ":" in t[2:] or (":" in t[:2] and not re.match(r"[a-zA-Z]:", t)):
         return PATH_HIDDEN, text
+    # Drive-relative path (C:foo without a slash) depends on a hidden per-drive cwd.
+    if re.match(r"^[a-zA-Z]:(?![\\/]|$)", t):
+        return PATH_HIDDEN, text
     for part in t.split("\\"):
         name = part.rstrip(". ")
         short = _SHORT_NAME.fullmatch(name) and len(name.partition(".")[0]) <= 8
@@ -235,28 +238,55 @@ def path_form(path: str | Path) -> tuple[str, str]:
     return form, t
 
 
+def _strip_extended(text: str) -> str:
+    low = text.lower()
+    if low.startswith(("\\\\?\\unc\\", "\\??\\unc\\", "\\\\.\\unc\\")):
+        return "\\\\" + text[8:]
+    if low.startswith(("\\\\?\\", "\\\\.\\", "\\??\\")):
+        rest = text[4:]
+        if re.match(r"[a-z]:(\\|$)", rest.lower()):
+            return rest
+    return text
+
+
 def _fold(text: str) -> str:
-    return str(PureWindowsPath(text)).replace("/", "\\").rstrip("\\").lower()
+    cleaned = _strip_extended(text)
+    raw = str(PureWindowsPath(cleaned)).replace("/", "\\").rstrip("\\").lower()
+    if not raw:
+        return ""
+    prefix = "\\\\" if raw.startswith("\\\\") else ""
+    body = raw[2:] if prefix else raw
+    parts: list[str] = []
+    for idx, part in enumerate(body.split("\\")):
+        if part in ("", ".", "..") or (idx == 0 and not prefix and len(part) == 2 and part[1] == ":"):
+            parts.append(part)
+        else:
+            # Windows strips trailing dots and spaces from path components when opening.
+            stripped = part.rstrip(". ")
+            parts.append(stripped if stripped else part)
+    return prefix + "\\".join(parts)
 
 
-def _norm(path: str | Path) -> str:
+def _norm(path: str | Path, expand: bool = True) -> str:
     """Absolute, links resolved, case- and separator-folded (Windows rules). Another
-    computer's share or a hidden form is only folded: it is never opened."""
+    computer's share or a hidden form is only folded: it is never opened. ``expand``
+    off reads ``%VAR%`` and ``~`` as the names they are written as (see _readings)."""
     text = str(path or "").strip().strip('"')
     if not text:
         return ""
     form, plain = path_form(text)
     if form in (PATH_REMOTE, PATH_HIDDEN):
         return _fold(text)
+    if expand:
+        try:
+            expanded = os.path.expanduser(os.path.expandvars(plain))
+        except (OSError, ValueError):
+            return _fold(plain)
+        form, plain = path_form(expanded)  # a variable may hold a share (%LOGONSERVER%)
+        if form in (PATH_REMOTE, PATH_HIDDEN):
+            return _fold(expanded)
     try:
-        expanded = os.path.expanduser(os.path.expandvars(plain))
-    except (OSError, ValueError):
-        return _fold(plain)
-    form, plain = path_form(expanded)  # a variable may hold a share (%LOGONSERVER%)
-    if form in (PATH_REMOTE, PATH_HIDDEN):
-        return _fold(expanded)
-    try:
-        plain = os.path.realpath(plain)
+        plain = _strip_extended(os.path.realpath(plain))
     except (OSError, ValueError):
         pass
     return _fold(plain)
@@ -270,7 +300,7 @@ def _within(path: str, root: str) -> bool:
 # command is checked two or three times: the folded list is kept for a short while, per
 # environment (tests and a changed data folder get a fresh one).
 _PROTECTED_TTL_S = 30.0
-_protected_cache: tuple[str, float, tuple[str, ...], tuple[str, ...]] | None = None
+_protected_cache: tuple[str, float, tuple[str, ...], tuple[str, ...], str] | None = None
 
 
 def _environment_key() -> tuple[str, ...]:
@@ -279,17 +309,24 @@ def _environment_key() -> tuple[str, ...]:
     return tuple(os.environ.get(n, "") for n in names)
 
 
-def _protected() -> tuple[tuple[str, ...], tuple[str, ...]]:
-    """protected_dirs() and protected_files(), folded."""
+def _protected_state() -> tuple[tuple[str, ...], tuple[str, ...], str]:
     global _protected_cache
     key = "\x00".join(_environment_key())
     now = time.monotonic()
     cached = _protected_cache
     if cached is not None and cached[0] == key and now - cached[1] < _PROTECTED_TTL_S:
-        return cached[2], cached[3]
+        return cached[2], cached[3], cached[4]
     dirs = tuple(dict.fromkeys(n for n in (_norm(d) for d in protected_dirs()) if n))
     files = tuple(dict.fromkeys(n for n in (_norm(f) for f in protected_files()) if n))
-    _protected_cache = (key, now, dirs, files)
+    data = _data_dir()
+    data_root = _norm(data) if data is not None else ""
+    _protected_cache = (key, now, dirs, files, data_root)
+    return dirs, files, data_root
+
+
+def _protected() -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """protected_dirs() and protected_files(), folded."""
+    dirs, files, _ = _protected_state()
     return dirs, files
 
 
@@ -306,15 +343,14 @@ def warm_cache() -> None:
 def _in_data_dir(target: str) -> bool:
     """Flit's data folder, all of it but the attachment scratch folder (a file created
     there after the list above was made is covered too)."""
-    data = _data_dir()
-    if data is None:
+    _, _, root = _protected_state()
+    if not root:
         return False
-    root = _norm(data)
     return _within(target, root) and not _within(target, root + "\\" + _DATA_KEEP_OPEN)
 
 
-def is_protected_path(path: str | Path) -> bool:
-    target = _norm(path)
+def is_protected_path(path: str | Path, expand: bool = True) -> bool:
+    target = _norm(path, expand)
     if not target:
         return False
     dirs, files = _protected()
@@ -328,8 +364,8 @@ def same_path(a: str | Path, b: str | Path) -> bool:
     return bool(str(a or "").strip()) and _norm(a) == _norm(b)
 
 
-def is_inside(path: str | Path, folders: list[str]) -> bool:
-    target = _norm(path)
+def is_inside(path: str | Path, folders: list[str], expand: bool = True) -> bool:
+    target = _norm(path, expand)
     return any(_within(target, _norm(f)) for f in folders if f)
 
 
@@ -351,24 +387,36 @@ _DENY_COMMANDS = (
 )
 
 
-def deny_rules() -> list[str]:
+def deny_rules(read_only: bool = False) -> list[str]:
     """``permissions.deny`` for the CLI: reading or changing a protected location, and
-    the cmdlets above. Deny rules win over the attachment folder passed with --add-dir."""
+    the cmdlets above. Deny rules win over the attachment folder passed with --add-dir.
+    When ``read_only`` is True, only ``Read(...)`` rules are emitted."""
     rules: list[str] = []
     home = _home()
     for d in _HOME_DIRS:
-        rules += [f"Read(~/{d}/**)", f"Edit(~/{d}/**)"]
+        rules.append(f"Read(~/{d}/**)")
+        if not read_only:
+            rules.append(f"Edit(~/{d}/**)")
     for f in _HOME_FILES:
-        rules += [f"Read(~/{f})", f"Edit(~/{f})"]
+        rules.append(f"Read(~/{f})")
+        if not read_only:
+            rules.append(f"Edit(~/{f})")
     as_home = {_fold(str(home / h)) for h in _HOME_DIRS}
     for d in protected_dirs():
         if _fold(str(d)) in as_home:
             continue  # already written as ~/...
-        is_file = d.is_file() or d.suffix.lower() in (".json", ".log")
+        try:
+            is_file = d.is_file()
+        except OSError:
+            is_file = False
+        is_file = is_file or d.suffix.lower() in (".json", ".log")
         pattern = _rule_path(d) if is_file else _rule_path(d) + "/**"
-        rules += [f"Read({pattern})", f"Edit({pattern})"]
-    rules += [f"PowerShell({c} *)" for c in _DENY_COMMANDS]
-    rules += [f"PowerShell({c})" for c in _DENY_COMMANDS]
+        rules.append(f"Read({pattern})")
+        if not read_only:
+            rules.append(f"Edit({pattern})")
+    if not read_only:
+        rules += [f"PowerShell({c} *)" for c in _DENY_COMMANDS]
+        rules += [f"PowerShell({c})" for c in _DENY_COMMANDS]
     seen: set[str] = set()
     return [r for r in rules if not (r in seen or seen.add(r))]
 
@@ -392,7 +440,7 @@ def validate_work_folder(path: str | Path) -> tuple[str, str]:
         p = Path(raw)
         if not p.is_absolute() or not p.is_dir():
             return "", "找不到這個資料夾"
-        resolved = Path(os.path.realpath(p))
+        resolved = Path(_strip_extended(os.path.realpath(p)))
     except (OSError, ValueError):
         return "", "找不到這個資料夾"
     if str(resolved).startswith("\\\\"):
@@ -470,9 +518,10 @@ _BLOCK_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
         # `& ('pw'+'sh')`, `& (gcm pw*sh)`. What runs is not on the card.
         r"(^|[;|{(]|&&|\|\|)\s*[&.]\s*[($]")),
     (BLOCK_NESTED, re.compile(
-        # Bare (`cmd /c`), called (`& pwsh`), quoted or by path (`C:\...\pwsh.exe`).
+        # Bare (`cmd /c`), called (`& pwsh`), quoted or by path (`C:\...\pwsh.exe`),
+        # or passed as a process-start argument (`::Start('cmd','/c ...')`).
         r"(^|[\s;|&({,\\/])(&\s*)?['\"]?(cmd|powershell|pwsh|wsl|bash|sh|conhost)(\.exe)?['\"]?"
-        r"(?=$|[\s;|&)}])|\$\{?env:comspec\b|%comspec%")),
+        r"(?=$|[\s;|&)},])|\$\{?env:comspec\b|%comspec%")),
     (BLOCK_LOLBIN, re.compile(
         r"\b(mshta|rundll32|regsvr32|certutil|bitsadmin|wscript|cscript|installutil|regasm|regsvcs|"
         r"cmstp|odbcconf|forfiles|pcalua|msxsl|mavinject)(\.exe)?\b")),
@@ -512,12 +561,23 @@ _SENSITIVE_TEXT = re.compile(
     r"[\\/](google[\\/]chrome|microsoft[\\/]edge|bravesoftware[\\/]brave-browser|vivaldi)[\\/]user data\b|"
     r"[\\/]mozilla[\\/]firefox[\\/]|[\\/]opera software[\\/]|start menu[\\/]programs[\\/]startup\b|"
     r"\bshell:(common )?startup\b|getfolderpath[^)]*startup|specialfolder\]\s*::\s*(common)?startup\b|"
-    r"\$profile\b|[\\/](windows)?powershell[\\/][^\\/\s'\"]*profile[^\\/\s'\"]*\.ps1\b|programs[\\/]flit\b"
+    r"\$profile\b|[\\/](windows)?powershell[\\/][^\\/\s'\"]*profile[^\\/\s'\"]*\.ps1\b|"
+    r"programs[\\/]flit\b|(?:appdata[\\/]local|\$\{?env:localappdata\}?|%localappdata%)[\\/]flit\b"
 )
 
 # git options that make git run a command of its own (core.fsmonitor, core.sshCommand,
-# an alias starting with !). Case matters: `git -C dir` only changes directory.
-_GIT_RUNS_CONFIG = re.compile(r"\bgit(\.exe)?['\"]?\s+(-c\s|--config-env\b|--exec-path\b)")
+# an alias starting with !). Case matters for -c vs -C (`git -C dir` only changes dir).
+_GIT_ARG = r"""(?:"[^"]*"|'[^']*'|\S+)"""  # a value, quoted (`-C "my repo"`) or bare
+_GIT_GLOBAL_OPT = (
+    rf"(?:(?:-C|--git-dir|--work-tree|--namespace|--super-prefix|--list-cmds)\s+{_GIT_ARG}"
+    rf"|--(?:git-dir|work-tree|namespace|super-prefix|list-cmds)={_GIT_ARG}"
+    r"|-C[^\s-]\S*|-p|-P|--paginate|--no-pager|--bare|--no-replace-objects|--literal-pathspecs"
+    r"|--glob-pathspecs|--noglob-pathspecs|--icase-pathspecs|--no-optional-locks)"
+)
+_GIT_RUNS_CONFIG = re.compile(
+    rf"\b(?i:git(?:\.exe)?)['\"]?(?:\s+{_GIT_GLOBAL_OPT})*\s+"
+    r"(?:-c(?:\s|[^\s-]\S*=)|--(?i:config-env)\b|--(?i:exec-path)\b)"
+)
 
 _LABEL_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     (LABEL_NETWORK, re.compile(
@@ -611,14 +671,41 @@ def _file_path(tool_input: dict[str, Any]) -> str:
     return _str(tool_input.get("file_path") or tool_input.get("path") or "")
 
 
-def _absolute(path: str, work_folder: str) -> str:
-    """A tool's path as the CLI reads it: relative paths start at the work folder."""
-    if not path:
-        return ""
+def _expand_user_env(path: str) -> str:
+    try:
+        return os.path.expanduser(os.path.expandvars(path))
+    except (OSError, ValueError):
+        return path
+
+
+def _from_folder(path: str, work_folder: str) -> str:
+    """Relative paths start at the work folder (the CLI's cwd)."""
     try:
         return path if Path(path).is_absolute() else str(Path(work_folder or ".") / path)
     except (OSError, ValueError):
         return path
+
+
+def _absolute(path: str, work_folder: str) -> str:
+    """A tool's path with ~ / %VAR% expanded, relative paths starting at the work folder
+    (what a card shows: the reading that reaches furthest)."""
+    if not path:
+        return ""
+    return _from_folder(_expand_user_env(path), work_folder)
+
+
+def _readings(path: str, work_folder: str) -> list[tuple[str, bool]]:
+    """The absolute paths a tool's path may stand for, as ``(path, expand)``: as written
+    (``expand`` off: `%VAR%` and `~` are names), and with ~ / %VAR% expanded. Which one
+    the CLI opens depends on the tool and the CLI's version (`~` is expanded, a variable
+    usually is not), so a request is judged on both: `~/.ssh/id_rsa` as written is a file
+    inside the work folder, expanded it is the user's key."""
+    if not path:
+        return []
+    expanded = _expand_user_env(path)
+    if expanded == path:
+        return [(_from_folder(path, work_folder), True)]
+    return [(_from_folder(path, work_folder), False), (_from_folder(expanded, work_folder), True)]
 
 
 def evaluate(
@@ -641,23 +728,28 @@ def evaluate(
     raw = _file_path(tool_input)
     if not raw.strip() and tool_name not in ("Glob", "Grep"):  # those two default to the folder
         return Verdict(True, BLOCK_MALFORMED)
-    if any(p and path_form(p)[0] in (PATH_REMOTE, PATH_HIDDEN) for p in (raw, _str(blocked_path))):
+    # Judged as written and with ~ / %VAR% expanded (see _readings): a variable may hold
+    # a share (%LOGONSERVER%) or a hidden form, and either reading may be the one opened.
+    blocked = _str(blocked_path)
+    written = [p for p in (raw, blocked) if p]
+    spelled = written + [e for e in (_expand_user_env(p) for p in written) if e not in written]
+    if any(path_form(p)[0] in (PATH_REMOTE, PATH_HIDDEN) for p in spelled):
         return Verdict(True, BLOCK_PATH_FORM)
-    path = _absolute(raw, work_folder)
-    if (path and is_protected_path(path)) or (blocked_path and is_protected_path(blocked_path)):
+    paths = _readings(raw, work_folder)
+    if any(is_protected_path(p, expand) for p, expand in paths + _readings(blocked, work_folder)):
         return Verdict(True, BLOCK_SENSITIVE)
     labels: list[str] = []
-    if blocked_path or (path and not is_inside(path, [work_folder])):
+    if blocked_path or any(not is_inside(p, [work_folder], expand) for p, expand in paths):
         labels.append(LABEL_OUTSIDE)
-    if tool_name in FILE_WRITE_TOOLS and path and is_config_file(path, work_folder):
+    if tool_name in FILE_WRITE_TOOLS and any(is_config_file(p, work_folder, expand) for p, expand in paths):
         labels.append(LABEL_CONFIG)
     return Verdict(False, "", tuple(labels))
 
 
-def is_config_file(path: str, work_folder: str) -> bool:
+def is_config_file(path: str, work_folder: str, expand: bool = True) -> bool:
     """A configuration or autorun file (see _CONFIG_NAMES), judged on the path as written
     and on where it really leads: `.GIT\\config`, a link or a short name all count."""
-    target = _norm(path)
+    target = _norm(path, expand)
     folder = _norm(work_folder)
     resolved = target[len(folder) + 1:] if folder and target.startswith(folder + "\\") else target
     as_written = _display_path(path, work_folder).replace("/", "\\").lower()
@@ -686,7 +778,7 @@ def _display_path(path: str, work_folder: str) -> str:
     if not path:
         return ""
     try:
-        full = Path(path) if Path(path).is_absolute() else Path(work_folder) / path
+        full = Path(_absolute(path, work_folder))
         rel = os.path.relpath(full, work_folder) if work_folder and is_inside(full, [work_folder]) else str(full)
     except (OSError, ValueError):
         return path
@@ -741,8 +833,10 @@ def describe(tool_name: str, tool_input: dict[str, Any], work_folder: str) -> di
             card["exists"] = False
             if path_form(path)[0] in (PATH_PLAIN, PATH_LOCAL):  # never opens a share
                 try:
-                    full = Path(path) if Path(path).is_absolute() else Path(work_folder) / path
-                    card["exists"] = full.exists()
+                    expanded = _expand_user_env(path)
+                    if path_form(expanded)[0] in (PATH_PLAIN, PATH_LOCAL):
+                        full = Path(_absolute(expanded, work_folder))
+                        card["exists"] = full.exists()
                 except (OSError, ValueError):
                     pass
         elif tool_name == "Edit":

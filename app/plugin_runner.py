@@ -34,7 +34,7 @@ def main() -> int:
         if not isinstance(meta, dict) or not callable(getattr(mod, "run", None)):
             raise ValueError("需定義 PLUGIN dict 與 run(arg) 函式")
         if mode == "meta":
-            result: dict = {"ok": True, "meta": {k: str(v) for k, v in meta.items()}}
+            result: dict = {"ok": True, "meta": {k: ("" if v is None else str(v)) for k, v in meta.items()}}
         else:
             out = mod.run(sys.argv[3] if len(sys.argv) > 3 else "")
             result = {"ok": True, "name": str(meta.get("name") or ""), "out": out}

@@ -98,23 +98,37 @@ function endArrival(e: AnimationEvent) {
   }
 }
 
+let flyFrame = 0
+let flyFallback = 0
+let cancelFly: (() => void) | null = null
+
 onMounted(() => {
   if (arrival?.kind !== 'fly') return
   // A page that runs no frames (an occluded window) would keep the bubble hidden: after
   // a moment it is shown without the flight.
-  const fallback = window.setTimeout(() => {
-    cancelAnimationFrame(frame)
+  flyFallback = window.setTimeout(() => {
+    cancelAnimationFrame(flyFrame)
     flying.value = false
   }, 200)
   // After the chat has scrolled to the new bubble, before the first frame shows it.
-  const frame = requestAnimationFrame(() => {
-    window.clearTimeout(fallback)
+  flyFrame = requestAnimationFrame(() => {
+    window.clearTimeout(flyFallback)
     if (!pillRef.value || !userTextRef.value || !fullMotion()) {
       flying.value = false
       return
     }
-    flyFromComposer(pillRef.value, userTextRef.value, arrival.from, () => (flying.value = false))
+    cancelFly = flyFromComposer(pillRef.value, userTextRef.value, arrival.from, () => {
+      cancelFly = null
+      flying.value = false
+    })
   })
+})
+
+onUnmounted(() => {
+  window.clearTimeout(flyFallback)
+  cancelAnimationFrame(flyFrame)
+  cancelFly?.()
+  cancelFly = null
 })
 
 // Long pasted user messages fold to a few lines until expanded.
@@ -215,17 +229,30 @@ const parsed = computed(() => {
 })
 
 // Edge light (full motion): a light on the card's border that follows the pointer. Only
-// the light moves (transform) inside a ring mask that is drawn once.
+// the light moves (transform) inside a ring mask that is drawn once; coalesced to 1 rAF.
 const edgeSpotRef = ref<HTMLElement | null>(null)
+let edgeFrame = 0
+let edgeCard: HTMLElement | null = null
+let edgeClientX = 0
+let edgeClientY = 0
 
 function moveEdgeLight(e: PointerEvent) {
-  const spot = edgeSpotRef.value
-  if (!spot || e.pointerType === 'touch' || !fullMotion()) return
-  const card = e.currentTarget as HTMLElement
-  const r = card.getBoundingClientRect()
-  const z = zoomOf(card, r)
-  spot.style.transform = `translate(${(e.clientX - r.left) / z}px, ${(e.clientY - r.top) / z}px)`
+  if (!edgeSpotRef.value || e.pointerType === 'touch' || !fullMotion()) return
+  edgeCard = e.currentTarget as HTMLElement
+  edgeClientX = e.clientX
+  edgeClientY = e.clientY
+  if (edgeFrame) return
+  edgeFrame = requestAnimationFrame(() => {
+    edgeFrame = 0
+    const spot = edgeSpotRef.value
+    const card = edgeCard
+    if (!spot || !card) return
+    const r = card.getBoundingClientRect()
+    const z = zoomOf(card, r)
+    spot.style.transform = `translate(${(edgeClientX - r.left) / z}px, ${(edgeClientY - r.top) / z}px)`
+  })
 }
+onUnmounted(() => cancelAnimationFrame(edgeFrame))
 
 // A reply already finished when this bubble was shown (reopened from 對話紀錄, switched
 // back to): its long code blocks start folded. One streamed in front of the user stays
@@ -359,7 +386,11 @@ function handleMarkdownClick(event: MouseEvent) {
   const link = target.closest('a[href]') as HTMLAnchorElement | null
   if (link) {
     event.preventDefault()
-    if (/^https?:/i.test(link.href)) emit('open-url', link.href)
+    // Judged on the attribute as written: `href="#"` (a refused scheme) resolves to the
+    // page's own address in `link.href`. What is opened is the resolved address, which
+    // the browser has percent-encoded (no raw space or quote reaches the host).
+    const rawHref = (link.getAttribute('href') || '').trim()
+    if (/^https?:\/\//i.test(rawHref) && /^https?:\/\//i.test(link.href)) emit('open-url', link.href)
     return
   }
   // A reply table (utils/replyTable.ts): a header sorts (not when the press dragged its
@@ -628,9 +659,11 @@ function handleMarkdownClick(event: MouseEvent) {
 
           <!-- Structured Translation Card View -->
           <div v-else-if="parsed" class="translation-view">
+            <ReplySteps v-if="allSteps.length" :items="allSteps" @open-url="emit('open-url', $event)" />
             <!-- Main Sentence Block -->
             <div v-if="parsed.main" class="trans-main-box">
               <div class="trans-main-text">{{ parsed.main.text }}</div>
+              <div v-if="parsed.main.note" class="trans-main-note">{{ parsed.main.note }}</div>
               <div class="trans-toolbar">
                 <div class="toolbar-left">
                   <button
@@ -1232,6 +1265,14 @@ html[data-motion='full'] .assistant-card:hover .edge-light-spot {
   color: var(--text-primary);
   white-space: pre-wrap;
   word-break: break-word;
+  user-select: text;
+}
+
+.trans-main-note {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--text-muted);
+  line-height: 1.45;
   user-select: text;
 }
 

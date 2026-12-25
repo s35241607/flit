@@ -235,6 +235,20 @@ def test_plain_sessions_skip_the_init_check(bridge: AgyBridge) -> None:
     assert not s.refused
 
 
+def test_restricted_plain_sessions_are_checked_too(bridge: AgyBridge) -> None:
+    ok = _session(bridge, caps=NO_CAPS)
+    ok.restricted_plain = True
+    bridge._handle_claude_code_event(ok, _init(["Read"]))
+    assert not ok.refused and bridge.events == []  # type: ignore[attr-defined]
+
+    for tools, mode in ((["Read", "Bash"], "dontAsk"), (["Read"], "default")):
+        s = _session(bridge, caps=NO_CAPS)
+        s.restricted_plain = True
+        bridge._handle_claude_code_event(s, _init(tools, mode))
+        assert s.refused and s.proc.terminated  # type: ignore[attr-defined]
+        assert "casual" not in bridge._sessions
+
+
 def test_caps_need_claude_code_and_a_new_enough_cli(bridge: AgyBridge, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(agy_bridge, "find_claude_executable", lambda: "claude.exe")
     monkeypatch.setattr(agy_bridge, "claude_code_supports_web_search", lambda _exe: True)

@@ -69,16 +69,21 @@ export class FramePacer {
       this.skip -= 1
       this.last = now
     } else {
-      if (this.last) this.intervals.push(now - this.last)
+      if (this.last) {
+        const dt = now - this.last
+        if (dt > 0 && dt < GAP_MS) this.intervals.push(dt)
+      }
       this.last = now
-      const median = frameMedian(this.intervals)
-      if (median !== null) {
-        const slow = median > SLOW_FRAME_MS
-        this.intervals = []
-        this.rounds += 1
-        if (slow || this.rounds >= MAX_ROUNDS) this.done = true
-        this.onVerdict(slow, median)
-        if (this.done) return
+      if (this.intervals.length >= FRAME_SAMPLES) {
+        const median = frameMedian(this.intervals)
+        if (median !== null) {
+          const slow = median > SLOW_FRAME_MS
+          this.intervals = []
+          this.rounds += 1
+          if (slow || this.rounds >= MAX_ROUNDS) this.done = true
+          this.onVerdict(slow, median)
+          if (this.done) return
+        }
       }
     }
     this.frame = requestAnimationFrame(this.tick)

@@ -70,16 +70,33 @@ function shownCell(el: HTMLElement, fallback: number): number {
   return -ty / cellPx
 }
 
+// Cache root CSS --glide / --dur-glide so 100 ms wait ticks don't call getComputedStyle +
+// CSS.supports on documentElement every frame.
+let cachedGlideKey = ''
+let cachedEasing = 'ease-out'
+let cachedDur = 350
+
+function readGlideMotion(): { easing: string; duration: number } {
+  const root = document.documentElement
+  const key = `${root.dataset.motion || ''}|${root.dataset.theme || ''}`
+  if (key !== cachedGlideKey) {
+    cachedGlideKey = key
+    const rootStyle = getComputedStyle(root)
+    const glide = rootStyle.getPropertyValue('--glide').trim()
+    cachedEasing = glide && CSS.supports('transition-timing-function', glide) ? glide : 'ease-out'
+    cachedDur = parseFloat(rootStyle.getPropertyValue('--dur-glide')) || 350
+  }
+  return { easing: cachedEasing, duration: cachedDur }
+}
+
 function sync(dir: number) {
   const animate = rolls()
   let easing = 'ease-out'
   let duration = props.duration
   if (animate) {
-    const rootStyle = getComputedStyle(document.documentElement)
-    const glide = rootStyle.getPropertyValue('--glide').trim()
-    // animate() throws on an easing it can't parse.
-    if (glide && CSS.supports('transition-timing-function', glide)) easing = glide
-    if (!duration) duration = parseFloat(rootStyle.getPropertyValue('--dur-glide')) || 350
+    const cached = readGlideMotion()
+    easing = cached.easing
+    if (!duration) duration = cached.duration
   }
   for (const col of cols.value) {
     if (col.digit < 0) continue
@@ -87,10 +104,12 @@ function sync(dir: number) {
     if (!el) continue
     const target = targets.get(col.key)
     if (target === undefined || !animate) {
-      el.getAnimations().forEach((a) => a.cancel())
+      if (rolling.value.has(col.key)) {
+        el.getAnimations().forEach((a) => a.cancel())
+        setRolling(col.key, false)
+      }
       el.style.transform = cellTransform(col.digit + 10)
       targets.set(col.key, col.digit + 10)
-      if (rolling.value.has(col.key)) setRolling(col.key, false)
       continue
     }
     if (((target % 10) + 10) % 10 === col.digit) continue

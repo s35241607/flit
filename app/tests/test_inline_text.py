@@ -25,6 +25,15 @@ ANSWERS = [
         (ANSWERS[3], ANSWERS[3]),
         (ANSWERS[4], "The report is due Friday."),
         ("  ", ""),
+        # A tag after a few words of the model's own: in capitals, or with lang=.
+        ("譯文：[MAIN]Hello there.[/MAIN]", "Hello there."),
+        ("Here you go: [main lang=en-US]Hello there.[/main]", "Hello there."),
+        # Ordinary words in brackets are not tags.
+        ("Switch to [main] first, then delete [/main] from the note.",) * 2,
+        ("See [Maintenance] and [Items] in the menu.",) * 2,
+        ("```powershell\r\nGet-Date\r\n```", "Get-Date"),
+        ("```c++\nint x;\n```", "int x;"),
+        ("```\ncode\n```\nand a remark after it",) * 2,
     ],
 )
 def test_clean_result(raw: str, expected: str) -> None:

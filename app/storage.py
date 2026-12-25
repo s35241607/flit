@@ -5,6 +5,7 @@ import copy
 import ctypes
 import json
 import logging
+import math
 import os
 import shutil
 import threading
@@ -26,18 +27,34 @@ class _DataBlob(ctypes.Structure):
     _fields_ = [("cbData", ctypes.c_uint32), ("pbData", ctypes.POINTER(ctypes.c_char))]
 
 
+_dpapi_dlls: tuple[Any, Any] | None = None
+_dpapi_lock = threading.Lock()
+
+
+def _get_dpapi_dlls() -> tuple[Any, Any]:
+    global _dpapi_dlls
+    with _dpapi_lock:
+        if _dpapi_dlls is None:
+            crypt32 = ctypes.WinDLL("crypt32", use_last_error=True)
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            argtypes = [
+                ctypes.POINTER(_DataBlob), ctypes.c_wchar_p, ctypes.c_void_p,
+                ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32, ctypes.POINTER(_DataBlob),
+            ]
+            crypt32.CryptProtectData.argtypes = argtypes
+            crypt32.CryptProtectData.restype = ctypes.c_int
+            crypt32.CryptUnprotectData.argtypes = argtypes
+            crypt32.CryptUnprotectData.restype = ctypes.c_int
+            kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+            kernel32.LocalFree.restype = ctypes.c_void_p
+            _dpapi_dlls = (crypt32, kernel32)
+        return _dpapi_dlls
+
+
 def _dpapi(data: bytes, protect: bool) -> bytes:
     """CryptProtectData / CryptUnprotectData for the current Windows user."""
-    crypt32 = ctypes.WinDLL("crypt32", use_last_error=True)
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    crypt32, kernel32 = _get_dpapi_dlls()
     fn = crypt32.CryptProtectData if protect else crypt32.CryptUnprotectData
-    fn.argtypes = [
-        ctypes.POINTER(_DataBlob), ctypes.c_wchar_p, ctypes.c_void_p,
-        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32, ctypes.POINTER(_DataBlob),
-    ]
-    fn.restype = ctypes.c_int
-    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
-    kernel32.LocalFree.restype = ctypes.c_void_p
     buf = ctypes.create_string_buffer(data, len(data))
     blob_in = _DataBlob(len(data), ctypes.cast(buf, ctypes.POINTER(ctypes.c_char)))
     blob_out = _DataBlob()
@@ -412,12 +429,16 @@ def _normalize_presets(presets: list[dict[str, Any]]) -> list[dict[str, Any]]:
         # again by tool_policy.validate_work_folder whenever a session starts.
         folder = p.get("workFolder")
         p["workFolder"] = folder.strip()[:1024] if isinstance(folder, str) else ""
-        icon = str(p.get("icon", "")).strip()
+        icon = str(p.get("icon") or "").strip()
         if icon in EMOJI_TO_ICON:
             p["icon"] = EMOJI_TO_ICON[icon]
         elif not icon or any(ord(ch) > 127 for ch in icon):
             p["icon"] = "sparkles"
-        if p.get("id") == "translate" and p.get("systemPrompt", "").strip() in (
+        p["name"] = str(p.get("name") or p.get("id") or "新主題").strip()
+        p["description"] = str(p.get("description") or "")
+        sys_prompt = str(p.get("systemPrompt") or "")
+        p["systemPrompt"] = sys_prompt
+        if p.get("id") == "translate" and sys_prompt.strip() in (
             OLD_TRANSLATE_PROMPT, V2_TRANSLATE_PROMPT
         ):
             p["systemPrompt"] = NEW_TRANSLATE_PROMPT
@@ -426,13 +447,15 @@ def _normalize_presets(presets: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def is_light_skin(skin: str) -> bool:
-    return skin in LIGHT_SKINS or skin == "light"
+    return isinstance(skin, str) and (skin in LIGHT_SKINS or skin == "light")
 
 
 def clamp_ui_zoom(value: Any) -> int:
     try:
         num = float(value)
     except (TypeError, ValueError):
+        return DEFAULT_UI_ZOOM
+    if not math.isfinite(num):
         return DEFAULT_UI_ZOOM
     if 0.5 <= num <= 2.0:
         num *= 100.0
@@ -579,24 +602,27 @@ def _sanitize_custom_plugins(items: Any) -> list[dict[str, Any]]:
 
 def _sanitize_window_dim(val: Any, min_v: int, max_v: int) -> int:
     try:
-        n = int(round(float(val)))
+        num = float(val)
     except (TypeError, ValueError):
         return 0
-    if n <= 0:
+    if not math.isfinite(num) or num <= 0:
         return 0
+    n = int(round(num))
     return max(min_v, min(max_v, n))
 
 
 def _normalize(settings: dict[str, Any]) -> dict[str, Any]:
     """Coerce every field the app relies on. Shared by load and save so a hand-edited
     or half-written settings.json can never crash startup."""
-    if settings.get("theme") not in VALID_SKINS:
+    theme = settings.get("theme")
+    if not isinstance(theme, str) or theme not in VALID_SKINS:
         settings["theme"] = "midnight"
     if not isinstance(settings.get("defaultModel"), str):
         settings["defaultModel"] = ""
     settings["uiZoom"] = clamp_ui_zoom(settings.get("uiZoom", DEFAULT_UI_ZOOM))
     settings["scaleWindowWithZoom"] = bool(settings.get("scaleWindowWithZoom", True))
-    if settings.get("motionLevel") not in MOTION_LEVELS:
+    motion = settings.get("motionLevel")
+    if not isinstance(motion, str) or motion not in MOTION_LEVELS:
         settings["motionLevel"] = "full"
     # Opt-in only: anything but a real true (e.g. a hand-typed "false") means off.
     settings["ambientEffects"] = settings.get("ambientEffects") is True
@@ -607,7 +633,8 @@ def _normalize(settings: dict[str, Any]) -> dict[str, Any]:
     settings["switchHotkey"] = settings["switchHotkey"].strip()[:64]
     settings["windowWidth"] = _sanitize_window_dim(settings.get("windowWidth", 0), 420, 3840)
     settings["windowHeight"] = _sanitize_window_dim(settings.get("windowHeight", 0), 340, 2160)
-    if settings.get("selectionActionMode") not in ("tooltip", "menu", "direct-translate"):
+    sel_mode = settings.get("selectionActionMode")
+    if not isinstance(sel_mode, str) or sel_mode not in ("tooltip", "menu", "direct-translate"):
         settings["selectionActionMode"] = "tooltip"
     try:
         settings["idleReclaimMinutes"] = max(0, int(settings.get("idleReclaimMinutes", 30)))
@@ -713,22 +740,24 @@ def load_settings() -> dict[str, Any]:
             for key in SECRET_KEYS:
                 data[key] = unprotect_secret(data.get(key))
             legacy = {"dark": "midnight", "light": "nordic"}
-            data["theme"] = legacy.get(data.get("theme"), data.get("theme"))
+            raw_theme = data.get("theme")
+            if isinstance(raw_theme, str) and raw_theme in legacy:
+                data["theme"] = legacy[raw_theme]
     return _normalize(data)
 
 
 def save_settings(settings: dict[str, Any]) -> dict[str, Any]:
-    _normalize(settings)
-    path = settings_path()
-    # The in-memory dict keeps plain keys; only the file copy is encrypted.
-    on_disk = dict(settings)
-    for key in SECRET_KEYS:
-        on_disk[key] = protect_secret(str(settings.get(key) or ""))
-    payload = json.dumps(on_disk, ensure_ascii=False, indent=2)
-    # JsApi calls run on separate threads; serialize writers and give each its own
-    # temp file so two saves can never interleave into one corrupt file.
+    # JsApi calls run on separate threads; serialize normalization, snapshot, and write
+    # so concurrent saves never race on mutating `settings` or writing the temp file.
     with _save_lock:
-        tmp = path.with_name(f"settings.{os.getpid()}.tmp")
+        _normalize(settings)
+        path = settings_path()
+        # The in-memory dict keeps plain keys; only the file copy is encrypted.
+        on_disk = dict(settings)
+        for key in SECRET_KEYS:
+            on_disk[key] = protect_secret(str(settings.get(key) or ""))
+        payload = json.dumps(on_disk, ensure_ascii=False, indent=2)
+        tmp = path.with_name(f"settings.{os.getpid()}.{threading.get_ident()}.tmp")
         tmp.write_text(payload, encoding="utf-8")
         tmp.replace(path)
     return settings

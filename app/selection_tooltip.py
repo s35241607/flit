@@ -1698,6 +1698,13 @@ class _Afterimage:
         self._shown = False
         self.active = False
 
+    def release_buffers(self) -> None:
+        """Free temporary DIB surfaces once the exit afterimage finishes."""
+        for surf in (self._src, self._card, self._dst):
+            if surf is not None:
+                surf.dispose()
+        self._src = self._card = self._dst = None
+
     def dispose(self) -> None:
         self.stop()
         if self.hwnd:
@@ -1950,9 +1957,17 @@ class FloatingSelectionTooltip:
             pending = self._stream_next
             self._stream_next = None
             self._stream_posted = False
-        if pending is not None:
-            title, result, elapsed = pending
-            self._show_result_on_ui_thread(title, result, True, elapsed)
+        if pending is None or not self._takes_partial():
+            return
+        title, result, elapsed = pending
+        self._show_result_on_ui_thread(title, result, True, elapsed)
+
+    def _takes_partial(self) -> bool:
+        """A partial answer belongs on the toolbar only while its run shows there: the
+        busy pill, or the card already streaming. One that was queued just before the
+        user dismissed the toolbar (which cancels the run) would bring the card back,
+        marked as still being written, with no final answer ever coming."""
+        return self._visible and (self._mode == "busy" or (self._mode == "result" and self._streaming))
 
     def show_toast(self, message: str, kind: str = "success", duration: float = 1.6) -> None:
         """Briefly show a small confirmation pill near the selection WITHOUT taking
@@ -2161,6 +2176,8 @@ class FloatingSelectionTooltip:
         ghost = self._ghost is not None and self._ghost.step(now)
         form = self._form
         if not self._visible or form is None or form.IsDisposed:
+            if not ghost:
+                self._release_idle_surfaces()
             return ghost
         if self._rebase_clocks:
             # An opening starts with the first frame that can reach the screen: showing
@@ -2554,6 +2571,13 @@ class FloatingSelectionTooltip:
             if not self._visible or self._mode in ("busy", "toast", "notice") or self._pending:
                 return
             shown_at = self._shown_at
+            # Read WinForms Handle on the UI thread before handing off to a worker thread.
+            tip_hwnd = 0
+            try:
+                if self._form is not None and not self._form.IsDisposed:
+                    tip_hwnd = int(self._form.Handle.ToInt64())
+            except Exception:
+                pass
 
             def _check_blur() -> None:
                 remaining = 0.22 - (_now() - shown_at)
@@ -2568,12 +2592,6 @@ class FloatingSelectionTooltip:
                     or self._shown_at != shown_at
                 ):
                     return
-                tip_hwnd = 0
-                try:
-                    if self._form is not None and not self._form.IsDisposed:
-                        tip_hwnd = int(self._form.Handle.ToInt64())
-                except Exception:
-                    pass
                 fg_hwnd, fg_pid = get_foreground_info()
                 if tip_hwnd and fg_hwnd == tip_hwnd:
                     return
@@ -2749,17 +2767,26 @@ class FloatingSelectionTooltip:
             def _revert() -> None:
                 time.sleep(1.5)
                 form = self._form
-                if item.get("copied_token") is not token or form is None or form.IsDisposed:
+                if form is None or form.IsDisposed:
                     return
                 try:
                     from System import Action  # type: ignore
 
                     def _ui() -> None:
+                        changed = False
+                        # Streamed re-layouts rebuild self._rects and copy copied_token onto
+                        # the new copy button dict, so update every matching dict in self._rects.
                         if item.get("copied_token") is token:
                             item["label"] = "複製"
                             item["copied"] = False
-                            if self._form is not None and not self._form.IsDisposed:
-                                self._form.Invalidate()
+                            changed = True
+                        for _rx, _ry, _rw, _rh, cur in self._rects:
+                            if cur.get("kind") == "copy" and cur.get("copied_token") is token:
+                                cur["label"] = "複製"
+                                cur["copied"] = False
+                                changed = True
+                        if changed and self._form is not None and not self._form.IsDisposed:
+                            self._form.Invalidate()
 
                     form.BeginInvoke(Action(_ui))
                 except Exception:
@@ -2783,10 +2810,25 @@ class FloatingSelectionTooltip:
             # or hide tooltip and open Flit (chat mode).
             self._on_select_action(str(item["id"]), text)
 
+    def _release_idle_surfaces(self) -> None:
+        """Free cached DIB backing surfaces while the tooltip is hidden and idle."""
+        for surf in (*self._surfaces.values(), *self._snaps):
+            if surf is not None:
+                surf.dispose()
+        self._surfaces = {}
+        self._snaps = [None, None]
+        if self._ghost is not None and not self._ghost.active:
+            self._ghost.release_buffers()
+
     def _hide_on_ui_thread(self, restore_prev: bool = False) -> None:
         form = self._form
         if not self._visible and (form is None or form.IsDisposed or not form.Visible):
             return
+        # Always cancel an in-flight stream when the tooltip is dismissed (including
+        # blur-hide), so late chunks cannot pop the dismissed card back on screen; a
+        # partial already waiting for this thread is dropped with it.
+        self._drop_pending_stream()
+        self._cancel_if_streaming()
         # Hiding is always instant (focus goes straight back to the target app); the
         # exit plays on a stand-in window.
         if self._motion != "off" and self._is_shown():
@@ -2795,6 +2837,7 @@ class FloatingSelectionTooltip:
             except Exception:
                 log.exception("tooltip afterimage failed")
         self._visible = False
+        self._streaming = False
         self._hover_idx = -1
         self._hover_t = {}
         self._hl = None
@@ -2821,6 +2864,8 @@ class FloatingSelectionTooltip:
                     form.Opacity = 1.0
             except Exception:
                 pass
+        if self._ghost is None or not self._ghost.active:
+            self._release_idle_surfaces()
         self._sync_pump()
         if restore_prev:
             self._on_dismiss(True)
@@ -3711,7 +3756,8 @@ class FloatingSelectionTooltip:
             box.BackColor = Drawing.ColorTranslator.FromHtml(pal["elevated"])
             box.ForeColor = Drawing.ColorTranslator.FromHtml(pal["text"])
             bars = WF.ScrollBars.Vertical if overflow else none_bars
-            if box.ScrollBars != bars:
+            recreated = box.ScrollBars != bars
+            if recreated:
                 box.ScrollBars = bars  # re-creates the edit control
                 self._box_bounds.pop("body", None)
             self._edit_margins(box)

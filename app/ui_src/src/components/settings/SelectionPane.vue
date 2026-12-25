@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, onBeforeUnmount, onDeactivated } from 'vue'
+import { ref, computed, nextTick, watch, onBeforeUnmount, onDeactivated } from 'vue'
 import {
   X,
   Plus,
@@ -18,6 +18,15 @@ const selectedActionId = ref<string>(draft.value.selectionActions[0]?.id || '')
 
 const selectedAction = computed<SelectionAction | undefined>(() =>
   draft.value.selectionActions.find((a) => a.id === selectedActionId.value)
+)
+
+watch(
+  () => draft.value.selectionActions,
+  (list) => {
+    if (!list.some((a) => a.id === selectedActionId.value)) {
+      selectedActionId.value = list[0]?.id || ''
+    }
+  }
 )
 
 function addSelectionAction() {
@@ -178,13 +187,16 @@ function onChipPointerUp(e: PointerEvent) {
   suppressChipClick = true
   window.setTimeout(() => (suppressChipClick = false), 0)
   selectedActionId.value = st.id
-  // Glide the ghost into its slot, then drop it.
-  const el = chipEls.get(st.id)
+  // Glide the ghost into its slot after Vue flushes the final reorder, then drop it.
   st.settling = true
-  if (el) {
-    st.x = el.offsetLeft
-    st.y = el.offsetTop
-  }
+  void nextTick(() => {
+    if (chipSort.value !== st) return
+    const el = chipEls.get(st.id)
+    if (el) {
+      st.x = el.offsetLeft
+      st.y = el.offsetTop
+    }
+  })
   settleTimer = window.setTimeout(() => (chipSort.value = null), 170)
 }
 
@@ -358,8 +370,8 @@ onDeactivated(() => {
         </div>
       </div>
 
-      <div v-if="selectedAction.outputMode === 'chat'" class="field">
-        <span>執行所屬分頁</span>
+      <div class="field">
+        <span>{{ selectedAction.outputMode === 'chat' ? '執行所屬分頁' : '使用分頁（決定採用的模型）' }}</span>
         <CustomSelect
           :model-value="selectedAction.presetId"
           :options="actionPresetOptions"

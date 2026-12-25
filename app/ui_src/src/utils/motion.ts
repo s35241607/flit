@@ -174,12 +174,30 @@ export function nextInkRuns(
  * and so is text directly in `root` (an escaped HTML block): the caller tracks those
  * nodes by block, and splitting one would leave a piece it no longer knows.
  */
-export function inkRendered(root: HTMLElement, runs: InkRun[], now: number, from = 0): void {
+export function inkRendered(
+  root: HTMLElement,
+  runs: InkRun[],
+  now: number,
+  from = 0,
+  startNode: Node | null = null,
+  startPos = 0
+): void {
   if (!runs.length) return
   const first = Math.max(runs[0].start, from)
   const nodes: [Text, number][] = []
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
   let pos = 0
+  if (startNode && startNode.parentNode === root) {
+    // Jump straight to the first replaced block instead of walking settled earlier blocks.
+    walker.currentNode = startNode
+    pos = startPos
+    if (startNode.nodeType === Node.TEXT_NODE) {
+      const text = startNode as Text
+      const end = pos + text.data.length
+      if (end > first) nodes.push([text, pos])
+      pos = end
+    }
+  }
   for (let n = walker.nextNode(); n; n = walker.nextNode()) {
     const text = n as Text
     const end = pos + text.data.length
@@ -188,7 +206,7 @@ export function inkRendered(root: HTMLElement, runs: InkRun[], now: number, from
   }
   // Collected first: wrapping while walking would move the walker into the new spans.
   for (const [node, start] of nodes) {
-    if (node.parentNode === root || node.parentElement?.closest('.code-block-header')) continue
+    if (node.parentNode === root || node.parentElement?.closest('.code-block-header, .md-table-bar')) continue
     let end = start + node.data.length
     for (let k = runs.length - 1; k >= 0 && end > start; k--) {
       const run = runs[k]

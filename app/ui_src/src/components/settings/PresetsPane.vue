@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed } from 'vue'
+import { ref, computed, watch } from 'vue'
 import {
   Plus,
   Trash2,
@@ -100,22 +100,51 @@ async function toggleComputer() {
     preset.computerAccess = false
     return
   }
-  if (!presetSaved.value) return
+  if (computerReason.value || !presetSaved.value) return
   if (!preset.workFolder && !(await chooseWorkFolder())) return
   preset.computerAccess = true
 }
 
-const startersText = computed({
-  get: () => (selectedPreset.value?.starters || []).join('\n'),
-  set: (val: string) => {
-    if (!selectedPreset.value) return
-    selectedPreset.value.starters = val
-      .split('\n')
-      .map((s) => s.trim())
-      .filter(Boolean)
-      .slice(0, 4)
+// Keep a local textarea buffer so typing newlines / spaces between starter lines is never
+// stripped mid-keystroke; sync cleaned lines back to selectedPreset.starters.
+// flush: 'sync' so the watcher runs inside onStartersInput, while syncingStarters is
+// still set: run later (the default), it put the cleaned lines back into the box and
+// the space or line break just typed was gone.
+const startersDraft = ref('')
+let syncingStarters = false
+watch(
+  [selectedPresetId, () => selectedPreset.value?.starters],
+  () => {
+    if (syncingStarters) return
+    startersDraft.value = (selectedPreset.value?.starters || []).join('\n')
   },
-})
+  { immediate: true, flush: 'sync' }
+)
+
+function onStartersInput(val: string) {
+  startersDraft.value = val
+  if (!selectedPreset.value) return
+  syncingStarters = true
+  selectedPreset.value.starters = val
+    .split('\n')
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .slice(0, 4)
+  syncingStarters = false
+}
+
+function onStartersBlur() {
+  startersDraft.value = (selectedPreset.value?.starters || []).join('\n')
+}
+
+watch(
+  () => draft.value.presets,
+  (list) => {
+    if (!list.some((p) => p.id === selectedPresetId.value)) {
+      selectedPresetId.value = list[0]?.id || ''
+    }
+  }
+)
 
 function addPreset() {
   const id = `preset-${Date.now()}`
@@ -140,8 +169,15 @@ function deletePreset(id: string) {
   const idx = draft.value.presets.findIndex((p) => p.id === id)
   if (idx === -1) return
   draft.value.presets.splice(idx, 1)
+  const fallbackId = draft.value.presets[0].id
   if (draft.value.activePresetId === id) {
-    draft.value.activePresetId = draft.value.presets[0].id
+    draft.value.activePresetId = fallbackId
+  }
+  for (const act of draft.value.selectionActions || []) {
+    if (act.presetId === id) act.presetId = fallbackId
+  }
+  for (const plug of draft.value.customPlugins || []) {
+    if (plug.presetId === id) plug.presetId = fallbackId
   }
   selectedPresetId.value = draft.value.presets[Math.max(0, idx - 1)].id
 }
@@ -307,9 +343,11 @@ function deletePreset(id: string) {
       <label class="field">
         <span>快速範例指令（每行一則，最多 4 則）</span>
         <textarea
-          v-model="startersText"
+          :value="startersDraft"
           rows="2"
           placeholder="翻成自然英文：…&#10;幫我潤飾這句話：…"
+          @input="onStartersInput(($event.target as HTMLTextAreaElement).value)"
+          @blur="onStartersBlur"
         />
       </label>
 

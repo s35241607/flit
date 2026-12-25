@@ -63,6 +63,7 @@ def _bare_tooltip() -> tuple[selection_tooltip.FloatingSelectionTooltip, list, l
     tip._stream_next = None
     tip._stream_posted = False
     tip._form = None
+    tip._visible, tip._mode, tip._streaming = True, "busy", False  # a run shows its busy pill
     queue: list = []
     rendered: list = []
     tip._post = lambda fn, what: queue.append(fn) or True  # type: ignore[method-assign]
@@ -79,6 +80,25 @@ def test_streamed_results_coalesce_to_the_newest() -> None:
     assert rendered == [("x" * 50, True)]
     tip.show_result("翻譯", "y", streaming=True)
     assert len(queue) == 1  # a new flush once the last one ran
+
+
+@pytest.mark.parametrize(
+    ("visible", "mode", "streaming", "shown"),
+    [
+        (True, "busy", False, True),  # the first partial replaces the busy pill
+        (True, "result", True, True),  # the card goes on growing
+        (False, "result", False, False),  # dismissed (which cancels the run) meanwhile
+        (True, "result", False, False),  # a finished card
+        (True, "actions", False, False),  # the toolbar of a new selection
+    ],
+)
+def test_a_partial_only_shows_while_its_run_does(visible: bool, mode: str, streaming: bool, shown: bool) -> None:
+    tip, queue, rendered = _bare_tooltip()
+    tip.show_result("翻譯", "partial", streaming=True)
+    tip._visible, tip._mode, tip._streaming = visible, mode, streaming
+    queue.pop(0)()
+    assert rendered == ([("partial", True)] if shown else [])
+    assert not tip._stream_posted  # the next partial posts a flush again
 
 
 def test_final_result_supersedes_a_waiting_partial() -> None:

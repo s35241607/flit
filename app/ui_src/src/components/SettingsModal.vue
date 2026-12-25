@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed } from 'vue'
+import { ref, computed, watch, onUnmounted } from 'vue'
 import { X, Check, Sliders, Layers, Palette, Globe, Puzzle, Sparkles } from 'lucide-vue-next'
 import type { SelectOption } from './CustomSelect.vue'
 import { LOCAL_SLASH_COMMANDS } from '../utils/localTools'
@@ -36,6 +36,8 @@ const props = defineProps<{
   glassSupported?: boolean
   /** Flit's version, shown under the rail. */
   appVersion?: string
+  /** Optional starting tab when opened from a specific link (e.g. 'general' or 'presets'). */
+  initialTab?: 'presets' | 'shortcuts' | 'tools' | 'selection' | 'appearance' | 'general'
 }>()
 
 const emit = defineEmits<{
@@ -49,11 +51,12 @@ const emit = defineEmits<{
   (e: 'reload-plugins'): void
   (e: 'refresh-models'): void
   (e: 'work-folder-picked', presetId: string, folder: string): void
+  (e: 'history-cleared'): void
 }>()
 
 type NavSection = 'presets' | 'shortcuts' | 'tools' | 'selection' | 'appearance' | 'general'
 
-const activeTab = ref<NavSection>('presets')
+const activeTab = ref<NavSection>(props.initialTab || 'presets')
 const draft = ref<AppSettings>(JSON.parse(JSON.stringify(props.settings)))
 if (typeof draft.value.uiZoom !== 'number') draft.value.uiZoom = 100
 if (typeof draft.value.scaleWindowWithZoom !== 'boolean') draft.value.scaleWindowWithZoom = true
@@ -75,7 +78,19 @@ if (!Array.isArray(draft.value.customPlugins)) {
 }
 
 const initialSnapshot = JSON.stringify(draft.value)
-const hasChanges = computed(() => JSON.stringify(draft.value) !== initialSnapshot)
+const hasChanges = ref(false)
+let dirtyTimer = 0
+watch(
+  draft,
+  () => {
+    window.clearTimeout(dirtyTimer)
+    dirtyTimer = window.setTimeout(() => {
+      hasChanges.value = JSON.stringify(draft.value) !== initialSnapshot
+    }, 120)
+  },
+  { deep: true }
+)
+onUnmounted(() => window.clearTimeout(dirtyTimer))
 
 const navMeta: Record<NavSection, { title: string; subtitle: string }> = {
   presets: {
@@ -143,10 +158,26 @@ provideSettingsContext({
   refreshModels: () => emit('refresh-models'),
   savedPresetIds: computed(() => new Set(props.settings.presets.map((p) => p.id))),
   workFolderPicked: (presetId: string, folder: string) => emit('work-folder-picked', presetId, folder),
+  historyCleared: () => emit('history-cleared'),
 })
 
 function handleSave() {
-  emit('save', JSON.parse(JSON.stringify(draft.value)))
+  const clean: AppSettings = JSON.parse(JSON.stringify(draft.value))
+  for (const sc of clean.webShortcuts || []) {
+    sc.keyword = (sc.keyword || '').trim().replace(/^\/+/, '')
+    sc.name = (sc.name || '').trim() || sc.keyword || '自訂網址'
+    sc.urlTemplate = (sc.urlTemplate || '').trim()
+    sc.homeUrl = (sc.homeUrl || '').trim()
+    sc.autoPattern = (sc.autoPattern || '').trim()
+  }
+  for (const p of clean.customPlugins || []) {
+    p.cmd = (p.cmd || '').trim().replace(/^\/+/, '')
+    p.name = (p.name || '').trim() || p.cmd || '自訂指令'
+  }
+  for (const pr of clean.presets || []) {
+    pr.name = (pr.name || '').trim() || '未命名主題'
+  }
+  emit('save', clean)
 }
 </script>
 

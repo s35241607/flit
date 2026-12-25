@@ -12,6 +12,7 @@ const emit = defineEmits<{
   (e: 'update:modelValue', val: string): void
 }>()
 
+const rootRef = ref<HTMLElement | null>(null)
 const recording = ref(false)
 const tipText = ref('')
 
@@ -64,13 +65,14 @@ function stopRecording() {
 }
 
 function onOutsideMouse(e: MouseEvent) {
-  const target = e.target as HTMLElement | null
-  if (target && target.closest('.hk-recorder')) return
+  const target = e.target as Node | null
+  if (target && rootRef.value?.contains(target)) return
   stopRecording()
 }
 
 function onKeydown(e: KeyboardEvent) {
   e.preventDefault()
+  e.stopImmediatePropagation()
   e.stopPropagation()
 
   if (e.key === 'Escape') {
@@ -125,13 +127,15 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="hk-wrap">
+  <div ref="rootRef" class="hk-wrap">
     <div
       class="hk-recorder"
       :class="{ recording }"
       role="button"
       tabindex="0"
       @click="startRecording"
+      @keydown.enter.self.prevent="startRecording"
+      @keydown.space.self.prevent="startRecording"
     >
       <div class="hk-content">
         <template v-if="recording">

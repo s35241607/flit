@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onUnmounted, ref } from 'vue'
 import {
   Moon,
   Sun,
@@ -49,15 +49,22 @@ function onMotionFocus(e: FocusEvent, level: MotionLevel) {
   if (isFocusVisible(e)) motionFocus.value = level
 }
 
-const systemReducedMotion =
-  typeof window.matchMedia === 'function' &&
-  window.matchMedia('(prefers-reduced-motion: reduce)').matches
+const reducedMotionQuery =
+  typeof window.matchMedia === 'function'
+    ? window.matchMedia('(prefers-reduced-motion: reduce)')
+    : null
+const systemReducedMotion = ref(Boolean(reducedMotionQuery?.matches))
+const onReducedMotionChange = (e: MediaQueryListEvent) => {
+  systemReducedMotion.value = e.matches
+}
+reducedMotionQuery?.addEventListener('change', onReducedMotionChange)
+onUnmounted(() => reducedMotionQuery?.removeEventListener('change', onReducedMotionChange))
 
 // Mirrors resolveMotion(): say why "完整" currently runs as "精簡".
 const motionCapNote = computed(() => {
   if (draft.value.motionLevel !== 'full') return ''
   if (draft.value.theme === 'contrast') return '高對比主題會自動改用精簡動畫'
-  if (systemReducedMotion) return 'Windows 已關閉「動畫效果」，目前以精簡動畫執行'
+  if (systemReducedMotion.value) return 'Windows 已關閉「動畫效果」，目前以精簡動畫執行'
   if (graphicsCap.value === 'software') return '沒有偵測到 GPU 加速，目前以精簡動畫執行'
   if (graphicsCap.value === 'slow') return '畫面更新跟不上，這次執行改用精簡動畫'
   return ''
@@ -72,7 +79,7 @@ function pickMotion(level: MotionLevel) {
 const ambienceBlocker = computed(() => {
   if (draft.value.motionLevel !== 'full') return '需要「完整」動畫效果才會播放'
   if (draft.value.theme === 'contrast') return '高對比主題不顯示氛圍特效'
-  if (systemReducedMotion) return 'Windows 已關閉「動畫效果」，目前不會播放'
+  if (systemReducedMotion.value) return 'Windows 已關閉「動畫效果」，目前不會播放'
   if (graphicsCap.value === 'software') return '沒有偵測到 GPU 加速，目前不會播放'
   if (graphicsCap.value === 'slow') return '畫面更新跟不上，這次執行不會播放'
   return ''

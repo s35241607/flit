@@ -106,6 +106,14 @@ async function handleCreateExamplePlugin() {
 }
 
 watch(menuCloseTick, () => (showPluginTemplateMenu.value = false))
+watch(
+  () => draft.value.customPlugins,
+  (list) => {
+    if (!list.some((p) => p.id === selectedPluginId.value)) {
+      selectedPluginId.value = list[0]?.id || ''
+    }
+  }
+)
 </script>
 
 <template>
@@ -233,7 +241,7 @@ watch(menuCloseTick, () => (showPluginTemplateMenu.value = false))
             </button>
           </div>
 
-          <label class="inline-switch" @click="selectedPlugin.enabled = !selectedPlugin.enabled">
+          <div class="inline-switch" @click="selectedPlugin.enabled = !selectedPlugin.enabled">
             <span>啟用</span>
             <button
               type="button"
@@ -244,7 +252,7 @@ watch(menuCloseTick, () => (showPluginTemplateMenu.value = false))
             >
               <span class="switch-thumb" />
             </button>
-          </label>
+          </div>
         </div>
 
         <div class="two-col">

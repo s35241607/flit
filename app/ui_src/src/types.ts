@@ -587,6 +587,7 @@ export interface StreamEventPayload {
     | 'tool_call'
     | 'interrupt'
     | 'interrupt_resolved'
+    | 'hotkeys'
   presetId: string
   messageId?: string
   text?: string
@@ -619,6 +620,13 @@ export interface StreamEventPayload {
   expiresAt?: number
   /** interrupt_resolved: approved, denied, expired or cancelled */
   outcome?: string
+  /** hotkeys: pushed once global hotkeys finish registering after startup */
+  hotkeyActive?: boolean
+  hotkeyError?: string | null
+  translateHotkeyActive?: boolean
+  translateHotkeyError?: string | null
+  switchHotkeyActive?: boolean
+  switchHotkeyError?: string | null
 }
 
 export interface HostActionPayload {
@@ -696,6 +704,7 @@ export interface PyWebViewApi {
   ) => Promise<{ ok: boolean; error?: string }>
   stop_generation: (presetId: string) => Promise<{ ok: boolean }>
   clear_session: (presetId: string) => Promise<{ ok: boolean }>
+  switch_model: (presetId: string, modelOverride?: string) => Promise<{ ok: boolean }>
   drop_last_turn: (presetId: string) => Promise<{ ok: boolean; dropped?: boolean }>
   save_text_file: (suggestedName: string, text: string) => Promise<FileExportResult>
   export_settings: () => Promise<FileExportResult>

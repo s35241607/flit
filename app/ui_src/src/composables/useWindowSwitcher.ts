@@ -53,14 +53,15 @@ export function useWindowSwitcher(deps: WindowSwitcherDeps) {
     }
     windows.value = res.windows
     activeIdx.value = defaultSelection(entries.value, query.value ?? '')
-    // Icons not cached by the host yet come in a second call, after the list is shown.
-    const missing = res.windows.filter((w) => !w.icon).map((w) => w.hwnd)
-    if (!missing.length) return
-    const icons = await callApi('get_window_icons', missing)
+    // The list carries the icons the host remembers. A second call, after the list is
+    // shown, reads them from the windows: the ones still missing and any that changed.
+    if (!res.windows.length) return
+    const icons = await callApi('get_window_icons', res.windows.map((w) => w.hwnd))
     if (seq !== listSeq || !icons) return
+    if (!windows.value.some((w) => icons[String(w.hwnd)] && icons[String(w.hwnd)] !== w.icon)) return
     windows.value = windows.value.map((w) => {
       const icon = icons[String(w.hwnd)]
-      return icon ? { ...w, icon } : w
+      return icon && icon !== w.icon ? { ...w, icon } : w
     })
   }
 
@@ -74,8 +75,9 @@ export function useWindowSwitcher(deps: WindowSwitcherDeps) {
     loading.value = false
     const draft = savedDraft
     savedDraft = null
-    // Left by editing the command away (Backspace past "/w "): give the draft back.
-    if (draft) {
+    // Only restore the saved draft if the user backspaced out of "/w " (leaving an empty
+    // or partial slash command), never clobbering unrelated text set by another action.
+    if (draft && /^\/?(?:w|win)?$/i.test(inputText.value.trim())) {
       inputText.value = draft
       resizeTextarea()
     }

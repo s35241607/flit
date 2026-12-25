@@ -33,21 +33,37 @@ _cache_lock = threading.Lock()
 _AUDIO_CACHE: OrderedDict[tuple[str, str, str], str] = OrderedDict()
 
 
+_KANA_RE = re.compile(r"[\u3040-\u30ff]")
+_HANGUL_RE = re.compile(r"[\uac00-\ud7af]")
+_CJK_RE = re.compile(r"[\u4e00-\u9fff]")
+_LATIN_RE = re.compile(r"[A-Za-z]")
+
+
 def detect_lang(text: str, hint: str = "") -> str:
-    h = (hint or "").strip().lower()
+    h = (hint or "").strip().lower().replace("_", "-")
     if h in VOICE_MAP:
         return h
+    if h.startswith("zh-hans") or h in ("zh-sg", "zh-my"):
+        return "zh-cn"
+    if h.startswith("zh-hant") or h in ("zh-hk", "zh-mo"):
+        return "zh-tw"
     if h and "-" in h and h.split("-", 1)[0] in VOICE_MAP:
         return h.split("-", 1)[0]
 
-    # Auto-detect script if no valid hint
-    if re.search(r"[\u3040-\u30ff]", text):
+    # Auto-detect script without allocating per-character lists.
+    kana = sum(1 for _ in _KANA_RE.finditer(text))
+    hangul = sum(1 for _ in _HANGUL_RE.finditer(text))
+    cjk = sum(1 for _ in _CJK_RE.finditer(text))
+    latin = sum(1 for _ in _LATIN_RE.finditer(text))
+
+    # Avoid a single stray kana (e.g. Taiwan colloquial "の") hijacking a Chinese paragraph.
+    if kana >= 2 or (kana == 1 and cjk < 4 and latin < 8):
         return "ja-jp"
-    if re.search(r"[\uac00-\ud7af]", text):
+    if hangul >= 2 or (hangul == 1 and cjk < 4 and latin < 8):
         return "ko-kr"
-    cjk_count = len(re.findall(r"[\u4e00-\u9fff]", text))
-    latin_count = len(re.findall(r"[A-Za-z]", text))
-    if cjk_count > latin_count:
+    # Chinese characters carry much more lexical weight per char than Latin letters:
+    # "請幫我檢查 TypeScript 的 async/await 錯誤" is Chinese despite more Latin chars.
+    if cjk > 0 and cjk * 3 >= latin:
         return "zh-tw"
     return "en-us"
 
@@ -57,28 +73,39 @@ def pick_voice(text: str, lang_hint: str = "") -> str:
     return VOICE_MAP.get(lang, "en-US-AriaNeural")
 
 
+_ssl_lock = threading.Lock()
+_CACHED_SSL_CTX: ssl.SSLContext | None = None
 _SYSTEM_CERTS_LOADED = False
 
 
 def _get_proxy_url() -> str | None:
+    no_proxy = (os.environ.get("NO_PROXY") or os.environ.get("no_proxy") or "").strip().lower()
+    if no_proxy == "*":
+        return None
     for key in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"):
         val = (os.environ.get(key) or "").strip()
         if val:
+            if "://" not in val:
+                val = "http://" + val
             return val
     return None
 
 
 def _build_ssl_context() -> ssl.SSLContext:
-    # Uses OS native root certificates (Windows certificate store) and also
-    # merges certifi CAs when available for broad compatibility.
-    ctx = ssl.create_default_context()
-    try:
-        import certifi
+    """Cached SSLContext with Windows root CAs + certifi CAs (~400 ms saved per call)."""
+    global _CACHED_SSL_CTX
+    with _ssl_lock:
+        if _CACHED_SSL_CTX is not None:
+            return _CACHED_SSL_CTX
+        ctx = ssl.create_default_context()
+        try:
+            import certifi
 
-        ctx.load_verify_locations(cafile=certifi.where())
-    except Exception:
-        pass
-    return ctx
+            ctx.load_verify_locations(cafile=certifi.where())
+        except Exception:
+            pass
+        _CACHED_SSL_CTX = ctx
+        return ctx
 
 
 def _ensure_edge_tts_system_certs() -> None:
@@ -88,15 +115,18 @@ def _ensure_edge_tts_system_certs() -> None:
     global _SYSTEM_CERTS_LOADED
     if _SYSTEM_CERTS_LOADED:
         return
-    _SYSTEM_CERTS_LOADED = True
-    try:
-        from edge_tts import network as _edge_network
+    with _ssl_lock:
+        if _SYSTEM_CERTS_LOADED:
+            return
+        try:
+            from edge_tts import network as _edge_network
 
-        edge_ctx = getattr(_edge_network, "SSL_CTX", None)
-        if isinstance(edge_ctx, ssl.SSLContext):
-            edge_ctx.load_default_certs()
-    except Exception:
-        pass
+            edge_ctx = getattr(_edge_network, "SSL_CTX", None)
+            if isinstance(edge_ctx, ssl.SSLContext):
+                edge_ctx.load_default_certs()
+        except Exception:
+            pass
+        _SYSTEM_CERTS_LOADED = True
 
 
 async def _synth_async(text: str, voice: str, rate: str) -> bytes:
