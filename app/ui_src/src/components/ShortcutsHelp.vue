@@ -43,6 +43,25 @@ const groups = computed<{ title: string; note?: string; rows: Row[] }[]>(() => [
         : []),
     ],
   },
+  ...(props.captureHotkey
+    ? [
+        {
+          title: '框選畫面',
+          note: `按 ${props.captureHotkey} 框選之後`,
+          rows: [
+            { keys: [['Enter']], label: '翻譯' },
+            { keys: [['1–4']], label: '翻譯、朗讀、複製文字、提問' },
+            { keys: [['R'], ['A'], ['P'], ['L']], label: '方框、箭頭、畫筆、螢光筆' },
+            { keys: [['N'], ['T'], ['M']], label: '步驟編號、文字、馬賽克' },
+            { keys: [['C'], ['['], [']']], label: '標註的顏色、變小、變大' },
+            { keys: [['Delete']], label: '刪除點選的標註' },
+            { keys: [['H']], label: '遮住找到的個資' },
+            { keys: [['Ctrl', 'Z'], ['Ctrl', 'Y']], label: '復原 / 重做' },
+            { keys: [['Ctrl', 'C'], ['Ctrl', 'S']], label: '複製 / 儲存圖片' },
+          ],
+        },
+      ]
+    : []),
   {
     title: '切換視窗',
     note: props.switchHotkey ? `按 ${props.switchHotkey}，或在輸入框打 /w` : '在輸入框打 /w',

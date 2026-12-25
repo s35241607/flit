@@ -93,16 +93,23 @@
    - The screen is copied only when you press the hotkey, and kept in memory until the picker closes (the boxed
      part until the toolbar closes). It is never logged; the log records the size of the box and the length of
      the text found. It is written to disk when you save it, where you choose, and as a temporary file for an
-     engine that reads pictures from files: 翻譯 with Antigravity or Codex, 提問 with those or Claude Code. That
+     engine that reads pictures from files: 翻譯, 解釋畫面 and 抓重點 with Antigravity or Codex, 整理成表格 and
+     your own question with those or Claude Code. That
      file is in Flit's scratch folder and is deleted as described in section 10.
    - While you drag, the box and a narrow margin around it are read on this machine to mark the words.
    - What mosaic covers is gone from the picture that is copied, saved or sent, and is not read aloud or copied.
      Mosaic averages tiles about as tall as a line of text; for a password, box less instead.
+   - 遮住個資 looks for phone, email, card and Taiwan ID numbers, keys and tokens in the text Windows read, with
+     plain rules on this machine. It is a help, not a guarantee: the text recognition misreads characters, and
+     names and addresses are not looked for. Nothing is covered until you press it, so look again before you
+     share a picture. The log records how many were covered, never what.
    - 朗讀 and 複製文字 read the text on this machine with Windows' own text recognition; the picture is not
      sent anywhere. 朗讀 sends the text to Microsoft's speech service, like every other 朗讀 button.
-   - 翻譯 sends the boxed picture to the engine of your 翻譯 preset. 提問 attaches it to a new question, which
-     is sent when you press Enter. Check that the box holds nothing you do not want to share.
-   - Text in the picture is untrusted: the translation runs in the same read-only session as selected text.
+   - 翻譯 sends the boxed picture to the engine of your 翻譯 preset. Under 提問, 解釋畫面, 整理成表格 and 抓重點
+     send it at once to the engine of your chat preset (閒聊); 自己輸入 attaches it to a new question, which is
+     sent when you press Enter. Check that the box holds nothing you do not want to share.
+   - Text in the picture is untrusted: what is answered in the card runs in the same read-only session as selected
+     text.
 
 10. **Temporary Data Hygiene**
    - Attachments and boxed pictures an engine reads from files are saved to a local scratch folder. For Codex

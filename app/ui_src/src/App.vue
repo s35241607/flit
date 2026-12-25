@@ -147,6 +147,7 @@ const {
   handleDragOver,
   handleDrop,
   addPicture,
+  pictureAttachment,
   removePendingImage,
   clearPendingImages,
 } = useImageAttachments({ showToast, focusInput })
@@ -2046,6 +2047,26 @@ function handleHostAction(payload: HostActionPayload) {
       settings.value.presets.find((p) => p.id === 'casual') ||
       settings.value.presets.find((p) => p.id !== 'translate')
     if (chatPreset) selectPreset(chatPreset.id)
+    const question = (payload.text || '').trim()
+    const picture = question && pictureAttachment(payload.dataUrl || '', '畫面截圖')
+    if (picture) {
+      // A ready question goes out at once; behind a reply still being written it waits in
+      // the composer, unless the user has a draft there.
+      if (!isStreaming.value) {
+        // Sending empties the composer: what the user was writing there comes back.
+        const draft = inputText.value
+        const files = [...pendingImages.value]
+        void handleSend(question, { images: [picture], displayContent: payload.actionName || question })
+        inputText.value = draft
+        pendingImages.value.push(...files)
+        void nextTick(resizeTextarea)
+      } else if (addPicture(picture.dataUrl, '畫面截圖')) {
+        if (!inputText.value.trim()) inputText.value = question
+        showToast('上一則還在回覆，已附上截圖，完成後再送出')
+      }
+      focusInput()
+      return
+    }
     if (addPicture(payload.dataUrl || '', '畫面截圖')) showToast('已附上截圖，輸入問題後送出')
     focusInput()
     return

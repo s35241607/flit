@@ -24,7 +24,7 @@ import threading
 import time
 from collections.abc import Callable
 from ctypes import wintypes
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 from capture_look import Card, Look, TextLayout, colour, round_fill
@@ -32,15 +32,18 @@ from capture_marks import (
     COLOURS,
     FONT_FAMILY,
     MOSAIC_DIP,
-    STROKES_DIP,
     TEXT_DIP,
     TOOLS,
+    WIDTHS_DIP,
     Mark,
     Marks,
     draw_mosaic,
     draw_on_surface,
     draw_vector,
+    is_dark,
     make_pen,
+    straight,
+    text_size,
 )
 from capture_motion import (
     HANDLES_S,
@@ -69,6 +72,7 @@ from hotkey import (
     set_clipboard_text,
     visible_window_rects,
 )
+from private_text import find_private
 from screen_text import OcrUnavailable, count_words, free_memory, lines_text, read_lines
 from selection_tooltip import (
     _BLENDFUNCTION,
@@ -246,8 +250,8 @@ def virtual_screen() -> Rect:
 
 @dataclass
 class Picked:
-    """What the user chose to do with the box: `action` is one of ACTIONS, "image" (copy
-    the picture) or "save" (to `path`). `picture` has the marks in it. `text` is what
+    """What the user chose to do with the box: `action` is one of ACTIONS or QUESTIONS
+    (`自己輸入` is "ask"), "image" (copy the picture) or "save" (to `path`). `picture` has the marks in it. `text` is what
     Windows read in the box, None when it had not finished."""
 
     box: Rect
@@ -268,20 +272,35 @@ ACTIONS: tuple[tuple[str, str, str], ...] = (
     ("copy", "複製文字", "copy"),
     ("ask", "提問", "message-circle"),
 )
+# What 提問 offers in the place of the actions: (name, label, icon in the toolbar).
+QUESTIONS: tuple[tuple[str, str, str], ...] = (
+    ("explain", "解釋畫面", "book-open"),
+    ("table", "整理成表格", "file-text"),
+    ("points", "抓重點", "target"),
+    ("own", "自己輸入…", "message-circle"),
+)
 TOOL_HINTS = {
-    "rect": "方框　R", "arrow": "箭頭　A", "pen": "畫筆　P", "text": "文字　T", "mosaic": "馬賽克　M",
-    "size": "粗細與字級　[ 和 ]", "undo": "復原　Ctrl+Z", "redo": "重做　Ctrl+Y",
+    "rect": "方框　R", "arrow": "箭頭　A", "pen": "畫筆　P", "marker": "螢光筆　L", "number": "步驟編號　N",
+    "text": "文字　T", "mosaic": "馬賽克　M", "colour": "顏色　C", "delete": "刪除標註　Delete",
+    "hide": "用馬賽克蓋住，可復原　H", "back": "返回　Esc",
+    "size": "粗細與大小　[ 和 ]", "undo": "復原　Ctrl+Z", "redo": "重做　Ctrl+Y",
     "image": "複製圖片　Ctrl+C", "save": "儲存圖片　Ctrl+S", "close": "關閉　Esc",
     "more": "展開全部文字",
     "translate": "AI 看圖翻譯　Enter", "speak": "朗讀圖中文字", "copy": "複製圖中文字",
     "ask": "附上這張圖問 AI",
+    "explain": "把圖交給 AI，在卡片回答", "points": "把圖交給 AI，在卡片回答",
+    "table": "把圖交給 AI，在主視窗回答", "own": "在主視窗輸入問題",
 }
 REST_HINT = "拖曳邊角可調整範圍"
+MARKS_HINT = "點標註可移動或刪除"
+CHOSEN_HINT = "拖曳移動，Delete 刪除"
 TOOL_HINT_ON = {
-    "text": "點一下圖片輸入文字，Enter 完成", "mosaic": "拖曳蓋住不想讓人看到的內容",
+    "text": "點圖片輸入文字，Enter 完成", "marker": "沿著文字拖曳", "number": "點圖片放上下一個編號",
+    "mosaic": "拖曳蓋住不想讓人看到的內容",
     "rect": "在圖片上拖曳畫方框", "arrow": "在圖片上拖曳畫箭頭", "pen": "在圖片上拖曳畫線",
 }
 PANEL_W, PANEL_H = RESULT_W_DIP, 178.0  # as wide as the result card that takes its place
+HIDE_X = 114.0  # where the 遮住 chip starts: past "框到 1234 個字"
 HANDLES = ("nw", "n", "ne", "e", "se", "s", "sw", "w")
 
 
@@ -330,6 +349,24 @@ def boxed_words(lines: list[Any], box: Rect, hidden: list[Rect]) -> tuple[list[A
         if words:
             kept.append(words)
     return kept, bars
+
+
+def private_boxes(found: list[list[Any]], box: Rect, hidden: list[Rect], pad: int) -> list[Rect]:
+    """What looks private and still shows in the box: one rect for each find, with a
+    margin. Found on whole words, so one the edge cuts through counts too."""
+
+    def _shows(r: tuple[float, float, float, float]) -> bool:
+        if min(r[2], box[2]) <= max(r[0], box[0]) or min(r[3], box[3]) <= max(r[1], box[1]):
+            return False
+        return not any(h[0] <= r[0] and h[1] <= r[1] and h[2] >= r[2] and h[3] >= r[3] for h in hidden)
+
+    return [
+        (
+            int(min(r[0] for r in words)) - pad, int(min(r[1] for r in words)) - pad,
+            int(max(r[2] for r in words)) + pad + 1, int(max(r[3] for r in words)) + pad + 1,
+        )
+        for words in found if any(_shows(r) for r in words)
+    ]
 
 
 def handle_points(box: Rect) -> dict[str, tuple[int, int]]:
@@ -447,6 +484,7 @@ class RegionPicker:
         self._cursors: dict[str, Any] = {}
         # Kept from one capture to the next.
         self._colour = COLOURS[0]
+        self._marker_colour = COLOURS[1]  # a red highlighter is no use
         self._size = 1
         self._motion = "off"  # full / reduced / off, read at each opening
         self._pump = _FramePump(get_host_form, self._frame)
@@ -458,10 +496,15 @@ class RegionPicker:
         self._box: Rect | None = None
         self._editing = False
         # What the pressed button does: ("new" | "move" | "size" | "mark", start, box, edges),
-        # or ("panel", start, where the panel was, "" until it moves)
+        # ("panel", start, where the panel was, "" until it moves), or ("shift", start, box,
+        # "" until the chosen mark moves)
         self._drag: tuple[str, tuple[int, int], Rect | None, str] | None = None
         self._marks = Marks()
-        self._live: Mark | None = None
+        self._live: Mark | None = None  # being drawn, or moved
+        self._chosen: Mark | None = None  # one of the marks: framed, to be moved or deleted
+        self._choosing = False  # the colours are out, in the place of the tools
+        self._asking = False  # the questions are out, in the place of the actions
+        self._note = ""  # what was just done, until the next press
         self._tool = ""
         self._typing: Any = None
         self._modal = False
@@ -473,6 +516,8 @@ class RegionPicker:
         # Reading the words (one at a time, of the newest box).
         self._lines: list[Any] = []
         self._bars: list[Rect] = []
+        self._found: list[list[Any]] = []  # what looks private in _lines
+        self._private: list[Rect] = []  # ...and still shows in the box
         self._text = ""
         self._read_box: Rect | None = None  # the box `_lines` was read for
         self._reading: Rect | None = None
@@ -749,6 +794,9 @@ class RegionPicker:
             self._end_typing(keep=True)
             if not self._button_at(p):
                 return  # this click only ended the text
+        if self._note:
+            self._note = ""
+            self._draw_panel()
         if not self._editing or self._box is None:
             self._drag = ("new", p, None, "")
             self._invalidate_hint()
@@ -769,16 +817,24 @@ class RegionPicker:
             self._draw_panel()
             return
         self._select(0, 0)
+        mark = self._mark_at(p)
+        self._choose(mark)
         edges = handle_at(self._box, p, self._sc(9))
+        if mark is not None:
+            self._drag = ("shift", p, self._box, "")
+            return
         if edges:
             self._drag = ("size", p, self._box, edges)
         elif self._tool and _inside(self._box, p):
             if self._tool == "text":
                 self._start_typing(p)
                 return
-            width = self._px(MOSAIC_DIP if self._tool == "mosaic" else STROKES_DIP[self._size])
-            self._live = Mark(self._tool, self._colour, width, [p])
+            width = self._px(MOSAIC_DIP if self._tool == "mosaic" else WIDTHS_DIP[self._tool][self._size])
+            self._live = Mark(self._tool, self._tool_colour(), width, [p])
             self._drag = ("mark", p, self._box, "")
+            if self._tool == "number":  # there at once, and follows until it is let go
+                self._live.text = str(1 + sum(m.kind == "number" for m in self._marks.done))
+                self._invalidate(self._live.bounds())
             return
         elif self._tool:
             return  # a slip past the edge while drawing must not start another box
@@ -813,7 +869,7 @@ class RegionPicker:
         elif what == "move" and box is not None:
             self._set_box(moved(box, p[0] - start[0], p[1] - start[1], bounds))
         elif what == "mark" and self._live is not None and box is not None:
-            q = (max(box[0], min(box[2], p[0])), max(box[1], min(box[3], p[1])))
+            q = self._in_box(p)
             live = self._live
             if q == live.points[-1]:
                 return
@@ -826,9 +882,22 @@ class RegionPicker:
                 draw_on_surface(self._shown, piece, _Surface)
                 self._invalidate(piece.bounds())
                 return
-            live.points = [live.points[0], q]
+            live.points = [q] if live.kind == "number" else [
+                live.points[0], straight(live.points[0], q) if live.kind == "marker" else q,
+            ]
             self._invalidate(before)
             self._invalidate(live.bounds())
+        elif what == "shift" and self._chosen is not None:
+            dx, dy = (a - b for a, b in zip(self._in_box(p), start))
+            if not edges and max(abs(dx), abs(dy)) < self._sc(3):
+                return
+            if not edges:  # the picture without it; it is painted on top while it moves
+                self._drag = (what, start, box, "moving")
+                self._redraw_marks(but=self._chosen)
+            before = self._live or self._chosen
+            self._live = self._chosen.moved(dx, dy)
+            self._invalidate(self._frame_room(before))
+            self._invalidate(self._frame_room(self._live))
 
     def _release_at(self, p: tuple[int, int]) -> None:
         if self._selecting is not None:
@@ -839,6 +908,8 @@ class RegionPicker:
             self._draw_panel()
             if self._button_at(p) == pressed:
                 self._command(pressed)
+                if self._form is not None and self._leave is None and not self._pressed:
+                    self._hover_at(p)  # another button may be there now
             return
         if self._drag is None:
             return
@@ -848,6 +919,13 @@ class RegionPicker:
         if what == "panel":
             if not how:
                 self._select(0, 0)  # a click beside the words
+            self._hover_at(p)
+            return
+        if what == "shift":
+            live, self._live = self._live, None
+            if how and live is not None and self._chosen is not None:
+                self._chosen = self._marks.swap(self._chosen, live)
+                self._redraw_marks()
             self._hover_at(p)
             return
         if what == "new" and self._box != was:
@@ -890,7 +968,8 @@ class RegionPicker:
         if not self._editing:
             return
         button = self._button_at(p)
-        edges = "" if button else handle_at(self._box, p, self._sc(9))
+        mark = None if button else self._mark_at(p)
+        edges = "" if button or mark is not None else handle_at(self._box, p, self._sc(9))
         inside = _inside(self._box, p)
         side = edges if len(edges) == 1 else ""
         if side != self._edge:
@@ -900,6 +979,8 @@ class RegionPicker:
             self._edge = side
         if button:
             cursor = "" if button == "panel" else "hand"
+        elif mark is not None:
+            cursor = "move"
         else:
             cursor = edges or ("" if not inside else "text" if self._tool == "text" else "" if self._tool else "move")
         if button == "panel" and self._on_words(p):
@@ -975,14 +1056,20 @@ class RegionPicker:
         return WF.Cursors.Default
 
     def _back(self) -> None:
-        """Esc or a right click: one layer at a time (text, tool, picker)."""
+        """Esc or a right click: one layer at a time (text, colours, questions, mark, tool,
+        picker)."""
         if self._typing is not None:
             self._end_typing(keep=False)
-        elif self._drag is not None and self._drag[0] == "mark":
+        elif self._drag is not None and self._drag[0] in ("mark", "shift"):
             self._drag, self._live = None, None
             self._redraw_marks()
+        elif self._choosing or self._asking:
+            self._choosing = self._asking = False
+            self._swap_buttons()
         elif self._selected:
             self._select(0, 0)
+        elif self._chosen is not None:
+            self._choose(None)
         elif self._tool:
             self._set_tool("")
         else:
@@ -1019,22 +1106,29 @@ class RegionPicker:
             if command:
                 self._command(command)
             return command is not None
+        row = QUESTIONS if self._asking else ACTIONS
         if key in ("Return", "Enter"):
-            self._command("translate")
+            self._command(row[0][0])
             return True
         for prefix in ("D", "NumPad"):
             if key.startswith(prefix) and key[len(prefix):] in ("1", "2", "3", "4"):
-                self._command(ACTIONS[int(key[len(prefix):]) - 1][0])
+                self._command(row[int(key[len(prefix):]) - 1][0])
                 return True
-        tool = {"R": "rect", "A": "arrow", "P": "pen", "T": "text", "M": "mosaic"}.get(key)
-        if tool:
-            self._command(tool)
+        command = {
+            "R": "rect", "A": "arrow", "P": "pen", "L": "marker", "N": "number", "T": "text", "M": "mosaic",
+            "C": "colour", "H": "hide", "Delete": "delete", "Back": "delete",
+        }.get(key)
+        if command:
+            if self._offered(command):
+                self._command(command)
             return True
         if key in ("OemOpenBrackets", "OemCloseBrackets", "Oem6"):
-            self._size = max(0, min(len(STROKES_DIP) - 1, self._size + (-1 if key == "OemOpenBrackets" else 1)))
-            self._draw_panel()
+            self._set_size(max(0, min(2, self._size_now() + (-1 if key == "OemOpenBrackets" else 1))))
             return True
         step = {"Left": (-1, 0), "Right": (1, 0), "Up": (0, -1), "Down": (0, 1)}.get(key)
+        if step and self._chosen is not None:
+            self._swap_chosen(self._chosen.moved(*(v * (10 if shift else 1) for v in step)), nudge=True)
+            return True
         if step:
             # Arrows move the box by a pixel, with Shift its right and bottom edge.
             bounds = self._local_bounds()
@@ -1049,12 +1143,31 @@ class RegionPicker:
     def _command(self, name: str) -> None:
         if name in TOOLS:
             self._set_tool("" if self._tool == name else name)
+        elif name == "colour":
+            self._choosing = not self._choosing
+            self._swap_buttons()
         elif name.startswith("#"):
-            self._colour = name
-            self._draw_panel()
+            if self._styled() == "marker":
+                self._marker_colour = name
+            else:
+                self._colour = name
+            self._choosing = False
+            self._swap_buttons()
+            if self._chosen is not None and self._chosen.colour != name:
+                self._swap_chosen(replace(self._chosen, colour=name))
         elif name == "size":
-            self._size = (self._size + 1) % len(STROKES_DIP)
-            self._draw_panel()
+            self._set_size((self._size_now() + 1) % 3)
+        elif name == "delete":
+            if self._chosen is not None:
+                self._marks.remove(self._chosen)
+                self._redraw_marks()
+        elif name == "hide":
+            self._hide_private()
+        elif name in ("ask", "back"):
+            self._asking = not self._asking
+            self._swap_buttons()
+        elif name == "own":
+            self._finish("ask")
         elif name in ("undo", "redo"):
             if self._marks.undo() if name == "undo" else self._marks.redo():
                 self._redraw_marks()
@@ -1070,10 +1183,107 @@ class RegionPicker:
 
     def _set_tool(self, tool: str) -> None:
         self._tool = tool
+        self._choose(None)
+        if self._choosing:
+            self._choosing = False
+            self._lay_out_panel()
         self._glide_to("_tool_box", self._button_rect(tool))
-        for r in self._bars:  # the word marks step aside while the user draws
+        for r in (*self._bars, *self._private):  # the word marks step aside while the user draws
             self._invalidate(r)
         self._draw_panel()
+
+    def _swap_buttons(self) -> None:
+        """Other buttons in the place of a row (the questions, the colours)."""
+        if self._panel_at is None:
+            return
+        self._lay_out_panel()
+        self._hover, self._hover_box, self._tool_box = "", None, None
+        self._glide_to("_tool_box", self._button_rect(self._tool))
+        self._draw_panel()
+
+    # ---- UI thread: the chosen mark --------------------------------------------------
+
+    def _mark_at(self, p: tuple[int, int]) -> Mark | None:
+        """The mark a press at `p` takes hold of. With a tool on, a press draws, also over
+        another mark; only a number or text is taken by its own tool, as a click there
+        would put a second one on top of it."""
+        if self._box is None or not _inside(self._box, p):
+            return None
+        mark = self._marks.at(p, self._sc(5))
+        if mark is not None and self._tool and not (mark.kind == self._tool and self._tool in ("number", "text")):
+            return None
+        return mark
+
+    def _choose(self, mark: Mark | None) -> None:
+        if mark is self._chosen:
+            return
+        for m in (self._chosen, mark):
+            if m is not None:
+                self._invalidate(self._frame_room(m))
+        self._chosen = mark
+        if self._choosing:
+            self._choosing = False
+            self._swap_buttons()
+        self._draw_panel()
+
+    def _frame_room(self, mark: Mark) -> Rect:
+        """Everything painted for a chosen mark: itself and its frame."""
+        out = self._sc(4) + self._line + 1
+        a, b = mark.bounds(), mark.outline()
+        return min(a[0], b[0] - out), min(a[1], b[1] - out), max(a[2], b[2] + out), max(a[3], b[3] + out)
+
+    def _swap_chosen(self, new: Mark, nudge: bool = False) -> None:
+        assert self._chosen is not None
+        self._chosen = self._marks.swap(self._chosen, new, nudge)
+        self._redraw_marks()
+
+    def _in_box(self, p: tuple[int, int]) -> tuple[int, int]:
+        assert self._box is not None
+        return max(self._box[0], min(self._box[2], p[0])), max(self._box[1], min(self._box[3], p[1]))
+
+    def _styled(self) -> str:
+        """The kind of mark the size and colour buttons change: the chosen one, else what
+        the tool draws."""
+        kind = self._chosen.kind if self._chosen is not None else self._tool
+        return kind if kind in WIDTHS_DIP else ""
+
+    def _tool_colour(self) -> str:
+        if self._chosen is not None and self._styled():
+            return self._chosen.colour
+        return self._marker_colour if self._tool == "marker" else self._colour
+
+    def _size_now(self) -> int:
+        if self._chosen is None or not self._styled():
+            return self._size
+        widths = [self._px(w) for w in WIDTHS_DIP[self._chosen.kind]]
+        return min(range(3), key=lambda i: abs(widths[i] - self._chosen.width))  # type: ignore[union-attr]
+
+    def _set_size(self, size: int) -> None:
+        if not self._styled():
+            return
+        self._size = size
+        old = self._chosen
+        if old is None:
+            self._draw_panel()
+            return
+        new = replace(old, width=self._px(WIDTHS_DIP[old.kind][size]))
+        if new.kind == "text":
+            new.size = text_size(new.text, new.width)
+        if new != old:
+            self._swap_chosen(new)
+
+    def _hide_private(self) -> None:
+        """Mosaic over all that looks private, as one step to undo. One tile high: what is
+        left of a line of digits then has no shape at all."""
+        found = self._private
+        if not found:
+            return
+        self._marks.add(*(
+            Mark("mosaic", self._colour, max(self._px(MOSAIC_DIP), float(r[3] - r[1])), [r[:2], r[2:]]) for r in found
+        ))
+        self._note = f"已遮住 {len(found)} 處，請再檢查一次"
+        log.info("screen capture: %d private parts covered", len(found))
+        self._redraw_marks()
 
     # ---- UI thread: marks -----------------------------------------------------------
 
@@ -1088,12 +1298,15 @@ class RegionPicker:
             draw_on_surface(self._shown, mark, _Surface)
         self._after_marks()
 
-    def _redraw_marks(self) -> None:
+    def _redraw_marks(self, but: Mark | None = None) -> None:
         assert self._shown is not None and self._bright is not None
         _gdi32.BitBlt(self._shown.hdc, 0, 0, self._shown.w, self._shown.h, self._bright.hdc, 0, 0, SRCCOPY)
         _gdi32.GdiFlush()
         for mark in self._marks.done:
-            draw_on_surface(self._shown, mark, _Surface)
+            if mark is not but:
+                draw_on_surface(self._shown, mark, _Surface)
+        if not self._marks.has(self._chosen):
+            self._chosen = None  # undone or deleted
         self._after_marks()
 
     def _after_marks(self) -> None:
@@ -1112,10 +1325,9 @@ class RegionPicker:
         box.WordWrap = False
         box.BorderStyle = getattr(WF.BorderStyle, "None")
         box.Font = Drawing.Font(FONT_FAMILY, float(height), Drawing.FontStyle.Bold, Drawing.GraphicsUnit.Pixel)
-        box.ForeColor = Drawing.ColorTranslator.FromHtml(self._colour)
+        box.ForeColor = Drawing.ColorTranslator.FromHtml(self._tool_colour())
         # Whichever ground the colour can be read on; it is gone once the text is placed.
-        light = self._colour in ("#FFFFFF", "#FACC15", "#22C55E")
-        box.BackColor = Drawing.ColorTranslator.FromHtml("#111827" if light else "#FFFFFF")
+        box.BackColor = Drawing.ColorTranslator.FromHtml("#FFFFFF" if is_dark(self._tool_colour()) else "#111827")
         line = int(box.Font.Height)
         room = self._box[2] - p[0]
         # Text placed near the right or bottom edge starts where a few letters still fit.
@@ -1143,7 +1355,7 @@ class RegionPicker:
         box.Font.Dispose()
         box.Dispose()
         self._form.Focus()
-        mark = Mark("text", colour, height, [at], text)
+        mark = Mark("text", colour, height, [at], text, text_size(text, height))
         if keep and mark.drawn():
             self._add_mark(mark)
 
@@ -1181,11 +1393,16 @@ class RegionPicker:
                 [(w, (r[0] + area[0], r[1] + area[1], r[2] + area[0], r[3] + area[1])) for w, r in line]
                 for line in lines
             ]
-            self._post(lambda: _done(placed, none))
+            try:
+                found = find_private(placed)
+            except Exception:
+                log.exception("screen capture: looking for private text failed")
+                found = []
+            self._post(lambda: _done(placed, found, none))
             if self._form is not form:
                 free_memory()  # closed meanwhile: _close came too early for this picture
 
-        def _done(placed: list[Any], none: bool) -> None:
+        def _done(placed: list[Any], found: list[Any], none: bool) -> None:
             if self._form is not form or form is None:
                 return
             self._reading = None
@@ -1193,7 +1410,7 @@ class RegionPicker:
             self._no_ocr = none
             if self._beam_t0 and not self._beam_done and self._text_ready():
                 self._beam_done = _now()
-            self._lines = placed
+            self._lines, self._found = placed, found
             self._mark_words()
             self._draw_panel()
             if not none:
@@ -1202,12 +1419,17 @@ class RegionPicker:
         threading.Thread(target=_read, daemon=True, name="CaptureRead").start()
 
     def _mark_words(self) -> None:
-        old = self._bars
+        old, was = self._bars, self._private
         if self._box is None:
             kept: list[Any] = []
-            self._bars = []
+            self._bars, self._private = [], []
         else:
-            kept, self._bars = boxed_words(self._lines, self._box, self._marks.hidden())
+            hidden = self._marks.hidden()
+            kept, self._bars = boxed_words(self._lines, self._box, hidden)
+            self._private = private_boxes(self._found, self._box, hidden, self._sc(3))
+        if self._private != was:
+            for r in (*was, *self._private):
+                self._invalidate(r)
         text = lines_text(kept)
         if text != self._text:
             self._text, self._selected, self._selecting, self._copied = text, None, None, ""
@@ -1245,6 +1467,7 @@ class RegionPicker:
         self._scan_t0 = self._beam_t0 = self._beam_done = self._handles_t0 = 0.0
         self._box = box
         self._unfolded, self._scroll = False, 0  # other words
+        self._asking, self._note, self._chosen = False, "", None
         self._selecting = None
         self._glide = None
         self._glide_shown = self._window
@@ -1294,7 +1517,8 @@ class RegionPicker:
         left, top, right, bottom = lit
         try:
             if box is not None:
-                if live is not None and live.kind in ("rect", "arrow"):
+                moving = self._drag is not None and self._drag[0] == "shift"
+                if live is not None and live.kind != "mosaic" and (moving or live.kind != "pen"):
                     state = g.Save()
                     g.SetClip(rect(box[0], box[1], box[2] - box[0], box[3] - box[1]), Drawing2D.CombineMode.Intersect)
                     draw_vector(g, live)
@@ -1302,6 +1526,7 @@ class RegionPicker:
                 if not self._tool and self._typing is None:
                     self._paint_words(g, (x, y, x + w, y + h), now)
                 self._paint_scan(g, box, now)
+                self._paint_frame(g, box)
             # Outside the box, so the line never covers what is boxed.
             for rx, ry, rw, rh in (
                 (left - b, top - b, right - left + 2 * b, b), (left - b, bottom, right - left + 2 * b, b),
@@ -1332,6 +1557,28 @@ class RegionPicker:
             )
         finally:
             g.ReleaseHdc(ptr)
+
+    def _paint_frame(self, g: Any, box: Rect) -> None:
+        """A dashed line around the chosen mark; on the window only, like the word marks."""
+        mark = self._live if self._live is not None and self._chosen is not None else self._chosen
+        if mark is None:
+            return
+        import System.Drawing as Drawing  # type: ignore
+        import System.Drawing.Drawing2D as Drawing2D  # type: ignore
+
+        out = self._sc(4)
+        l, t, r, b = mark.outline()
+        state = g.Save()
+        g.SetClip(Drawing.Rectangle(box[0], box[1], box[2] - box[0], box[3] - box[1]), Drawing2D.CombineMode.Intersect)
+        g.SmoothingMode = getattr(Drawing2D.SmoothingMode, "None")
+        # White under the accent's dashes: it shows on any picture.
+        for ink, dash in ((Drawing.Color.White, False), (colour(self._accent), True)):
+            pen = Drawing.Pen(ink, float(self._line))
+            if dash:
+                pen.DashStyle = Drawing2D.DashStyle.Dash
+            g.DrawRectangle(pen, l - out, t - out, r - l + 2 * out, b - t + 2 * out)
+            pen.Dispose()
+        g.Restore(state)
 
     def _paint_corners(self, g: Any, box: Rect, accent: Any, now: float) -> None:
         """A bracket at each corner; the bar of a side only while the pointer is on it."""
@@ -1376,6 +1623,11 @@ class RegionPicker:
             if started is not None:
                 right = int(started[1] + (r[2] - started[1]) * wipe(now - started[0]))
             round_fill(g, (r[0], r[1], right, r[3]), self._sc(4), self._accent, alpha=72)
+        warning = self._use_look().rgb["warning"]
+        for r in self._private:  # what 遮住 would cover
+            if r[0] < clip[2] and r[2] > clip[0] and r[1] < clip[3] and r[3] > clip[1]:
+                part = max(r[0], self._box[0]), max(r[1], self._box[1]), min(r[2], self._box[2]), min(r[3], self._box[3])
+                round_fill(g, part, self._sc(4), warning, alpha=96)
         g.PixelOffsetMode = Drawing2D.PixelOffsetMode.Default
         g.SmoothingMode = getattr(Drawing2D.SmoothingMode, "None")
 
@@ -1471,7 +1723,7 @@ class RegionPicker:
 
     def _paint_size(self, g: Any, box: Rect) -> None:
         """"700 x 225" while the box changes, or on the window a click would take."""
-        if self._editing and (self._drag is None or self._drag[0] in ("mark", "move", "panel")):
+        if self._editing and (self._drag is None or self._drag[0] in ("mark", "shift", "move", "panel")):
             return
         if box[2] - box[0] < 1:
             return
@@ -1750,11 +2002,17 @@ class RegionPicker:
         sc, look = self._sc, self._use_look()
         pad, right = sc(10), sc(PANEL_W) - sc(10)
         out: list[tuple[Rect, str]] = [((right - sc(26), sc(6), right, sc(32)), "close")]
+        w = sc(8) + look.measure("遮住 99 處個資")[0] + sc(8) + sc(18) + sc(4)
+        out.append(((sc(HIDE_X), sc(6), sc(HIDE_X) + w, sc(32)), "hide"))
         field = self._field()
         out.append(((field[2] - sc(28), field[1] + sc(4), field[2] - sc(4), field[1] + sc(28)), "more"))
         x, y = pad, sc(94) + self._taller
-        for name, label, _icon in ACTIONS:  # as wide as their words, like the toolbar's
-            w = sc(9) + sc(13) + sc(6) + look.measure(label)[0] + sc(8) + sc(18) + sc(6)
+        if self._asking:
+            out.append(((x, y, x + sc(28), y + sc(30)), "back"))
+            x += sc(28) + sc(6)
+        for name, label, _icon in QUESTIONS if self._asking else ACTIONS:  # as wide as their words, like the toolbar's
+            icon = 0 if self._asking else sc(13) + sc(6)
+            w = sc(9) + icon + look.measure(label)[0] + sc(8) + sc(18) + sc(6)
             out.append(((x, y, x + w, y + sc(30)), name))
             x += w + sc(6)
         y = sc(142) + self._taller
@@ -1765,10 +2023,14 @@ class RegionPicker:
 
         x = pad
         for tool in TOOLS:
-            x = put(x, 30, tool) + sc(2)
-        x = put(x + sc(6), 28, "size") + sc(2)
-        for swatch in COLOURS:
-            x = put(x, 20, swatch)
+            if not self._choosing:
+                put(x, 30, tool)
+            x += sc(30) + sc(2)
+        if self._choosing:
+            for i, swatch in enumerate(COLOURS):
+                put(pad + i * sc(32), 30, swatch)
+        x = put(put(x + sc(6), 28, "colour"), 28, "size")
+        put(x, 28, "delete")
         x = right
         for name in ("save", "image", "redo", "undo"):
             put(x - sc(28), 28, name)
@@ -1909,11 +2171,15 @@ class RegionPicker:
         self._draw_panel()
 
     def _offered(self, name: str) -> bool:
-        """Size and colours show only with a tool they change, the button that unfolds the
+        """Size and colour show only with a tool or chosen mark they change, the button that unfolds the
         words only when there are more of them; their room is kept."""
         if name == "more":
             return self._unfolded or self._overflow() > 0
-        return self._tool not in ("", "mosaic") if name == "size" or name.startswith("#") else True
+        if name == "delete":
+            return self._chosen is not None
+        if name == "hide":
+            return bool(self._private) and self._text_ready()
+        return bool(self._styled()) if name in ("size", "colour") else True
 
     def _headline(self) -> tuple[str, str]:
         """(what was boxed, the words)."""
@@ -1927,9 +2193,9 @@ class RegionPicker:
 
     def _enabled(self, name: str) -> bool:
         if name == "undo":
-            return bool(self._marks.done)
+            return self._marks.can_undo
         if name == "redo":
-            return bool(self._marks.undone)
+            return self._marks.can_redo
         if name in ("speak", "copy"):
             return bool(self._text) or not self._text_ready()
         return True
@@ -1954,10 +2220,12 @@ class RegionPicker:
             hint = self._copied or f"已選 {count_words(self._selection())} 個字　Ctrl+C 複製"
         elif self._selected and self._hover == "speak":
             hint = "朗讀選取的文字"
-        hint = hint or TOOL_HINT_ON.get(self._tool) or REST_HINT
+        rest = CHOSEN_HINT if self._chosen is not None else MARKS_HINT if self._marks.done else REST_HINT
+        hint = hint or self._note or (TOOL_HINT_ON.get(self._tool) if self._chosen is None else None) or rest
+        hide = self._button_rect("hide") if self._offered("hide") else None
         texts.append(("label", title, pad + sc(2), sc(6), card.w // 2, sc(32), rgb["text"], DT_LABEL, None))
         texts.append((
-            "label", hint, sc(120), sc(6), right - sc(32), sc(32), rgb["muted"], DT_LABEL | DT_RIGHT | DT_END_ELLIPSIS, None,
+            "label", hint, hide[2] + sc(8) if hide else sc(HIDE_X), sc(6), right - sc(32), sc(32), rgb["muted"], DT_LABEL | DT_RIGHT | DT_END_ELLIPSIS, None,
         ))
         # The words in a box of their own, like the result card's.
         field = self._field()
@@ -1977,12 +2245,13 @@ class RegionPicker:
         chosen = self._highlight(self._tool_box, self._tool, now)
         if chosen is not None:
             round_fill(g, chosen, sc(7), rgb["accent_bg"])
-        actions = {a[0]: (i, a) for i, a in enumerate(ACTIONS)}
+        row = QUESTIONS if self._asking else ACTIONS
+        actions = {a[0]: (i, a) for i, a in enumerate(row)}
         for r, name in self._buttons:
-            if name in actions and name != "translate":
+            if (name in actions and name != row[0][0]) or (name == "hide" and hide):
                 round_fill(g, r, sc(7), rgb["bg"], rgb["border"], line)
         if spot is not None:
-            on_chip = self._hover in actions
+            on_chip = self._hover in actions or self._hover == "hide"
             round_fill(g, spot, sc(7), rgb["accent_bg" if on_chip else "hover"], rgb["accent"] if on_chip else None, line)
 
         for r, name in self._buttons:
@@ -2000,16 +2269,25 @@ class RegionPicker:
                 texts.append(("icon", glyph, *r, mix_rgb(rgb["muted"], rgb["text"], lit), DT_LABEL_CENTER, None))
             elif name.startswith("#"):
                 self._draw_swatch(g, r, name)
+            elif name == "hide":
+                self._draw_hide(g, texts, r, lit)
+            elif name == "colour":
+                self._draw_swatch(g, r, self._tool_colour(), ringed=self._choosing)
+            elif name == "number":
+                self._draw_tool_icon(g, r, name, rgb["accent" if name == self._tool else "muted"])
+                texts.append(("num", "1", *r, rgb["accent" if name == self._tool else "muted"], DT_LABEL_CENTER, None))
             elif name == "size":
-                d = float(sc((5.0, 8.0, 12.0)[self._size]))
+                d = float(sc((5.0, 8.0, 12.0)[self._size_now()]))
                 x, y = (r[0] + r[2] - d) / 2.0, (r[1] + r[3] - d) / 2.0
                 round_fill(g, (x, y, x + d, y + d), d / 2, rgb["text"])
             elif name == "text":
                 texts.append(("label", "文", *r, rgb["accent"] if name == self._tool else rgb["muted"], DT_LABEL_CENTER, None))
+            elif name == "marker":
+                texts.append(("tool", "\ue7e6", *r, rgb["accent" if name == self._tool else "muted"], DT_LABEL_CENTER, None))
             elif name in TOOLS:
                 self._draw_tool_icon(g, r, name, rgb["accent" if name == self._tool else "muted"])
             else:
-                glyph = {"undo": "\ue7a7", "redo": "\ue7a6", "image": "\ue8c8", "save": "\ue74e"}[name]
+                glyph = {"undo": "\ue7a7", "redo": "\ue7a6", "image": "\ue8c8", "save": "\ue74e", "delete": "\ue74d", "back": "\ue72b"}[name]
                 texts.append(("tool", glyph, *r, mix_rgb(rgb["muted"], rgb["text"], lit) if on else ink, DT_LABEL_CENTER, None))
         look.text(g, texts)
         if words:
@@ -2069,15 +2347,26 @@ class RegionPicker:
             badge = mix_rgb(rgb["bg"], rgb["accent"], lit)
             number = (rgb["bg"] if lit >= 0.5 else rgb["accent"]) if on else ink
         x, side = r[0] + sc(9), sc(18)
-        texts.append(("icon", action_glyph(action[2], look.fluent), x, r[1], x + sc(13), r[3], icon, DT_LABEL_CENTER, None))
-        x += sc(13) + sc(6)
+        if not self._asking:
+            texts.append(("icon", action_glyph(action[2], look.fluent), x, r[1], x + sc(13), r[3], icon, DT_LABEL_CENTER, None))
+            x += sc(13) + sc(6)
         bx, by = r[2] - sc(6) - side, (r[1] + r[3] - side) // 2
         round_fill(g, (bx, by, bx + side, by + side), 4.5 * self._scale, badge)
         texts.append(("label", action[1], x, r[1], bx, r[3], ink, DT_LABEL, None))
         key = ("icon", ICON_GLYPHS["enter"]) if index == 0 else ("num", str(index + 1))
         texts.append((*key, bx, by, bx + side, by + side, number, DT_LABEL_CENTER, None))
 
-    def _draw_swatch(self, g: Any, r: Rect, name: str) -> None:
+    def _draw_hide(self, g: Any, texts: list[tuple[Any, ...]], r: Rect, lit: float) -> None:
+        """遮住 N 處個資, with the colour its finds have on the picture."""
+        assert self._look is not None
+        sc, rgb = self._sc, self._look.rgb
+        ink = mix_rgb(rgb["warning"], rgb["accent"], lit)
+        bx, by, side = r[2] - sc(4) - sc(18), (r[1] + r[3] - sc(18)) // 2, sc(18)
+        round_fill(g, (bx, by, bx + side, by + side), 4.5 * self._scale, mix_rgb(rgb["bg"], ink, 0.18))
+        texts.append(("label", f"遮住 {len(self._private)} 處個資", r[0] + sc(8), r[1], bx, r[3], ink, DT_LABEL, None))
+        texts.append(("num", "H", bx, by, bx + side, by + side, ink, DT_LABEL_CENTER, None))
+
+    def _draw_swatch(self, g: Any, r: Rect, name: str, ringed: bool | None = None) -> None:
         import System.Drawing as Drawing  # type: ignore
 
         assert self._look is not None
@@ -2085,7 +2374,7 @@ class RegionPicker:
         x, y = (r[0] + r[2] - d) / 2.0, (r[1] + r[3] - d) / 2.0
         # Ringed, so white shows on a light theme and black on a dark one.
         round_fill(g, (x, y, x + d, y + d), d / 2, hex_rgb(name), mix_rgb(hex_rgb(name), rgb["muted"], 0.6), float(self._line))
-        if name == self._colour:
+        if name == self._tool_colour() if ringed is None else ringed:
             ring, o = Drawing.Pen(colour(rgb["accent"]), max(1.0, 1.5 * self._scale)), float(self._sc(2.5))
             g.DrawEllipse(ring, x - o - 0.5, y - o - 0.5, d + 2 * o, d + 2 * o)
             ring.Dispose()
@@ -2105,7 +2394,9 @@ class RegionPicker:
             brush.Dispose()
             return
         pen = make_pen("#%02X%02X%02X" % ink, max(1.0, 1.35 * u))
-        if name == "rect":
+        if name == "number":
+            g.DrawEllipse(pen, float(cx - 8 * u - 0.5), float(cy - 8 * u - 0.5), float(16 * u), float(16 * u))
+        elif name == "rect":
             g.DrawRectangle(pen, float(cx - 6 * u), float(cy - 5 * u), float(12 * u), float(10 * u))
         elif name == "arrow":
             g.DrawLine(pen, float(cx - 5 * u), float(cy + 5 * u), float(cx + 5 * u), float(cy - 5 * u))

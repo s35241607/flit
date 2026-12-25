@@ -171,20 +171,27 @@ export function useImageAttachments(opts: {
   }
 
   /** A picture the host sends (a boxed part of the screen). False when it was not added. */
-  function addPicture(dataUrl: string, name: string): boolean {
+  /** A picture from the host (a boxed part of the screen) as an attachment. */
+  function pictureAttachment(dataUrl: string, name: string): ImageAttachment | null {
     const found = /^data:image\/(png|jpeg);base64,/.exec(dataUrl)
-    if (!found) return false
-    if (pendingImages.value.length + reading >= MAX_ATTACHMENTS) {
-      showToast(`單次最多附加 ${MAX_ATTACHMENTS} 個檔案`)
-      return false
-    }
-    pendingImages.value.push({
+    if (!found) return null
+    return {
       id: `att-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
       dataUrl,
       name: `${name}.${found[1] === 'png' ? 'png' : 'jpg'}`,
       kind: 'image',
       size: Math.floor(((dataUrl.length - found[0].length) * 3) / 4),
-    })
+    }
+  }
+
+  function addPicture(dataUrl: string, name: string): boolean {
+    const picture = pictureAttachment(dataUrl, name)
+    if (!picture) return false
+    if (pendingImages.value.length + reading >= MAX_ATTACHMENTS) {
+      showToast(`單次最多附加 ${MAX_ATTACHMENTS} 個檔案`)
+      return false
+    }
+    pendingImages.value.push(picture)
     return true
   }
 
@@ -236,6 +243,7 @@ export function useImageAttachments(opts: {
     handleDragOver,
     handleDrop,
     addPicture,
+    pictureAttachment,
     removePendingImage,
     clearPendingImages,
   }

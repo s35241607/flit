@@ -87,13 +87,18 @@ def test_the_panel_is_as_wide_as_the_result_card_and_its_buttons_fit(scale: floa
     picker._scale = scale
     # Noto Sans TC: a CJK character is as wide as the font size.
     picker._use_look = lambda: type("L", (), {"measure": lambda _s, text: (round(len(text) * 13 * scale), 0)})()
-    picker._lay_out_panel()
-    rects = [r for r, _name in picker._buttons]
-    edge = round(10 * scale)
-    for r in rects:
-        assert r[0] >= edge and r[2] <= round(sc.PANEL_W * scale) - edge and r[3] <= round(sc.PANEL_H * scale)
-    for a, b in itertools.combinations(rects, 2):
-        assert a[2] <= b[0] or b[2] <= a[0] or a[3] <= b[1] or b[3] <= a[1], (a, b)
+    edge, places = round(10 * scale), []
+    for picker._asking, picker._choosing in ((False, False), (True, False), (False, True)):
+        picker._lay_out_panel()
+        rects = [r for r, _name in picker._buttons]
+        for r in rects:
+            assert r[0] >= edge and r[2] <= round(sc.PANEL_W * scale) - edge and r[3] <= round(sc.PANEL_H * scale)
+        for a, b in itertools.combinations(rects, 2):
+            assert a[2] <= b[0] or b[2] <= a[0] or a[3] <= b[1] or b[3] <= a[1], (a, b)
+        places.append({n: r for r, n in picker._buttons})
+    # Opening the questions or the colours moves nothing that stays.
+    for other in places[1:]:
+        assert all(other[n] == r for n, r in places[0].items() if n in other)
 
 
 @pytest.mark.parametrize("box", [(100, 100, 700, 300), (100, 700, 700, 1000), (0, 0, 1900, 1040), (700, 20, 900, 1030)])
@@ -184,11 +189,136 @@ def test_copying_takes_the_selected_part_and_keeps_the_panel(monkeypatch: pytest
 def test_size_and_colours_show_only_with_a_tool_they_change() -> None:
     picker = sc.RegionPicker(lambda: None)
     shown = {}
-    for tool in ("", "rect", "arrow", "pen", "text", "mosaic"):
+    for tool in ("", *cm.TOOLS):
         picker._tool = tool
-        shown[tool] = picker._offered("size") and picker._offered(cm.COLOURS[0])
-        assert picker._offered("undo") and picker._offered("translate")
-    assert shown == {"": False, "rect": True, "arrow": True, "pen": True, "text": True, "mosaic": False}
+        shown[tool] = picker._offered("size") and picker._offered("colour")
+        assert picker._offered("undo") and picker._offered("translate") and not picker._offered("delete")
+    assert shown == {"": False, "mosaic": False} | {t: True for t in cm.TOOLS if t != "mosaic"}
+    picker._tool, picker._chosen = "", _mark("arrow", (0, 0), (50, 0))
+    assert picker._offered("size") and picker._offered("colour") and picker._offered("delete")
+
+
+def _mark(kind: str, *points: tuple[int, int], width: float = 4, text: str = "") -> cm.Mark:
+    return cm.Mark(kind, "#EF4444", width, list(points), text, (80, 30) if kind == "text" else (0, 0))
+
+
+def test_the_mark_under_the_pointer() -> None:
+    marks = cm.Marks()
+    marks.add(_mark("rect", (10, 10), (210, 110)))
+    marks.add(_mark("mosaic", (300, 10), (400, 60), width=16))
+    marks.add(_mark("arrow", (10, 200), (110, 200)))
+    marks.add(_mark("text", (300, 200), width=24, text="看這裡"))
+    marks.add(_mark("number", (105, 200), width=26))  # over the arrow's end
+
+    def kind(x: int, y: int) -> str:
+        found = marks.at((x, y), 5)
+        return found.kind if found else ""
+
+    assert kind(12, 60) == "rect" and kind(100, 60) == ""  # what the box goes around stays free
+    assert kind(350, 30) == "mosaic" and kind(50, 204) == "arrow" and kind(50, 215) == ""
+    assert kind(320, 215) == "text" and kind(390, 215) == ""
+    assert kind(105, 200) == "number"  # the one on top
+
+
+def test_moving_changing_and_deleting_are_undone() -> None:
+    marks = cm.Marks()
+    a, b = _mark("rect", (0, 0), (50, 50)), _mark("pen", (5, 5), (9, 9))
+    marks.add(a)
+    marks.add(b)
+    moved = marks.swap(a, a.moved(10, -3))
+    assert marks.done == [moved, b] and moved.rect == (10, -3, 60, 47) and a.rect == (0, 0, 50, 50)
+    marks.remove(moved)
+    assert marks.done == [b] and not marks.has(moved) and not marks.has(None)
+    assert marks.undo() and marks.undo() and marks.done == [a, b]
+    assert marks.redo() and marks.has(moved) and marks.can_redo
+    for _ in range(5):  # the arrow keys: one step back
+        moved = marks.swap(moved, moved.moved(1, 0), nudge=True)
+    assert moved.rect[0] == 15 and not marks.can_redo
+    assert marks.undo() and marks.done[0].rect[0] == 10
+
+
+def test_steps_are_numbered_in_order() -> None:
+    marks = cm.Marks()
+    for i in range(3):
+        marks.add(_mark("number", (i * 40, 0), width=26))
+        marks.add(_mark("rect", (0, 0), (9, 9)))
+    assert [m.text for m in marks.done if m.kind == "number"] == ["1", "2", "3"]
+    marks.remove(marks.done[2])
+    assert [(m.points[0][0], m.text) for m in marks.done if m.kind == "number"] == [(0, "1"), (80, "2")]
+    marks.undo()
+    assert [m.text for m in marks.done if m.kind == "number"] == ["1", "2", "3"]
+
+
+def test_the_highlighter_straightens() -> None:
+    assert cm.straight((0, 0), (200, 20)) == (200, 0)
+    assert cm.straight((0, 0), (10, -200)) == (0, -200)
+    assert cm.straight((0, 0), (100, 90)) == (100, 90)
+
+
+def test_what_looks_private_until_it_is_covered() -> None:
+    found = [[(10, 10, 60, 30), (66, 10, 120, 30)], [(10, 210, 90, 230)]]
+    assert sc.private_boxes(found, (0, 0, 200, 100), [], 3) == [(7, 7, 124, 34)]  # the other is outside
+    assert sc.private_boxes(found, (0, 0, 20, 100), [], 3) == [(7, 7, 124, 34)]  # the edge cuts it
+    assert sc.private_boxes(found, (0, 0, 200, 300), [(7, 7, 62, 34)], 3) == [(7, 7, 124, 34), (7, 207, 94, 234)]
+    assert sc.private_boxes(found, (0, 0, 200, 100), [(7, 7, 124, 34)], 3) == []
+
+
+def test_covering_what_is_private_is_one_step(monkeypatch: pytest.MonkeyPatch) -> None:
+    picker = sc.RegionPicker(lambda: None)
+    picker._box, picker._read_box, picker._editing = (0, 0, 400, 100), (0, 0, 400, 100), True
+    picker._lines = [[("Call", (10, 10, 50, 30)), ("0912-345-678", (60, 10, 180, 30)), ("a@b.com", (200, 10, 270, 30))]]
+    picker._found = sc.find_private(picker._lines)
+    picker._redraw_marks = picker._mark_words
+    picker._mark_words()
+    assert picker._offered("hide") and len(picker._private) == 2
+    picker._key("H", ctrl=False, shift=False)
+    assert picker._text == "Call" and not picker._offered("hide") and "再檢查" in picker._note
+    assert all(m.kind == "mosaic" and m.width >= m.rect[3] - m.rect[1] for m in picker._marks.done)  # one tile high
+    assert picker._marks.undo() and picker._marks.done == []
+
+
+def test_questions_take_the_place_of_the_actions(monkeypatch: pytest.MonkeyPatch) -> None:
+    picker = _picker_with_panel((0, 0, 1920, 1040), (360, 392))
+    picker._swap_buttons = lambda: None
+    done: list[str] = []
+    monkeypatch.setattr(picker, "_finish", lambda name, _path="": done.append(name))
+    monkeypatch.setattr(picker, "_go", lambda *_a: done.append("left"))
+    press = lambda key: picker._key(key, ctrl=False, shift=False)  # noqa: E731
+    press("D4")
+    assert picker._asking and not done
+    press("Escape")
+    assert not picker._asking and not done
+    for key in ("D4", "D2", "D4", "Return"):
+        press(key)
+        picker._asking = picker._asking and key == "D4"
+    press("D4")
+    press("D4")
+    assert done == ["table", "explain", "ask"]
+
+
+def test_a_mark_is_moved_and_deleted_not_the_box() -> None:
+    picker = _picker_with_panel((0, 0, 1920, 1040), (360, 392))
+    redrawn: list = []
+    picker._redraw_marks = lambda but=None: redrawn.append(but)
+    picker._marks.add(_mark("arrow", (400, 200), (500, 200)))
+    old = picker._marks.done[0]
+    picker._press_at((450, 201))
+    picker._move_to((451, 202))  # a hand that shakes
+    assert picker._chosen is old and picker._live is None
+    picker._move_to((480, 231))
+    picker._release_at((480, 231))
+    assert picker._box == (300, 100, 900, 380) and picker._marks.done[0].points == [(430, 230), (530, 230)]
+    assert redrawn == [old, None] and picker._chosen is picker._marks.done[0]
+    picker._key("Right", ctrl=False, shift=False)
+    assert picker._marks.done[0].points[0] == (431, 230) and picker._box == (300, 100, 900, 380)
+    picker._key("Delete", ctrl=False, shift=False)
+    assert picker._marks.done == []
+    # With a tool on a press draws, also over another mark; a number is taken by its own tool.
+    picker._marks.add(_mark("number", (600, 200), width=26))
+    picker._tool = "arrow"
+    assert picker._mark_at((600, 200)) is None
+    picker._tool = "number"
+    assert picker._mark_at((600, 200)) is picker._marks.done[0]
 
 
 def test_undo_and_redo() -> None:
