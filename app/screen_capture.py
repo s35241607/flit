@@ -407,13 +407,13 @@ def panel_place(box: Rect, w: int, h: int, work: Rect, gap: int) -> tuple[int, i
 
 
 def panel_unfold(
-    box: Rect, at: tuple[int, int], h: int, more: int, work: Rect, gap: int
+    box: Rect, at: tuple[int, int], h: int, more: int, work: Rect, gap: int, dragged: bool = False
 ) -> tuple[tuple[int, int], int]:
     """(where the panel goes, its height) once `more` pixels of words are to show as well.
     The edge that faces the box stays where it is; only when little fits on that side does
-    the panel reach over the box."""
+    the panel reach over the box. One the user has `dragged` keeps its top edge."""
     x, y = at
-    above = y + h <= box[1]
+    above = not dragged and y + h <= box[1]
     room = (y + h - work[1] if above else work[3] - y) - gap
     tall = min(h + max(0, more), max(room, 2 * h), work[3] - work[1] - 2 * gap, 3 * h)
     tall = max(h, tall)
@@ -457,7 +457,8 @@ class RegionPicker:
     def _reset(self) -> None:
         self._box: Rect | None = None
         self._editing = False
-        # What the pressed button does: ("new" | "move" | "size" | "mark", start, box, edges)
+        # What the pressed button does: ("new" | "move" | "size" | "mark", start, box, edges),
+        # or ("panel", start, where the panel was, "" until it moves)
         self._drag: tuple[str, tuple[int, int], Rect | None, str] | None = None
         self._marks = Marks()
         self._live: Mark | None = None
@@ -465,6 +466,8 @@ class RegionPicker:
         self._typing: Any = None
         self._modal = False
         self._panel_at: tuple[int, int] | None = None
+        self._dragged_to: tuple[int, int] | None = None  # where the user put the panel
+        self._work: Rect = (0, 0, 0, 0)  # the work area the panel stays in
         self._buttons: list[tuple[Rect, str]] = []
         self._hover = self._pressed = ""
         # Reading the words (one at a time, of the newest box).
@@ -756,8 +759,10 @@ class RegionPicker:
                 self._press_words(p, extend)
                 return
             self._pressed = "" if button == "panel" else button
-            if button == "panel":
-                self._select(0, 0)
+            if button == "panel" and self._panel_at is not None and self._panel is not None:
+                x, y = self._panel_at
+                self._drag = ("panel", p, (x, y, x + self._panel.w, y + self._panel.h), "")
+                return
             if self._pressed and self._motion == "full":
                 self._press_at0 = (button, _now())
                 self._pump.start()
@@ -792,7 +797,12 @@ class RegionPicker:
             return
         what, start, box, edges = self._drag
         bounds = self._local_bounds()
-        if what == "new":
+        if what == "panel" and box is not None:
+            dx, dy = p[0] - start[0], p[1] - start[1]
+            if edges or max(abs(dx), abs(dy)) >= self._sc(4):  # less is a click
+                self._drag = (what, start, box, "moving")
+                self._drag_panel(box, dx, dy)
+        elif what == "new":
             new = box_of(start, p, bounds)
             if is_box(new) or (box is None and self._box is not None):  # a click is no box
                 self._set_box(new)
@@ -833,8 +843,15 @@ class RegionPicker:
         if self._drag is None:
             return
         self._move_to(p)
-        what = self._drag[0]
+        what, _start, was, how = self._drag
         self._drag = None
+        if what == "panel":
+            if not how:
+                self._select(0, 0)  # a click beside the words
+            self._hover_at(p)
+            return
+        if what == "new" and self._box != was:
+            self._dragged_to = None  # another box: the panel goes to it
         if what == "mark":
             live, self._live = self._live, None
             if live is not None:
@@ -1454,7 +1471,7 @@ class RegionPicker:
 
     def _paint_size(self, g: Any, box: Rect) -> None:
         """"700 x 225" while the box changes, or on the window a click would take."""
-        if self._editing and (self._drag is None or self._drag[0] in ("mark", "move")):
+        if self._editing and (self._drag is None or self._drag[0] in ("mark", "move", "panel")):
             return
         if box[2] - box[0] < 1:
             return
@@ -1667,8 +1684,24 @@ class RegionPicker:
         self._hover = self._pressed = ""
         self._hover_box = self._press_at0 = None
 
+    def _drag_panel(self, was: Rect, dx: int, dy: int) -> None:
+        """The panel follows the pointer, inside the work area: what an action opens takes
+        its place, and the toolbar stays in there too."""
+        gap = self._sc(8)
+        work = self._work
+        at = moved(was, dx, dy, (work[0] + gap, work[1] + gap, work[2] - gap, work[3] - gap))[:2]
+        if self._form is not None:
+            self._form.Cursor = self._cursors["move"]
+        if at == self._panel_at:
+            return
+        self._invalidate(self._panel_room())
+        self._panel_t0 = 0.0  # it does not wait for the spring
+        self._panel_at = self._dragged_to = at
+        self._invalidate(self._panel_room())
+
     def _put_panel(self, pop: bool = False) -> None:
-        """The panel at the box, on the monitor the middle of the box is on."""
+        """The panel at the box, on the monitor the middle of the box is on, or where the
+        user has dragged it."""
         assert self._box is not None
         left, top = self._screen[:2]
         b = self._box
@@ -1676,6 +1709,7 @@ class RegionPicker:
         work = (
             where["workLeft"] - left, where["workTop"] - top, where["workRight"] - left, where["workBottom"] - top,
         )
+        self._work = work
         dpi = where["dpi"] / 96.0
         # Never wider than the monitor (a portrait one, or a large zoom on a small one).
         self._scale = min(dpi * self._zoom, (work[2] - work[0]) / (PANEL_W + 24))
@@ -1684,10 +1718,17 @@ class RegionPicker:
         w, h = self._sc(PANEL_W), self._sc(PANEL_H)
         look = self._look
         used = self._use_look()
-        at = panel_place(b, w, h, work, self._sc(12))
+        dragged, gap = self._dragged_to, self._sc(8)
+        if dragged is None:
+            at = panel_place(b, w, h, work, self._sc(12))
+        else:  # still inside, when the box is on another monitor now
+            at = (
+                max(work[0] + gap, min(work[2] - gap - w, dragged[0])),
+                max(work[1] + gap, min(work[3] - gap - h, dragged[1])),
+            )
         self._taller = 0
         if self._unfolded:
-            at, tall = panel_unfold(b, at, h, self._words_height() - 2 * used.measure("字")[1], work, self._sc(12))
+            at, tall = panel_unfold(b, at, h, self._words_height() - 2 * used.measure("字")[1], work, self._sc(12) if dragged is None else gap, dragged is not None)
             self._taller, h = tall - h, tall
         self._hide_panel()
         if used is not look or self._panel is None or self._panel.h != h:
@@ -2144,7 +2185,7 @@ class RegionPicker:
         if self._panel_at is not None and self._panel is not None:
             x, y = self._panel_at
             picked.spot = (x + left, y + top, x + left + self._panel.w, y + top + self._panel.h)
-            picked.above = y + self._panel.h <= box[1]
+            picked.above = self._dragged_to is None and y + self._panel.h <= box[1]
         on_pick = self._on_pick
         log.info(
             "screen capture: %s %dx%d (marks=%d chars=%d)",

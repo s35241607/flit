@@ -230,3 +230,53 @@ def test_picture_for_file_and_clipboard() -> None:
     assert int.from_bytes(dib[:4], "little") == 40  # a BITMAPINFOHEADER, not a BMP file
     whole = b"BM" + (14 + len(dib)).to_bytes(4, "little") + bytes(4) + (54).to_bytes(4, "little") + dib
     assert image.open(io.BytesIO(whole)).getpixel((3, 3)) == (200, 10, 30)
+
+
+def _picker_with_panel(work: tuple, at: tuple[int, int]) -> sc.RegionPicker:
+    picker = sc.RegionPicker(lambda: None)
+    picker._scale, picker._work, picker._screen = 1.0, work, (0, 0, work[2], work[3])
+    picker._box, picker._editing, picker._panel_at = (300, 100, 900, 380), True, at
+    picker._panel = type("P", (), {"w": 480, "h": 178, "room": lambda _s, x, y: (x, y, x + 480, y + 178)})()
+    picker._draw_panel = lambda: None
+    picker._hover_at = lambda _p: None
+    return picker
+
+
+def test_the_panel_is_dragged_by_its_empty_parts() -> None:
+    picker = _picker_with_panel((0, 0, 1920, 1040), (360, 392))
+    picker._text, picker._selected = "還沒推送", (1, 3)
+    picker._on_words = lambda _p: False
+    picker._press_at((400, 400))
+    picker._move_to((402, 402))  # a hand that shakes
+    assert picker._panel_at == (360, 392)
+    picker._move_to((500, 300))
+    assert picker._panel_at == picker._dragged_to == (460, 292)
+    picker._move_to((402, 402))  # once it moves it follows every pixel
+    assert picker._panel_at == (362, 394)
+    picker._move_to((5000, 5000))
+    picker._release_at((5000, 5000))
+    assert picker._panel_at == (1920 - 8 - 480, 1040 - 8 - 178)
+    assert picker._box == (300, 100, 900, 380) and picker._selected == (1, 3) and picker._drag is None
+
+
+def test_a_click_on_the_panel_moves_nothing() -> None:
+    picker = _picker_with_panel((0, 0, 1920, 1040), (360, 392))
+    picker._text, picker._selected = "還沒推送", (1, 3)
+    picker._on_words = lambda _p: False
+    picker._press_at((400, 400))
+    picker._release_at((401, 401))
+    assert picker._panel_at == (360, 392) and picker._dragged_to is None and picker._selection() == ""
+    # On the words the same press selects, as before.
+    pressed: list = []
+    picker._on_words = lambda _p: True
+    picker._press_words = lambda p, extend: pressed.append(p)
+    picker._press_at((400, 440))
+    assert pressed == [(400, 440)] and picker._drag is None
+
+
+def test_a_dragged_panel_unfolds_from_its_top_edge() -> None:
+    box, work = (300, 600, 900, 800), (0, 0, 1920, 1040)
+    assert sc.panel_unfold(box, (360, 300), 178, 100, work, 8) == ((360, 200), 278)  # above the box
+    assert sc.panel_unfold(box, (360, 300), 178, 100, work, 8, True) == ((360, 300), 278)
+    (_x, y), tall = sc.panel_unfold(box, (360, 854), 178, 100, work, 8, True)  # no room below
+    assert y + tall == 1032 and tall == 278
