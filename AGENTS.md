@@ -44,7 +44,7 @@ flit/
     ├── speech_player.py             # Speech for the toolbar: edge-tts clip played through winmm MCI, one at a time
     ├── selection_tooltip.py         # Native WinForms floating toolbar at focused text box/cursor: actions (primary chip, icons, Enter), run (result card with placeholder lines, border beam), result (ink, drawn-in check), toast, completion notice, reading and nothing-selected pills; moved by dragging; spring motion (follows motionLevel)
     ├── storage.py                   # settings.json persistence, defaults, `_normalize()`, DPAPI-encrypted API keys, legacy data migration
-    ├── tests/                       # pytest: storage, engines, bridge context, dispatch, web search and approvals, tool policy (and its path forms), job guard, history, plugin_loader, window_switcher, glass, tooltip motion, inline text, monitor placement, export file types, notices, UIA probe, screen capture, its editor and its motion, private text, screen text, speech player, standalone (no pywebview needed)
+    ├── tests/                       # pytest: storage, engines, bridge context, dispatch, web search and approvals, tool policy (and its path forms), job guard, history, plugin_loader, window_switcher, glass, tooltip motion, inline text, monitor placement, export file types, notices, UIA probe, screen capture, its editor and its motion, private text, screen text, speech player, clipboard privacy, logging, selection capture, docs (what the documents list exists), standalone (no pywebview needed)
     ├── tool_policy.py               # 操作電腦 policy: blocked categories, risk labels, deny rules, work folder checks, approval card text
     ├── tts_engine.py                # edge-tts neural speech with Proxy + Windows root CA support
     ├── window_switcher.py           # Alt+W switcher: Alt-Tab window list, icon LRU, exe-only usage stats, activate / move
@@ -73,6 +73,7 @@ flit/
         │   ├── SelectionActionBar.vue # In-window selection action bar
         │   ├── WindowSwitcherList.vue # Window switcher list above the composer (Alt+W, /w)
         │   ├── ThemeAmbience.vue    # Optional per-theme background effect (full motion only)
+        │   ├── FlitMark.vue         # The brand mark (small-size drawing)
         │   ├── CustomSelect.vue     # Themed select dropdown
         │   ├── HotkeyRecorder.vue   # Interactive hotkey capture input
         │   ├── PresetIcon.vue       # Lucide icon resolver
@@ -96,13 +97,14 @@ flit/
             ├── replyChart.ts        # A reply table drawn as bars or a line (columns of numbers, as filtered and sorted), built with textContent only
             ├── codeBlock.ts         # Code blocks: line numbers, fold, save under the language's extension (the list app.py CODE_FILE_TYPES matches)
             ├── outputComponents.ts  # Replies shown as components (table, code, 譯文卡, link): syntax, help text, the System Prompt line a chip toggles
+            ├── conversationMarkdown.ts # A conversation as Markdown, for export and copying
             ├── tooltip.ts           # Hints: every `title` drawn as a bubble with keycaps (formatHint, placeHint, installTooltips)
             ├── markdown.ts          # Marked + highlight.js (core + the languages registered there) renderer by top-level block, XSS-hardened
             ├── bridge.ts            # callApi(): the only way to call pywebview.api (catches + reports failures)
             ├── quota.ts             # Quota group lookup / tone helpers
             ├── translationParser.ts # [MAIN]/[ITEM]/[ALT] structured translation parser
             ├── tts.ts               # Speech in the page: plays Python synthesize_speech part by part, two fetched ahead
-            └── __tests__/           # vitest: localTools, translationParser, webShortcuts, webSearch, toolCalls, replySteps, replyTable, replyChart, codeBlock, unread, outputComponents, tooltip, markdown XSS, motion, windowMatch, gpu, framePacing, consistency (DESIGN.md rules checked on the source)
+            └── __tests__/           # vitest: localTools, translationParser, webShortcuts, webSearch, toolCalls, replySteps, replyTable, replyChart, codeBlock, unread, outputComponents, tooltip, conversationMarkdown, modelFamilies, quotaRefresh, quote, tts, markdown XSS, motion, windowMatch, gpu, framePacing, consistency (DESIGN.md rules checked on the source)
 ```
 
 Runtime locations: program `%LOCALAPPDATA%\Programs\Flit\app` (with its `.venv`), data `%LOCALAPPDATA%\Flit` (`settings.json`, `history\`, `plugins\`, `webview\` (WebView2's profile, kept for its GPU shader cache), `flit.log`, `launcher.log`, `crash.log`).
@@ -187,7 +189,7 @@ Run `install.ps1` and `deploy-local.ps1` from the user's real terminal: an agent
   - Pixels go to .NET through `Marshal.Copy` (`_as_net_bytes`), never `Array[Byte](raw)`: that converts byte by byte holding the GIL and froze Flit for seconds on a large box. A box over `OCR_UPSCALE_AREA` is read at its own size.
   - Three surfaces: `_bright` (the screen, never drawn on; the words are read from it), `_shown` (with the marks; what is handed over) and `_dim`. A pen line is drawn into `_shown` piece by piece; undo copies `_bright` back and draws the rest again. Word marks and handles are painted on the window only, never into the picture.
   - A `Mark` in `Marks` is never changed in place: `swap` puts a new one there, and undo goes through whole lists. While one is moved it is left out of `_shown` and painted on the window as `_live` (`_redraw_marks(but=...)`); letting go draws all of them again in order. `_chosen` is compared by identity: two equal marks are two marks.
-  - `_lay_out_panel` lays out other buttons in a row's place (`_asking`, `_choosing`); after changing either call `_swap_buttons`, and never move what stays (`test_the_panel_is_as_wide_as_the_result_card_and_its_buttons_fit` checks every state).
+  - `_lay_out_panel` lays out other buttons in a row's place (`_asking`, `_choosing`); after changing either call `_swap_buttons`; a new key goes into `_key`, README and `ShortcutsHelp.vue` (`tests/test_docs.py`), and never move what stays (`test_the_panel_is_as_wide_as_the_result_card_and_its_buttons_fit` checks every state).
   - 遮住個資 (`private_text.find_private`) runs on the reading thread, once per reading, on whole words and the margin, so a number the edge cuts through counts. When in doubt it matches. Texts must keep saying what was found, never that nothing is left.
   - Motion state is as of the last frame: `_paint` takes the window light from `_glide_shown`, never from the clock. A paint that computed its own newer place left edges of the old one on the screen. Antialiased shapes painted over the picture use `PixelOffsetMode.Half` and stay inside the rect that is invalidated for them. After changing it, compare the screen with a full repaint once the pump has stopped: no pixel may differ.
   - The picker fades with the form's `Opacity`: the compositor blends it and nothing is painted. `capture_look.Card` is drawn on an opaque surface (GDI text) and composed with its corners and shadow only while it springs in (7 ms); at rest only its inside is copied, so draw nothing in its corners. Fonts, colours, text and shadow come from `selection_tooltip` (`LABEL_FONTS`, `palette_rgb`, `draw_texts`, `_Afterimage._draw_shadow`): change them there, for both.

@@ -301,7 +301,6 @@ TOOL_HINT_ON = {
 }
 PANEL_W, PANEL_H = RESULT_W_DIP, 178.0  # as wide as the result card that takes its place
 HIDE_X = 114.0  # where the 遮住 chip starts: past "框到 1234 個字"
-HANDLES = ("nw", "n", "ne", "e", "se", "s", "sw", "w")
 
 
 def word_in(rect: tuple[float, float, float, float], box: Rect, hidden: list[Rect]) -> bool:

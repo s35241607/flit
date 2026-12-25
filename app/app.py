@@ -805,6 +805,15 @@ class FlitApp:
         presets = self.settings.get("presets", [])
         return presets[0] if presets else {}
 
+    def _chat_preset(self) -> dict[str, Any]:
+        """The preset questions about a picture go to: 閒聊, else the first that does not
+        translate. App.vue picks the same one (askAboutPicture)."""
+        presets = self.settings.get("presets", [])
+        return next(
+            (p for p in presets if p.get("id") == "casual"),
+            next((p for p in presets if p.get("id") != "translate"), self._find_preset("casual")),
+        )
+
     def _hotkey_bindings(self) -> dict[str, str]:
         return {
             "toggle": self.settings.get("hotkey", "Alt+Space"),
@@ -2449,7 +2458,7 @@ class FlitApp:
         card. A translation brings the original text as the model read it, which replaces
         the OCR's."""
         translate = action_id == "__cap_translate__"
-        preset = self._find_preset("translate" if translate else "casual")
+        preset = self._find_preset("translate") if translate else self._chat_preset()
         cancel_ev = self._inline_cancel = threading.Event()
         name = CAPTURE_NAMES[action_id]
         self.selection_tooltip.show_busy(name, card=True)

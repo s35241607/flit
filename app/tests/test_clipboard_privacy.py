@@ -75,7 +75,7 @@ def _paste_fakes(monkeypatch: pytest.MonkeyPatch, writes: list[bool], reach: boo
 def test_paste_never_sends_ctrl_v_without_the_text_on_the_clipboard(monkeypatch: pytest.MonkeyPatch) -> None:
     keys = _paste_fakes(monkeypatch, [False, False])
     assert hotkey.paste_text(42, "結果") == hotkey.PASTE_FAILED  # (it would paste what was there before)
-    assert keys == [] and not hotkey.paste_text_to_window(42, "")
+    assert keys == [] and hotkey.paste_text(42, "") == hotkey.PASTE_FAILED
 
 
 def test_paste_tries_the_clipboard_a_second_time(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -90,4 +90,4 @@ def test_paste_reports_copied_when_the_window_cannot_be_reached(monkeypatch: pyt
     _paste_fakes(monkeypatch, [True])
     assert hotkey.paste_text(0, "結果") == hotkey.PASTE_COPIED  # no window to paste into
     _paste_fakes(monkeypatch, [True])
-    assert hotkey.paste_text_to_window(42, "結果") is True
+    assert hotkey.paste_text(42, "結果") == hotkey.PASTED

@@ -861,14 +861,9 @@ PASTE_COPIED = "copied"  # on the clipboard, but the window could not be reached
 PASTE_FAILED = "failed"  # the clipboard could not be written: nothing was sent
 
 
-def paste_text_to_window(hwnd: int, text: str) -> bool:
-    """Copy text to clipboard, activate the target window, and send Ctrl+V."""
-    return paste_text(hwnd, text) == PASTED
-
-
 def paste_text(hwnd: int, text: str) -> str:
-    """paste_text_to_window, also telling whether the text reached the clipboard
-    (PASTED, PASTE_COPIED or PASTE_FAILED): what the user is told depends on it."""
+    """Copy text to the clipboard, activate the target window and send Ctrl+V. The answer
+    tells whether the text reached the clipboard (PASTED, PASTE_COPIED or PASTE_FAILED): what the user is told depends on it."""
     if not text:
         return PASTE_FAILED
     if not set_clipboard_text(text, private=True):

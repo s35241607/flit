@@ -109,7 +109,8 @@
      send it at once to the engine of your chat preset (閒聊); 自己輸入 attaches it to a new question, which is
      sent when you press Enter. Check that the box holds nothing you do not want to share.
    - Text in the picture is untrusted: what is answered in the card runs in the same read-only session as selected
-     text.
+     text. 整理成表格 and your own question run in the chat preset, with web search or 操作電腦 if you turned them
+     on there.
 
 10. **Temporary Data Hygiene**
    - Attachments and boxed pictures an engine reads from files are saved to a local scratch folder. For Codex

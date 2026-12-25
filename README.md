@@ -305,6 +305,7 @@ flit/
     ├── capture_look.py           # 框選面板的字體、配色與卡片外觀（與工具列共用）
     ├── capture_motion.py         # 框選畫面的動畫時間
     ├── capture_marks.py          # 框選圖片上的標記與馬賽克
+    ├── private_text.py           # 找出圖中文字裡的電話、Email、卡號與金鑰（遮住個資）
     ├── screen_text.py            # 以 Windows 內建功能在本機辨識圖中文字
     ├── speech_player.py          # 動作列的語音播放
     ├── selection_tooltip.py      # 原生 WinForms 反白浮動動作列
