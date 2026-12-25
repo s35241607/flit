@@ -26,6 +26,10 @@ OCR_LANGUAGES: tuple[tuple[str, ...], ...] = (
 OCR_UPSCALE = 2  # screen text is small for the engine: twice the size reads better
 # ...but not a large part of the screen: four times the pixels to read.
 OCR_UPSCALE_AREA = 1_200_000
+WORD_GAP = 0.16  # of the line's height: words closer than this have no space between them
+KEEP_LETTERS = 0.95  # of a line, for another engine's reading of it to be taken
+COLUMN_LINES = 3  # of a column of running text, at least
+COLUMN_WIDTH = 10  # ...each this many times as wide as it is high
 OCR_MAX_SIDE = 10000  # OcrEngine.MaxImageDimension
 
 # A word (one character in Chinese and Japanese) and its box in the picture's pixels.
@@ -226,29 +230,146 @@ def read_lines(image: Image.Image) -> list[Line]:
         # Only the words that are used are fetched: each one is a few calls into .NET.
         key = pick_language(readings)
         lines = words_of(key)
-        if key != "en" and readings.get("en") and any(not _line_has_cjk(line) for line in lines):
-            lines = with_english_lines(lines, words_of("en"))
-        return lines
+        if key != "en" and readings.get("en"):
+            english = words_of("en")
+            lines = with_missing_words(with_english_lines(lines, english), english, cjk=False)
+        if key == "zh" and readings.get("ja"):
+            lines = with_missing_words(lines, words_of("ja"), cjk=True)
+        return reading_order(lines)
+
+
+def _extent(piece: Line) -> tuple[float, float, float, float]:
+    return (
+        min(r[0] for _w, r in piece), min(r[1] for _w, r in piece),
+        max(r[2] for _w, r in piece), max(r[3] for _w, r in piece),
+    )
+
+
+def reading_order(lines: list[Line]) -> list[Line]:
+    """The lines as they are read. The engine cuts one line of the screen into pieces at
+    any wider gap and returns them in an order of its own (the start of every line, then
+    their ends). Pieces side by side become one line, from top to bottom; only text set in
+    columns is read a column at a time."""
+    rows: list[list[tuple[tuple[float, float, float, float], Line]]] = []
+    pieces = [(_extent(line), line) for line in lines if line]
+    for box, line in sorted(pieces, key=lambda p: p[0][1] + p[0][3]):
+        for row in reversed(rows[-4:]):
+            # The tallest piece stands for the row: a lone comma or dash says little.
+            top, bottom = max(((r[1], r[3]) for r, _l in row), key=lambda s: s[1] - s[0])
+            shared = min(bottom, box[3]) - max(top, box[1])
+            beside = all(box[0] >= r[2] - 1 or box[2] <= r[0] + 1 for r, _l in row)
+            if beside and shared >= 0.5 * min(bottom - top, box[3] - box[1]):
+                row.append((box, line))
+                break
+        else:
+            rows.append([(box, line)])
+    for row in rows:
+        row.sort(key=lambda p: p[0][0])
+
+    out: list[Line] = []
+    i = 0
+    while i < len(rows):
+        end, split = _columns(rows, i)
+        if end > i:
+            for left in (True, False):
+                for row in rows[i:end]:
+                    words = [w for box, line in row if (box[2] <= split) == left for w in line]
+                    if words:
+                        out.append(words)
+            i = end
+        else:
+            out.append([w for _box, line in rows[i] for w in line])
+            i += 1
+    return out
+
+
+def _columns(rows: list[list[Any]], start: int) -> tuple[int, float]:
+    """(end, x): rows[start:end] are two columns of running text either side of x. Labels
+    with their values, a table or a path with a button after it are not: a column's lines
+    are long, and there are at least COLUMN_LINES of them on each side."""
+    free: list[tuple[float, float]] = []
+    best = (start, 0.0)
+    for j in range(start, len(rows)):
+        row = rows[j]
+        gaps = [(a[0][2], b[0][0]) for a, b in zip(row, row[1:])]
+        gaps += [(float("-inf"), row[0][0][0]), (row[-1][0][2], float("inf"))]
+        free = gaps if j == start else [
+            (max(a, c), min(b, d)) for a, b in free for c, d in gaps if min(b, d) > max(a, c)
+        ]
+        height = max(box[3] - box[1] for box, _line in rows[start])
+        found = False
+        for a, b in free:
+            if b - a < height or a == float("-inf") or b == float("inf"):
+                continue
+            sides = [[box for r in rows[start:j + 1] for box, _line in r if (box[2] <= a) == left] for left in (True, False)]
+            if all(sum(box[2] - box[0] >= COLUMN_WIDTH * height for box in side) >= COLUMN_LINES for side in sides):
+                best, found = (j + 1, a), True
+                break
+        if not found and not any(b - a >= height for a, b in free):
+            break
+    return best
 
 
 def _line_has_cjk(line: Line) -> bool:
     return any(_IS_CJK.search(word) for word, _rect in line)
 
 
+def _letters(words: list[Word]) -> int:
+    return sum(ch.isalnum() for word, _rect in words for ch in word)
+
+
+def _inside(words: list[Word], box: tuple[float, float, float, float]) -> list[Word]:
+    return [
+        (w, r) for w, r in words if box[0] <= (r[0] + r[2]) / 2 <= box[2] and box[1] <= (r[1] + r[3]) / 2 <= box[3]
+    ]
+
+
 def with_english_lines(lines: list[Line], english: list[Line]) -> list[Line]:
     """`lines`, a Chinese, Japanese or Korean reading, with the lines that hold no such
-    character as the English engine read them: the others write "PIease" and "t0"."""
+    character as the English engine read them: the others write "PIease" and "t0". It often
+    reads half a line only ("Syncing C:" of a whole path), so its reading is taken only
+    where nothing is lost: for the line, else word by word."""
     out: list[Line] = []
     for line in lines:
         if not _line_has_cjk(line):
-            left, top = min(r[0] for _w, r in line), min(r[1] for _w, r in line)
-            right, bottom = max(r[2] for _w, r in line), max(r[3] for _w, r in line)
-            better = [
-                (w, r) for other in english for w, r in other
-                if left <= (r[0] + r[2]) / 2 <= right and top <= (r[1] + r[3]) / 2 <= bottom
-            ]
+            words = [w for other in english for w in other]
+            better = _inside(words, _extent(line))
+            if _letters(better) < KEEP_LETTERS * _letters(line):
+                better = []
+                for word in line:
+                    same = _inside(words, word[1])
+                    better += same if same and _letters(same) >= _letters([word]) else [word]
             line = better or line
         out.append(line)
+    return out
+
+
+def with_missing_words(lines: list[Line], other: list[Line], cjk: bool) -> list[Line]:
+    """`lines` with the words only another engine found: each leaves some out. Of the
+    Japanese one the characters (`cjk`), of the English one the words of letters."""
+    out = [list(line) for line in lines]
+    taken = [r for line in lines for _w, r in line]
+    extents = [_extent(line) for line in lines]
+    for line in other:
+        new: Line = []
+        for word, r in line:
+            wanted = _IS_CJK.search(word) if cjk else sum(ch.isalnum() for ch in word) >= 3
+            if not wanted or any(
+                min(r[2], t[2]) - max(r[0], t[0]) > 0.2 * (r[2] - r[0]) and min(r[3], t[3]) > max(r[1], t[1])
+                for t in taken
+            ):
+                continue
+            home = next((
+                i for i, e in enumerate(extents)
+                if e[0] <= (r[0] + r[2]) / 2 <= e[2] and min(e[3], r[3]) - max(e[1], r[1]) >= 0.5 * (r[3] - r[1])
+            ), None)
+            if home is None:
+                new.append((word, r))
+            else:
+                out[home].append((word, r))
+                out[home].sort(key=lambda w: w[1][0])
+        if new and (not cjk or len(new) > 1):  # a character on its own is a misread icon
+            out.append(new)
     return out
 
 
@@ -258,8 +379,20 @@ def count_words(text: str) -> int:
     return len(_WORD.findall(text))
 
 
+def join_words(line: Line) -> str:
+    """The words of a line with a space only where one shows: the engine cuts "10" and
+    "C:\\Users" into words that touch."""
+    if not line:
+        return ""
+    near = WORD_GAP * max(r[3] - r[1] for _w, r in line)
+    out = line[0][0]
+    for (_before, a), (word, b) in zip(line, line[1:]):
+        out += ("" if abs(b[0] - a[2]) < near else " ") + word
+    return out
+
+
 def lines_text(lines: list[Line]) -> str:
-    texts = (tidy_line(" ".join(word for word, _rect in line)) for line in lines)
+    texts = (tidy_line(join_words(line)) for line in lines)
     return "\n".join(t for t in texts if t)
 
 

@@ -507,6 +507,28 @@ def test_the_toolbar_stays_on_its_screen_and_off_the_selection(
                 assert py + h <= y if above else py >= y + 30
 
 
+def test_the_bar_and_its_result_card_open_on_one_side() -> None:
+    """Room for the bar above but not for a card: the bar went above, the card below."""
+    anchor = {"x": 600, "top": 150, "bottom": 170, "dpi": 96,
+              "workLeft": 0, "workTop": 0, "workRight": 1366, "workBottom": 720}
+    tip = _placed(anchor)
+    sides = [tip._place(500, 42)[2]]
+    tip._mode = "result"
+    assert [*sides, tip._place(480, 300)[2]] == [False, False]
+
+
+@pytest.mark.parametrize("above", [False, True])
+def test_what_follows_a_capture_opens_where_the_panel_was(above: bool) -> None:
+    spot = (300, 400, 780, 578)
+    anchor = {**hotkey.region_anchor((200, 600, 900, 700) if above else (200, 100, 900, 380), spot, above),
+              "workLeft": 0, "workTop": 0, "workRight": 1920, "workBottom": 1040, "dpi": 96}
+    tip = _placed(anchor, "result")
+    for h in (60, 200, 390):
+        x, y, side = tip._place(480, h)
+        assert x == spot[0] and side == above and (y + h == spot[3] if above else y == spot[1])
+    assert tip._place(480, 1000)[1] >= 0  # never past the screen
+
+
 def test_a_growing_card_keeps_its_side() -> None:
     """Mid-screen on a small screen: it was above until too tall, then jumped below."""
     anchor = {"x": 600, "top": 330, "bottom": 350, "dpi": 96,

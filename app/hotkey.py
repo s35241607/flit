@@ -1805,12 +1805,18 @@ def get_selection_anchor(
     return _anchor_dict(anchor_x, anchor_top, anchor_bottom, pt, used_caret)
 
 
-def region_anchor(rect: tuple[int, int, int, int]) -> dict[str, int]:
+def region_anchor(
+    rect: tuple[int, int, int, int], spot: tuple[int, int, int, int] | None = None, above: bool = False
+) -> dict[str, int]:
     """The anchor for a part of the screen (left, top, right, bottom): the toolbar goes
-    above or below it, on the monitor its middle is on."""
+    above or below it, on the monitor its middle is on; with a `spot`, exactly where that
+    card stood (`above`: its bottom edge stays, else its top)."""
     left, top, right, bottom = rect
     pt = wintypes.POINT((left + right) // 2, (top + bottom) // 2)
-    return _anchor_dict(int(pt.x), top, bottom, pt, True)
+    anchor = _anchor_dict(int(pt.x), top, bottom, pt, True)
+    if spot is not None:
+        anchor.update(spotX=(spot[0] + spot[2]) // 2, spotY=spot[3] if above else spot[1], spotAbove=int(above))
+    return anchor
 
 
 def _anchor_dict(

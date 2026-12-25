@@ -6,11 +6,12 @@ at a time; a thread exists only while one is being made or played."""
 
 from __future__ import annotations
 
-import base64
 import ctypes
 import itertools
 import logging
 import threading
+import time
+from collections import deque
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -18,6 +19,7 @@ from typing import Any
 log = logging.getLogger("flit")
 
 POLL_S = 0.05
+AHEAD = 2  # parts made while one plays
 _serial = itertools.count(1)
 
 
@@ -47,13 +49,19 @@ def play_file(path: Path, stop: threading.Event, volume: int | None = None) -> N
 
 
 class SpeechPlayer:
+    """`plan(text)` cuts a text into (part, voice); `synthesize(part, voice)` makes the MP3
+    of one. The first part plays as soon as it is there, while the next ones are made: a
+    page of Chinese takes most of a minute as one clip."""
+
     def __init__(
         self,
         scratch_dir: Callable[[], Path],
-        synthesize: Callable[[str], dict[str, Any]],
+        plan: Callable[[str], list[tuple[str, str]]],
+        synthesize: Callable[[str, str], bytes],
         play: Callable[[Path, threading.Event], None] = play_file,
     ) -> None:
         self._scratch_dir = scratch_dir
+        self._plan = plan
         self._synthesize = synthesize
         self._play = play
         self._lock = threading.Lock()
@@ -65,9 +73,30 @@ class SpeechPlayer:
         if stop is not None:
             stop.set()
 
+    def _make(self, part: tuple[str, str]) -> Callable[[], bytes]:
+        """Start making a part; the result waits for it, or raises what went wrong."""
+        made: dict[str, Any] = {}
+
+        def _run() -> None:
+            try:
+                made["audio"] = self._synthesize(*part)
+            except Exception as exc:
+                made["error"] = exc
+
+        thread = threading.Thread(target=_run, daemon=True, name="ToolbarSpeechMake")
+        thread.start()
+
+        def _result() -> bytes:
+            thread.join()
+            if "error" in made:
+                raise made["error"]
+            return made.get("audio", b"")
+
+        return _result
+
     def speak(self, text: str, on_end: Callable[[str | None], None]) -> None:
-        """Replace whatever is playing with `text`. `on_end(error)` is called when the
-        clip has ended or failed, not when it was stopped or replaced."""
+        """Replace whatever is playing with `text`. `on_end(error)` is called when it has
+        ended or failed, not when it was stopped or replaced."""
         stop = threading.Event()
         with self._lock:
             previous, self._stop = self._stop, stop
@@ -76,27 +105,36 @@ class SpeechPlayer:
 
         def _run() -> None:
             error: str | None = None
-            path: Path | None = None
+            t0, first, heard = time.perf_counter(), 0.0, 0
             try:
-                made = self._synthesize(text)
-                if stop.is_set():
-                    return
-                if not made.get("ok"):
-                    raise RuntimeError(str(made.get("error") or "speech failed"))
-                raw = base64.b64decode(str(made["dataUrl"]).split(",", 1)[1])
-                path = self._scratch_dir() / f"speech_{next(_serial)}_{id(stop):x}.mp3"
-                path.write_bytes(raw)
-                self._play(path, stop)
+                parts = self._plan(text)
+                coming: deque[Callable[[], bytes]] = deque()
+                for i in range(len(parts)):
+                    while len(coming) < 1 + AHEAD and i + len(coming) < len(parts):
+                        coming.append(self._make(parts[i + len(coming)]))
+                    audio = coming.popleft()()
+                    if stop.is_set():
+                        return
+                    if not audio:
+                        continue
+                    first = first or time.perf_counter() - t0
+                    path = self._scratch_dir() / f"speech_{next(_serial)}_{id(stop):x}.mp3"
+                    try:
+                        path.write_bytes(audio)
+                        self._play(path, stop)
+                    finally:
+                        path.unlink(missing_ok=True)
+                    if stop.is_set():
+                        return
+                    heard += 1
+                if not heard:
+                    raise RuntimeError("沒有可朗讀的文字")
+                log.info("toolbar speech: %d parts, first after %.1fs", heard, first)
             except Exception as exc:
                 # The type only: a message may quote the text.
                 log.warning("toolbar speech failed: %s", type(exc).__name__)
                 error = str(exc) or "朗讀失敗"
             finally:
-                if path is not None:
-                    try:
-                        path.unlink()
-                    except OSError:
-                        pass
                 with self._lock:
                     if self._stop is stop:
                         self._stop = None

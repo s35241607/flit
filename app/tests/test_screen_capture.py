@@ -191,9 +191,8 @@ def test_api_engines_get_the_picture(bridge: AgyBridge, monkeypatch: pytest.Monk
 # ---- speech -------------------------------------------------------------------------
 
 
-def _player(tmp_path: Path, play: Any, ok: bool = True) -> speech_player.SpeechPlayer:
-    made = {"ok": ok, "error": "offline", "dataUrl": "data:audio/mpeg;base64," + PIXEL}
-    return speech_player.SpeechPlayer(lambda: tmp_path, lambda _t: made, play)
+def _player(tmp_path: Path, play: Any, make: Any = lambda _part, _voice: b"mp3") -> speech_player.SpeechPlayer:
+    return speech_player.SpeechPlayer(lambda: tmp_path, lambda t: [(p, "v") for p in t.split()], make, play)
 
 
 def test_speech_reports_its_end_and_leaves_no_file(tmp_path: Path) -> None:
@@ -201,9 +200,89 @@ def test_speech_reports_its_end_and_leaves_no_file(tmp_path: Path) -> None:
     _player(tmp_path, lambda path, _stop: path.read_bytes()).speak("hi", ended.append)
     _until(lambda: ended)
     assert ended == [None] and not list(tmp_path.iterdir())
-    _player(tmp_path, lambda *_a: None, ok=False).speak("hi", ended.append)
+
+    def offline(_part: str, _voice: str) -> bytes:
+        raise OSError("offline")
+
+    _player(tmp_path, lambda *_a: None, offline).speak("hi", ended.append)
     _until(lambda: len(ended) == 2)
     assert ended[1] == "offline"
+    _player(tmp_path, lambda *_a: None, lambda _p, _v: b"").speak("--", ended.append)
+    _until(lambda: len(ended) == 3)
+    assert ended[2]  # nothing could be said: the button says so
+
+
+def test_speech_starts_before_all_of_it_is_made(tmp_path: Path) -> None:
+    heard: list[bytes] = []
+    last_may_go = threading.Event()
+
+    def make(part: str, _voice: str) -> bytes:
+        if part == "d":
+            last_may_go.wait(5)
+        return b"" if part == "b" else part.encode()  # a part without a sound is passed over
+
+    ended: list[str | None] = []
+    _player(tmp_path, lambda path, _stop: heard.append(path.read_bytes()), make).speak("a b c d", ended.append)
+    _until(lambda: len(heard) == 2)
+    assert heard == [b"a", b"c"] and not ended
+    last_may_go.set()
+    _until(lambda: ended)
+    assert heard == [b"a", b"c", b"d"] and ended == [None]
+
+
+def test_every_line_goes_to_a_voice_that_can_say_it() -> None:
+    tts = pytest.importorskip("tts_engine")
+    path = "C:\\\\Users\\\\Test\\\\AppData\\\\Local\\\\Programs\\\\Flit\\\\app stopping pythonw.exe"
+    parts = tts.speech_parts(f"還沒推送，請執行：\n{path}\n{path}\n---\n已變更 9 個檔案")
+    assert [v[:2] for _p, v in parts] == ["zh", *["en"] * (len(parts) - 2), "zh"]
+    assert "".join(p for p, _v in parts).count("pythonw") == 2 and "---" not in str(parts)
+    assert tts.speech_parts("Say 你好 when you meet them in the morning")[0][1].startswith("zh")
+    assert {v[:2] for _p, v in tts.speech_parts("東京は晴れです。\n明日天気")} == {"ja"}
+    assert tts.speech_parts("... ---") == []
+    long = tts.speech_parts("目前本機有四個提交還沒上傳。" * 60)
+    assert len(long[0][0]) <= 40 and max(len(p) for p, _v in long) <= 260
+    assert "".join(p for p, _v in long) == "目前本機有四個提交還沒上傳。" * 60
+
+
+def _line(y: float, *words: tuple[str, float, float], h: float = 20) -> screen_text.Line:
+    return [(w, (x0, y, x1, y + h)) for w, x0, x1 in words]
+
+
+def test_the_pieces_of_a_line_are_read_together() -> None:
+    # As the engine returned them: the start of each line first, then their ends.
+    lines = [
+        _line(0, ("main", 0, 50)), _line(40, ("看", 0, 20), ("到", 21, 41)), _line(80, ("stopping", 0, 80)),
+        _line(2, ("還", 90, 110), ("沒", 111, 131)), _line(82, ("PID", 300, 330)),
+    ]
+    assert screen_text.lines_text(screen_text.reading_order(lines)) == "main 還沒\n看到\nstopping PID"
+
+
+def test_columns_of_text_are_read_one_at_a_time() -> None:
+    title = [_line(0, ("Title", 0, 900))]
+    left = [_line(40 + i * 30, (f"L{i}", 0, 400)) for i in range(4)]
+    right = [_line(45 + i * 30, (f"R{i}", 460, 860)) for i in range(4)]
+    text = screen_text.lines_text(screen_text.reading_order(title + right + left))
+    assert text.split() == ["Title", "L0", "L1", "L2", "L3", "R0", "R1", "R2", "R3"]
+
+
+def test_the_english_reading_never_loses_part_of_a_line() -> None:
+    whole = _line(0, ("Syncing", 0, 70), ("C:\\Users\\Test", 80, 220))
+    half = [_line(0, ("Syncing", 0, 70), ("C:", 80, 100))]
+    assert screen_text.with_english_lines([whole], half) == [whole]
+    assert screen_text.with_english_lines([_line(0, ("PIease", 0, 60))], [_line(0, ("Please", 0, 60))]) == [
+        _line(0, ("Please", 0, 60))
+    ]
+
+
+def test_a_word_one_engine_left_out_comes_from_another() -> None:
+    chinese = [_line(0, ("還", 0, 20), ("推", 42, 62), ("；", 90, 95))]
+    japanese = [_line(0, ("還", 0, 20), ("推", 42, 62), ("送", 64, 84)), _line(200, ("口", 0, 20))]
+    filled = screen_text.with_missing_words(chinese, japanese, cjk=True)
+    assert [[w for w, _r in line] for line in filled] == [["還", "推", "送", "；"]]
+
+
+def test_words_that_touch_are_joined() -> None:
+    assert screen_text.join_words(_line(0, ("1", 0, 9), ("0", 10, 19), ("fps", 26, 60))) == "10 fps"
 
 
 def test_a_new_clip_or_stop_ends_the_old_one_silently(tmp_path: Path) -> None:

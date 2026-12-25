@@ -365,10 +365,16 @@ def _save_picture(picture: Any, path: Path) -> tuple[bool, str]:
     return True, "已儲存圖片"
 
 
-def _synthesize(text: str) -> dict[str, Any]:
-    from tts_engine import synthesize_data_url  # see FlitApp._warm_tts
+def _speech_parts(text: str) -> list[tuple[str, str]]:
+    from tts_engine import speech_parts  # see FlitApp._warm_tts
 
-    return synthesize_data_url(text)
+    return speech_parts(text)
+
+
+def _synthesize(text: str, voice: str) -> bytes:
+    from tts_engine import synthesize_part
+
+    return synthesize_part(text, voice)
 
 
 def _monitor_point(anchor: dict[str, int]) -> tuple[int, int]:
@@ -663,7 +669,7 @@ class FlitApp:
         # process (up to 8 s), which must not hold up the window.
         self.external_plugins: list[dict[str, Any]] = []
         self.show_signal = ShowSignalListener(on_show=self.show_window)
-        self.speech = SpeechPlayer(get_scratch_dir, _synthesize)
+        self.speech = SpeechPlayer(get_scratch_dir, _speech_parts, _synthesize)
         # The boxed part of the screen the toolbar is up for (trigger_screen_capture).
         self._capture: ScreenPart | None = None
         self.picker = RegionPicker(lambda: getattr(self.window, "native", None) if self.window else None)
@@ -2338,7 +2344,7 @@ class FlitApp:
         if self._inline_cancel is not None:
             self._on_tooltip_cancel_busy()
         part = self._capture = ScreenPart(picked.picture, picked.text)
-        anchor = region_anchor(picked.box)
+        anchor = region_anchor(picked.box, picked.spot, picked.above)  # where the panel was
         self._selection_anchor_pt = _monitor_point(anchor)
         self._selection_in_place = False
         self._auto_selected_text = False

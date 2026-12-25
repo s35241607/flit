@@ -350,6 +350,7 @@ MORPH_S = 0.42
 EASE_IN = (0.42, 0.0, 1.0, 1.0)
 EASE_OUT = (0.0, 0.0, 0.58, 1.0)
 FADE_S = 0.15  # window fade-in
+CARD_ROOM_DIP = 260  # the height a result card is given before it scrolls, at least
 RESULT_W_DIP = 480.0  # the result card: one width, so nothing on it moves sideways
 POP_SCALE = 0.9  # the window starts at this size...
 POP_RISE_DIP = 8.0  # ...this far toward the selection...
@@ -2325,6 +2326,7 @@ class FloatingSelectionTooltip:
         self._skin_id = skin_id
         self._ui_zoom = ui_zoom
         self._anchor = dict(anchor)
+        self._card_above = None
         self._user_pos = None
         self._user_work = None
         self._palette = SKIN_PALETTES.get(skin_id, SKIN_PALETTES["midnight"])
@@ -3567,13 +3569,20 @@ class FloatingSelectionTooltip:
         ax = int(self._anchor.get("x", work_left + (work_right - work_left) // 2))
         atop = int(self._anchor.get("top", work_top + 120))
         abottom = int(self._anchor.get("bottom", atop + 24))
-        above = self._side_above(total_h)
-        if self._mode == "result" and self._card_above is not None:
+        if "spotY" in self._anchor:
+            # It takes the place of the capture panel: the edge that faced the box stays.
+            above, spot = bool(self._anchor["spotAbove"]), int(self._anchor["spotY"])
+            ax, pos_y = int(self._anchor["spotX"]), spot - total_h if above else spot
+        else:
+            if self._card_above is None:
+                # One side for everything shown at this selection, chosen for the tallest
+                # of it: the bar went above and its result card then opened below.
+                self._card_above = self._side_above(max(total_h, sc(CARD_ROOM_DIP)))
             above = self._card_above
+            pos_y = atop - total_h - sc(10) if above else abottom + sc(10)
 
         pos_x = ax - total_w // 2
         pos_x = max(work_left + sc(8), min(pos_x, work_right - total_w - sc(8)))
-        pos_y = atop - total_h - sc(10) if above else abottom + sc(10)
         pos_y = max(work_top + sc(8), min(pos_y, work_bottom - total_h - sc(8)))
         return int(pos_x), int(pos_y), above
 
@@ -4112,10 +4121,10 @@ class FloatingSelectionTooltip:
         # from then on: it used to jump to the other side halfway through an answer, and
         # with 原文 open it could be taller than a small screen.
         chrome = 2 * pad + 2 * btn_h + 2 * gap + 2 * body_pad
-        if new_card or self._card_above is None:
-            self._card_above = self._side_above(chrome + sc(140))
+        if self._card_above is None:
+            self._card_above = self._side_above(max(chrome + sc(140), sc(CARD_ROOM_DIP)))
         avail = work_bottom - work_top - 2 * sc(8)
-        if self._user_pos is None:
+        if self._user_pos is None and "spotY" not in self._anchor:
             room = self._rooms()[0 if self._card_above else 1]
             if room >= chrome + sc(80):  # else a selection filling the screen: over it
                 avail = room
@@ -4282,6 +4291,7 @@ class FloatingSelectionTooltip:
         self._skin_id = skin_id
         self._ui_zoom = ui_zoom
         self._anchor = dict(anchor)
+        self._card_above = None
         self._palette = SKIN_PALETTES.get(skin_id, SKIN_PALETTES["midnight"])
         dpi = max(96, int(anchor.get("dpi", 96)))
         zoom_factor = max(0.7, min(1.5, float(ui_zoom) / 100.0))

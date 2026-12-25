@@ -121,6 +121,7 @@ DIM = 0.45
 HINT = "拖曳框選，或點一下選整個視窗　Esc 取消"
 BEAM_AREA = 700_000  # a box this large takes long enough to read for the light to run
 SPRING_SOFT = (300.0, 32.0)  # the light between windows: no overshoot past an edge
+WORDS_MAX_PX = 24000  # of the words drawn as one page
 SCAN_LIGHT = 56  # the reading light at its brightest, of 255
 SRCCOPY_CAPTUREBLT = 0x00CC0020 | 0x40000000
 
@@ -252,6 +253,10 @@ class Picked:
     action: str
     text: str | None = None
     path: str = ""
+    # Where the panel was on the screen, and whether it stood above the box: what comes
+    # next opens there.
+    spot: Rect | None = None
+    above: bool = False
 
 
 # Also what the toolbar offers under 換動作, in the same order.
@@ -265,6 +270,7 @@ TOOL_HINTS = {
     "rect": "方框　R", "arrow": "箭頭　A", "pen": "畫筆　P", "text": "文字　T", "mosaic": "馬賽克　M",
     "size": "粗細與字級　[ 和 ]", "undo": "復原　Ctrl+Z", "redo": "重做　Ctrl+Y",
     "image": "複製圖片　Ctrl+C", "save": "儲存圖片　Ctrl+S", "close": "關閉　Esc",
+    "more": "展開全部文字",
     "translate": "AI 看圖翻譯　Enter", "speak": "朗讀圖中文字", "copy": "複製圖中文字",
     "ask": "附上這張圖問 AI",
 }
@@ -299,19 +305,26 @@ def boxed_words(lines: list[Any], box: Rect, hidden: list[Rect]) -> tuple[list[A
     each run of neighbouring words of a line."""
     kept: list[Any] = []
     bars: list[Rect] = []
+    run: list[tuple[float, float, float, float]] = []
+
+    def _bar() -> None:
+        bars.append((
+            int(min(r[0] for r in run)) - 2, int(min(r[1] for r in run)) - 2,
+            int(max(r[2] for r in run)) + 3, int(max(r[3] for r in run)) + 3,
+        ))
+        run.clear()
+
     for line in lines:
         words: list[Any] = []
-        run: list[tuple[float, float, float, float]] = []
         for word in [*line, None]:
+            far = run and word is not None and word[1][0] - run[-1][2] > 1.2 * max(r[3] - r[1] for r in run)
+            if far:
+                _bar()
             if word is not None and word_in(word[1], box, hidden):
                 words.append(word)
                 run.append(word[1])
             elif run:
-                bars.append((
-                    int(min(r[0] for r in run)) - 2, int(min(r[1] for r in run)) - 2,
-                    int(max(r[2] for r in run)) + 3, int(max(r[3] for r in run)) + 3,
-                ))
-                run = []
+                _bar()
         if words:
             kept.append(words)
     return kept, bars
@@ -384,6 +397,21 @@ def panel_place(box: Rect, w: int, h: int, work: Rect, gap: int) -> tuple[int, i
     return x, bottom - gap - h
 
 
+def panel_unfold(
+    box: Rect, at: tuple[int, int], h: int, more: int, work: Rect, gap: int
+) -> tuple[tuple[int, int], int]:
+    """(where the panel goes, its height) once `more` pixels of words are to show as well.
+    The edge that faces the box stays where it is; only when little fits on that side does
+    the panel reach over the box."""
+    x, y = at
+    above = y + h <= box[1]
+    room = (y + h - work[1] if above else work[3] - y) - gap
+    tall = min(h + max(0, more), max(room, 2 * h), work[3] - work[1] - 2 * gap, 3 * h)
+    tall = max(h, tall)
+    new = y + h - tall if above else y
+    return (x, max(work[1] + gap, min(work[3] - gap - tall, new)) if tall > h else y), tall
+
+
 class RegionPicker:
     """Two stages in one window: drag a box, then the box stays up with its words marked,
     handles to change it, tools to draw on it and a panel with what to do with it."""
@@ -451,6 +479,10 @@ class RegionPicker:
         self._wipes: dict[Rect, tuple[float, int]] = {}
         self._leave: tuple[float, float] | None = None  # (since when, opacity it had)
         self._hover_box: Any = None  # (x, y, width springs, at rest)
+        self._unfolded = False  # the panel shows more than two lines of the words
+        self._taller = 0  # ...by this much
+        self._scroll = 0  # of the words, in pixels
+        self._page: tuple[Any, Any] | None = None  # (what for, the words drawn once)
         self._tool_box: Any = None
         self._press_at0: tuple[str, float] | None = None
 
@@ -624,6 +656,11 @@ class RegionPicker:
                 self._release_at(self._pointer(e))
 
         @_guarded
+        def _on_mouse_wheel(_sender: Any, e: Any) -> None:
+            if self._leave is None:
+                self._wheel(self._pointer(e), int(e.Delta))
+
+        @_guarded
         def _on_key_down(_sender: Any, e: Any) -> None:
             if self._leave is None and self._key(str(e.KeyCode), bool(e.Control), bool(e.Shift)):
                 e.Handled = True
@@ -642,9 +679,10 @@ class RegionPicker:
         form.MouseDown += _on_mouse_down
         form.MouseMove += _on_mouse_move
         form.MouseUp += _on_mouse_up
+        form.MouseWheel += _on_mouse_wheel
         form.KeyDown += _on_key_down
         form.Deactivate += _on_deactivate
-        self._handlers = (_on_paint, _on_mouse_down, _on_mouse_move, _on_mouse_up, _on_key_down, _on_deactivate)
+        self._handlers = (_on_paint, _on_mouse_down, _on_mouse_move, _on_mouse_up, _on_mouse_wheel, _on_key_down, _on_deactivate)
         self._form = form
 
         left, top, right, bottom = self._screen
@@ -940,6 +978,9 @@ class RegionPicker:
         elif name in ("undo", "redo"):
             if self._marks.undo() if name == "undo" else self._marks.redo():
                 self._redraw_marks()
+        elif name == "more":
+            self._unfolded, self._scroll = not self._unfolded, 0
+            self._put_panel()
         elif name == "close":
             self._go(self._on_cancel)
         elif name == "save":
@@ -1122,6 +1163,7 @@ class RegionPicker:
         dirty = dirty_rect(self._around(old), self._around(box), 0)
         self._scan_t0 = self._beam_t0 = self._beam_done = self._handles_t0 = 0.0
         self._box = box
+        self._unfolded, self._scroll = False, 0  # other words
         self._glide = None
         self._glide_shown = self._window
         self._mark_words()
@@ -1568,12 +1610,18 @@ class RegionPicker:
         self._measure_lines(dpi)
         w, h = self._sc(PANEL_W), self._sc(PANEL_H)
         look = self._look
-        if self._use_look() is not look or self._panel is None:
+        used = self._use_look()
+        at = panel_place(b, w, h, work, self._sc(12))
+        self._taller = 0
+        if self._unfolded:
+            at, tall = panel_unfold(b, at, h, self._words_height() - 2 * used.measure("字")[1], work, self._sc(12))
+            self._taller, h = tall - h, tall
+        self._hide_panel()
+        if used is not look or self._panel is None or self._panel.h != h:
             if self._panel is not None:
                 self._panel.dispose()
-            self._panel = Card(w, h, self._use_look(), dpi)
-        self._hide_panel()
-        self._panel_at = panel_place(b, w, h, work, self._sc(12))
+            self._panel = Card(w, h, used, dpi)
+        self._panel_at = at
         self._lay_out_panel()
         self._tool_box = None  # the scale may have changed
         self._glide_to("_tool_box", self._button_rect(self._tool))
@@ -1588,12 +1636,14 @@ class RegionPicker:
         sc, look = self._sc, self._use_look()
         pad, right = sc(10), sc(PANEL_W) - sc(10)
         out: list[tuple[Rect, str]] = [((right - sc(26), sc(6), right, sc(32)), "close")]
-        x, y = pad, sc(94)
+        field = self._field()
+        out.append(((field[2] - sc(28), field[1] + sc(4), field[2] - sc(4), field[1] + sc(28)), "more"))
+        x, y = pad, sc(94) + self._taller
         for name, label, _icon in ACTIONS:  # as wide as their words, like the toolbar's
             w = sc(9) + sc(13) + sc(6) + look.measure(label)[0] + sc(8) + sc(18) + sc(6)
             out.append(((x, y, x + w, y + sc(30)), name))
             x += w + sc(6)
-        y = sc(142)
+        y = sc(142) + self._taller
 
         def put(x: int, w: float, name: str) -> int:
             out.append(((x, y, x + sc(w), y + sc(28)), name))
@@ -1618,16 +1668,67 @@ class RegionPicker:
         x, y = p[0] - self._panel_at[0], p[1] - self._panel_at[1]
         if not _inside((0, 0, self._panel.w, self._panel.h), (x, y)):
             return ""
-        return next((name for r, name in self._buttons if _inside(r, (x, y)) and self._offered(name)), "panel")
+        found = next((name for r, name in self._buttons if _inside(r, (x, y)) and self._offered(name)), "")
+        if not found and _inside(self._field(), (x, y)) and self._offered("more"):
+            return "more"  # anywhere on the words
+        return found or "panel"
+
+    # The words: two lines, and all of them (scrolling when they are many) once unfolded.
+
+    def _field(self) -> Rect:
+        """Where the words are, in panel pixels."""
+        return self._sc(10), self._sc(36), self._sc(PANEL_W) - self._sc(10), self._sc(86) + self._taller
+
+    def _words_width(self) -> int:
+        """The same with and without the button and the scroll bar: nothing wraps anew."""
+        return self._sc(PANEL_W) - self._sc(20) - self._sc(9) - self._sc(32)
+
+    def _words_height(self) -> int:
+        return self._use_look().measure(self._headline()[1], self._words_width())[1]
+
+    def _words_shown(self) -> int:
+        """The height of the words that show at once: whole lines."""
+        one = self._use_look().measure("字")[1]
+        return max(2, (2 * one + self._taller) // one) * one
+
+    def _overflow(self) -> int:
+        return max(0, self._words_height() - self._words_shown()) if self._text else 0
+
+    def _wheel(self, p: tuple[int, int], delta: int) -> None:
+        if not self._button_at(p) or not delta:
+            return
+        step = self._use_look().measure("字")[1] * (3 if self._unfolded else 1)
+        new = max(0, min(self._overflow(), self._scroll - (step if delta > 0 else -step)))
+        if new != self._scroll:
+            self._scroll = new
+            self._draw_panel()
+
+    def _words_page(self) -> Any:
+        """All the words on a surface of their own, drawn once: scrolling and the panel's
+        motion only copy the part that shows."""
+        look, text, width = self._use_look(), self._headline()[1], self._words_width()
+        key = (text, width, self._scale)
+        if self._page is None or self._page[0] != key:
+            if self._page is not None:
+                self._page[1].dispose()
+            page = _Surface(width, max(1, min(WORDS_MAX_PX, self._words_height())))
+            page.graphics.Clear(colour(look.rgb["elev"]))
+            look.text(page.graphics, [("label", text, 0, 0, width, page.h, look.rgb["text"], DT_BODY, None)])
+            page.flush()
+            self._page = (key, page)
+        return self._page[1]
 
     def _offered(self, name: str) -> bool:
-        """Size and colours show only with a tool they change; their room is kept."""
+        """Size and colours show only with a tool they change, the button that unfolds the
+        words only when there are more of them; their room is kept."""
+        if name == "more":
+            return self._unfolded or self._overflow() > 0
         return self._tool not in ("", "mosaic") if name == "size" or name.startswith("#") else True
 
     def _headline(self) -> tuple[str, str]:
         """(what was boxed, the words)."""
         if self._text:
-            return f"框到 {count_words(self._text)} 個字" + ("" if self._text_ready() else "，更新中"), " ".join(self._text.split("\n"))
+            return f"框到 {count_words(self._text)} 個字" + ("" if self._text_ready() else "，更新中"), self._text
         if not self._text_ready():
             return "正在辨識文字", ""
         if self._no_ocr:
@@ -1658,16 +1759,20 @@ class RegionPicker:
 
         pad, right = sc(10), card.w - sc(10)
         title, words = self._headline()
-        hint = TOOL_HINTS.get(self._hover) or TOOL_HINT_ON.get(self._tool) or REST_HINT
+        hint = ("收合文字" if self._hover == "more" and self._unfolded else TOOL_HINTS.get(self._hover)) or TOOL_HINT_ON.get(self._tool) or REST_HINT
         texts.append(("label", title, pad + sc(2), sc(6), card.w // 2, sc(32), rgb["text"], DT_LABEL, None))
         texts.append((
             "label", hint, sc(120), sc(6), right - sc(32), sc(32), rgb["muted"], DT_LABEL | DT_RIGHT | DT_END_ELLIPSIS, None,
         ))
         # The words in a box of their own, like the result card's.
-        field = (pad, sc(36), right, sc(86))
+        field = self._field()
+        paged = bool(self._text) and (self._unfolded or self._scroll > 0)
+        shown = self._words_shown()
+        top = (field[1] + field[3] - shown) // 2
+        self._scroll = min(self._scroll, self._overflow())
         round_fill(g, field, sc(7), rgb["elev"], rgb["border"], line)
-        if words:
-            words, inner = words[:400], (field[0] + sc(9), field[2] - sc(9))
+        if words and not paged:
+            words, inner = " ".join(words[:400].split("\n")), (field[0] + sc(9), field[0] + sc(9) + self._words_width())
             one = look.measure("字")[1]
             tall = min(2 * one, look.measure(words, inner[1] - inner[0])[1])
             y = (field[1] + field[3] - tall) // 2
@@ -1675,8 +1780,14 @@ class RegionPicker:
                 "label", words, inner[0], y, inner[1], y + tall, rgb["text" if self._text else "muted"],
                 DT_BODY | DT_END_ELLIPSIS, None,
             ))
-        rule = mix_rgb(rgb["bg"], rgb["border"], 0.7)
-        round_fill(g, (pad, sc(133), right, sc(133) + self._line), 0.5, rule)
+        if self._unfolded and self._overflow():
+            track = field[1] + sc(32), field[3] - sc(6)
+            room = track[1] - track[0]
+            thumb = max(sc(18), room * shown // (shown + self._overflow()))
+            y = track[0] + (room - thumb) * self._scroll // self._overflow()
+            round_fill(g, (field[2] - sc(18), y, field[2] - sc(14), y + thumb), sc(2), mix_rgb(rgb["border"], rgb["muted"], 0.5))
+        rule, y = mix_rgb(rgb["bg"], rgb["border"], 0.7), sc(133) + self._taller
+        round_fill(g, (pad, y, right, y + self._line), 0.5, rule)
 
         spot = self._highlight(self._hover_box, self._hover, now)
         chosen = self._highlight(self._tool_box, self._tool, now)
@@ -1700,6 +1811,9 @@ class RegionPicker:
                 self._draw_chip(g, texts, r, *actions[name], on, lit, now)
             elif name == "close":
                 texts.append(("close", "×", *r, mix_rgb(rgb["muted"], rgb["text"], lit), DT_LABEL_CENTER, None))
+            elif name == "more":
+                glyph = ICON_GLYPHS["collapse" if self._unfolded else "expand"]
+                texts.append(("icon", glyph, *r, mix_rgb(rgb["muted"], rgb["text"], lit), DT_LABEL_CENTER, None))
             elif name.startswith("#"):
                 self._draw_swatch(g, r, name)
             elif name == "size":
@@ -1714,6 +1828,13 @@ class RegionPicker:
                 glyph = {"undo": "\ue7a7", "redo": "\ue7a6", "image": "\ue8c8", "save": "\ue74e"}[name]
                 texts.append(("tool", glyph, *r, mix_rgb(rgb["muted"], rgb["text"], lit) if on else ink, DT_LABEL_CENTER, None))
         look.text(g, texts)
+        if paged:
+            page = self._words_page()
+            card.face.flush()
+            _gdi32.BitBlt(
+                card.face.hdc, field[0] + sc(9), top, page.w, min(shown, page.h - self._scroll),
+                page.hdc, 0, self._scroll, SRCCOPY,
+            )
         card.compose(moving=bool(self._panel_t0))
         self._invalidate(card.room(*self._panel_at))
 
@@ -1866,6 +1987,10 @@ class RegionPicker:
             (box[0] + left, box[1] + top, box[2] + left, box[3] + top),
             self._cut(self._shown, box), action, self._text if self._text_ready() and not self._no_ocr else None, path,
         )
+        if self._panel_at is not None and self._panel is not None:
+            x, y = self._panel_at
+            picked.spot = (x + left, y + top, x + left + self._panel.w, y + top + self._panel.h)
+            picked.above = y + self._panel.h <= box[1]
         on_pick = self._on_pick
         log.info(
             "screen capture: %s %dx%d (marks=%d chars=%d)",
@@ -1896,7 +2021,7 @@ class RegionPicker:
         """Take the picker down, free the pictures, then run `then` on a worker thread."""
         form, self._form = self._form, None
         self._pump.stop()
-        surfaces = (self._bright, self._shown, self._dim, self._hint, self._panel, self._light, self._look)
+        surfaces = (self._bright, self._shown, self._dim, self._hint, self._panel, self._light, self._look, self._page and self._page[1])
         self._bright = self._shown = self._dim = self._hint = self._panel = self._light = self._look = None
         self._reset()
         self._on_pick = self._on_cancel = None

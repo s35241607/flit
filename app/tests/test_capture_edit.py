@@ -95,6 +95,19 @@ def test_the_panel_is_as_wide_as_the_result_card_and_its_buttons_fit(scale: floa
         assert a[2] <= b[0] or b[2] <= a[0] or a[3] <= b[1] or b[3] <= a[1], (a, b)
 
 
+@pytest.mark.parametrize("box", [(100, 100, 700, 300), (100, 700, 700, 1000), (0, 0, 1900, 1040), (700, 20, 900, 1030)])
+@pytest.mark.parametrize("more", [30, 300, 5000])
+def test_unfolding_the_words_moves_nothing_away_from_the_box(box: sc.Rect, more: int) -> None:
+    work, w, h, gap = (0, 0, 1920, 1040), 480, 178, 12
+    at = sc.panel_place(box, w, h, work, gap)
+    (x, y), tall = sc.panel_unfold(box, at, h, more, work, gap)
+    assert x == at[0] and h < tall <= 3 * h and y >= 0 and y + tall <= work[3]
+    if box == (100, 100, 700, 300):
+        assert y == at[1]  # below the box: its top stays
+    if box == (100, 700, 700, 1000):
+        assert y + tall == at[1] + h  # above it: its bottom stays
+
+
 def test_size_and_colours_show_only_with_a_tool_they_change() -> None:
     picker = sc.RegionPicker(lambda: None)
     shown = {}
