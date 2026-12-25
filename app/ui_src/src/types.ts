@@ -527,6 +527,8 @@ export interface AppSettings {
   translateHotkey: string
   /** Opens the window switcher; '' turns the hotkey off (the /w command still works). */
   switchHotkey: string
+  /** boxes a part of the screen; '' turns it off */
+  captureHotkey: string
   selectionActionMode: 'tooltip' | 'menu' | 'direct-translate'
   theme: ThemeSkin
   uiZoom: number
@@ -627,6 +629,8 @@ export interface StreamEventPayload {
   translateHotkeyError?: string | null
   switchHotkeyActive?: boolean
   switchHotkeyError?: string | null
+  captureHotkeyActive?: boolean
+  captureHotkeyError?: string | null
 }
 
 export interface HostActionPayload {
@@ -635,10 +639,13 @@ export interface HostActionPayload {
     | 'selectionAction'
     | 'runSelectionAction'
     | 'continueSelectionResult'
+    | 'askAboutPicture'
     | 'openWindowSwitcher'
     | 'openSettings'
     | 'openPreset'
   text?: string
+  /** askAboutPicture: the boxed part of the screen */
+  dataUrl?: string
   /** openPreset: a completion notice was clicked */
   presetId?: string
   actionId?: string
@@ -678,6 +685,8 @@ export type HotkeyStatuses = {
   translateHotkeyError: string | null
   switchHotkeyActive: boolean
   switchHotkeyError: string | null
+  captureHotkeyActive: boolean
+  captureHotkeyError: string | null
 }
 
 export interface PyWebViewApi {

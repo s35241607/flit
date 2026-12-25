@@ -6,7 +6,7 @@ This document defines the visual language, interaction standards, and layout inv
 
 ## 1. Product Philosophy
 
-Flit is a **keyboard-first Windows floating productivity launcher** (`Alt+Space` / `Alt+E` / `Alt+W`) modeled after calm, high-density desktop tools:
+Flit is a **keyboard-first Windows floating productivity launcher** (`Alt+Space` / `Alt+E` / `Alt+Q` / `Alt+W`) modeled after calm, high-density desktop tools:
 
 - **Zero-friction invocation**: Instant popup, immediate composer focus, full keyboard operability (`↑/↓`, `Tab`, `Enter`, `1–9`, `Esc`).
 - **Calm, glanceable hierarchy**: Dark/light surface elevation + subtle specular highlights (`--specular`) + restrained accent color (`--skin-accent`). Avoid loud gradients, bloated headers, or nested scrolling sidebars.
@@ -183,6 +183,14 @@ How to check: at full motion, press each control and sample `getBoundingClientRe
 - Nothing selected (or a control that cannot copy): `沒有選到文字` at the selection, with `用剪貼簿 Ctrl+V` when the clipboard holds text (the action bar for that text; its result shows on the toolbar, nothing is replaced) and `開主視窗 Enter` (the main window on that monitor, as before). The dot is `--text-muted`: nothing went wrong. `Esc` or a click elsewhere closes it. The in-window bar and direct-translate modes still open the window.
 - With the action bar in front, the hotkey again (`Alt+E`, `E`) runs the first action, as `1` does.
 
+### Boxing the Screen (`Alt+Q`)
+- The screen freezes and dims (`45%` black) at once, on every monitor, with a cross pointer and one hint at the top of the pointer's monitor (`拖曳框選畫面　Esc 取消`), gone once the drag starts. The box shows the picture undimmed with a `2px` accent line outside it, so the line never covers what is boxed. No animation: the freeze must not lag behind the key.
+- `Esc`, a right click or the hotkey again closes it and gives the focus back; a box under `6px` is a slip and leaves it open.
+- Releasing the mouse opens the toolbar at the box with four fixed actions: `翻譯` (primary, `Enter`), `朗讀`, `複製文字`, `提問`; no `自訂…`. `提問` opens the main window with the picture attached and the composer focused, and sends nothing by itself.
+
+### Toolbar Speech
+- The result card has `朗讀` in the header (the result; `S`) and `朗讀原文` in the footer. While a clip is made or played its button reads `停止`; when it fails, `失敗` for `2` s. The button keeps the width of its resting label. Closing the card stops the sound.
+
 ### Chat Scrolling
 - **The question stays at the top** (like Claude): sending a message (or switching preset, or reopening a conversation) goes to the bottom, which puts the latest question at the top of the canvas (`REPLY_TOP_GAP`, clear of the edge fade), its reply growing down from under it. The last message has a min-height (`fitTurnFloor`) that leaves the room a short reply does not fill; a floor rather than a spacer, so folding steps or a bar going away does not shrink the canvas and move the question. It is refitted when the canvas changes size.
 - **Read from the first line**: while a reply streams the canvas does not follow it; once it is taller than the canvas it grows below the fold and the jump button appears. A user who scrolls to the bottom keeps following the newest text, and a user who scrolled up is never moved.
@@ -225,6 +233,7 @@ How to check: at full motion, press each control and sample `getBoundingClientRe
 - Core shortcuts must remain consistent across views:
   - `Alt+Space`: Toggle window
   - `Alt+E`: Trigger selection action (floating tooltip / in-window bar / direct translate)
+  - `Alt+Q`: Box a part of the screen to translate, read aloud, copy its text or ask about it
   - `Alt+W` (or `/w` in the composer): Type to switch windows; pressing it again moves the selection down, like `Alt+Tab`. In the list: `Enter` switch · `Ctrl+Enter` switch and paste the latest reply · `Shift+Enter` bring the window to this monitor · `Alt+1..9` pick directly
   - `1–9`: Execute selection action immediately (both in floating tooltip and in-window bar when composer is empty). With the floating action bar in front, the selection hotkey again (`Alt+E`, `E`) runs the first action, as `1` does; past the action bar it does nothing, and never copies from the toolbar itself.
   - `Ctrl + 1..9`: Switch presets (the rail's buttons, top to bottom)

@@ -24,6 +24,7 @@ export interface SettingsContext {
   hotkeyError: ComputedRef<string | null>
   translateHotkeyError: ComputedRef<string | null>
   switchHotkeyError: ComputedRef<string | null>
+  captureHotkeyError: ComputedRef<string | null>
   /** Windows offers the acrylic backdrop (glassBackdrop can show). */
   glassSupported: ComputedRef<boolean>
   /** Presets offered as the target of slash plugins and selection actions. */

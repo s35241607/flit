@@ -6,6 +6,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   hotkey: 'Alt+Space',
   translateHotkey: 'Alt+E',
   switchHotkey: 'Alt+W',
+  captureHotkey: 'Alt+Q',
   selectionActionMode: 'tooltip',
   theme: 'midnight',
   uiZoom: 100,

@@ -269,6 +269,8 @@ ICON_GLYPHS = {
     "continue": "\ue8a7",
     "warn": "\ue7ba",
     "enter": "\ue751",
+    "speak": "\ue767",
+    "stop": "\ue71a",
 }
 # A selection action's icon (its lucide name in settings, like the page's PresetIcon)
 # drawn in Segoe Fluent Icons. Segoe MDL2 Assets (Windows 10) has no sparkle: a star there.
@@ -289,10 +291,12 @@ ACTION_GLYPHS = {
     "feather": "\uee56",
     "globe": "\ue774",
     "wand-2": "\uf4a5",
+    "volume-2": "\ue767",
+    "copy": "\ue8c8",
 }
 MDL2_GLYPHS = {"\uf4a5": "\ue734"}
 # Header / footer buttons drawn as ghost buttons (Web UI .act-btn.ghost).
-GHOST_KINDS = ("copy", "paste", "retry", "switch", "orig", "continue")
+GHOST_KINDS = ("copy", "paste", "retry", "switch", "orig", "continue", "speak", "speak_orig")
 # Action-bar chips the gliding highlight moves between.
 GLIDE_KINDS = ("action", "custom", "close")
 SUCCESS_DARK = "#34D399"
@@ -1776,8 +1780,20 @@ class FloatingSelectionTooltip:
         should_ignore_blur: Callable[[int, int], bool] | None = None,
         on_continue_result: Callable[[str, str, str], None] | None = None,
         get_motion: Callable[[], str] | None = None,
+        on_speak: Callable[[str, str], None] | None = None,
+        on_stop_speech: Callable[[], None] | None = None,
+        on_hidden: Callable[[], None] | None = None,
     ) -> None:
         self._get_host_form = get_host_form
+        # (kind of the button, text) -> read it aloud; the app reports the end with
+        # speech_ended(). `on_hidden` runs on the UI thread each time the toolbar hides.
+        self._on_speak = on_speak
+        self._on_stop_speech = on_stop_speech
+        self._on_hidden = on_hidden
+        # The button ("speak" / "speak_orig") whose text is being read, or just failed.
+        self._speaking: str = ""
+        self._speak_failed: str = ""
+        self._show_custom: bool = True  # 自訂… at the end of the action bar
         # -> "full" | "reduced" | "off" (resolve_motion of the saved settings), read
         # each time the toolbar appears.
         self._get_motion = get_motion
@@ -1924,8 +1940,11 @@ class FloatingSelectionTooltip:
         anchor: dict[str, int],
         skin_id: str = "midnight",
         ui_zoom: int = 100,
+        custom: bool = True,
     ) -> bool:
         def _ui_show() -> None:
+            self._stop_speech()
+            self._show_custom = custom
             # A fresh selection: collapse the original-text panel again, and place the
             # toolbar at the selection even if the last one was moved.
             self._orig_expanded = False
@@ -1935,6 +1954,91 @@ class FloatingSelectionTooltip:
             self._show_on_ui_thread(text, actions, anchor, skin_id, ui_zoom)
 
         return self._post(_ui_show, "show")
+
+    def set_original(self, text: str, still: Callable[[], bool] = lambda: True) -> None:
+        """The original text came after the toolbar was up (text read from a picture):
+        what 原文 and 朗讀原文 use from now on. Ignored unless `still()`."""
+
+        def _ui_set() -> None:
+            if not self._is_shown() or not still() or text == self._text:
+                return
+            self._text = text
+            if self._mode == "result":
+                self._relayout_result()
+
+        self._post(_ui_set, "set_original")
+
+    def press(self, kind: str) -> None:
+        """Press a button of the view that is up, as a click would."""
+
+        def _ui_press() -> None:
+            for _x, _y, _w, _h, it in self._rects:
+                if self._is_shown() and it.get("kind") == kind and it.get("clickable"):
+                    self._trigger_item(it)
+                    return
+
+        self._post(_ui_press, "press")
+
+    def speech_ended(self, kind: str, failed: bool = False) -> None:
+        """The clip `kind` started has ended (or could not be made)."""
+
+        def _ui_ended() -> None:
+            if self._speaking != kind:
+                return
+            self._speaking = ""
+            self._speak_failed = kind if failed else ""
+            self._refresh_speech()
+            if failed:
+                threading.Thread(target=_clear_later, daemon=True, name="TooltipSpeechFailed").start()
+
+        def _clear_later() -> None:
+            time.sleep(2.0)
+            self._post(_ui_clear, "speech_ended")
+
+        def _ui_clear() -> None:
+            if self._speak_failed == kind:
+                self._speak_failed = ""
+                self._refresh_speech()
+
+        self._post(_ui_ended, "speech_ended")
+
+    def _speak_look(self, kind: str) -> dict[str, Any]:
+        """Label and icon of a speech button; its width never changes (steady width)."""
+        if self._speaking == kind:
+            return {"label": "停止", "icon": "stop"}
+        if self._speak_failed == kind:
+            return {"label": "失敗", "icon": "warn"}
+        return {"label": "朗讀原文" if kind == "speak_orig" else "朗讀", "icon": "speak"}
+
+    def _refresh_speech(self) -> None:
+        """Labels only: nothing is laid out again."""
+        for _x, _y, _w, _h, it in self._rects:
+            if it.get("kind") in ("speak", "speak_orig"):
+                it.update(self._speak_look(it["kind"]))
+        if self._form is not None and not self._form.IsDisposed:
+            self._form.Invalidate()
+
+    def _toggle_speech(self, kind: str) -> None:
+        if self._speaking == kind:
+            self._stop_speech()
+        elif self._on_speak is not None:
+            text = (self._text if kind == "speak_orig" else self._result_text).strip()
+            if not text:
+                return
+            self._speaking = kind
+            self._speak_failed = ""
+            self._on_speak(kind, text)
+        self._refresh_speech()
+
+    def _stop_speech(self) -> None:
+        if self._speaking and self._on_stop_speech is not None:
+            self._on_stop_speech()
+        self._speaking = self._speak_failed = ""
+
+    def _relayout_result(self) -> None:
+        self._show_result_on_ui_thread(
+            self._status_text, self._result_text, self._streaming, self._result_elapsed, pending=self._pending
+        )
 
     def _post(self, fn: Callable[[], None], what: str) -> bool:
         """Run `fn` on the WinForms UI thread (inline when already there). Returns
@@ -2679,7 +2783,7 @@ class FloatingSelectionTooltip:
             if self._mode not in ("result", "error"):
                 return
             # Result / error card: 1-9 runs another action on the same text,
-            # R retries, O toggles the original text.
+            # R retries, O toggles the original text, S reads the result aloud.
             if num >= 0:
                 items = self._action_items()
                 if num < len(items):
@@ -2697,6 +2801,11 @@ class FloatingSelectionTooltip:
                 e.SuppressKeyPress = True
                 self._press_kind("orig")
                 self._trigger_item({"kind": "orig"})
+            elif e.KeyCode == WF.Keys.S and self._mode == "result" and not self._pending:
+                e.Handled = True
+                e.SuppressKeyPress = True
+                self._press_kind("speak")
+                self._trigger_item({"kind": "speak"})
 
         @_guarded
         def _on_deactivate(_sender: Any, _e: Any) -> None:
@@ -2899,6 +3008,9 @@ class FloatingSelectionTooltip:
                     self._status_text, self._result_text, self._streaming, self._result_elapsed
                 )
             return
+        if kind in ("speak", "speak_orig"):
+            self._toggle_speech(kind)
+            return
         if kind == "continue":
             self._cancel_if_streaming()
             result, title = self._result_text, self._status_text
@@ -2922,6 +3034,7 @@ class FloatingSelectionTooltip:
             if clip:
                 self._orig_expanded = False
                 self._result_elapsed = None
+                self._show_custom = True
                 self._show_on_ui_thread(clip, self._empty_actions, self._anchor, self._skin_id, self._ui_zoom)
             return
         if kind == "window":
@@ -3006,6 +3119,7 @@ class FloatingSelectionTooltip:
         # partial already waiting for this thread is dropped with it.
         self._drop_pending_stream()
         self._cancel_if_streaming()
+        self._stop_speech()
         # Hiding is always instant (focus goes straight back to the target app); the
         # exit plays on a stand-in window.
         if self._motion != "off" and self._is_shown():
@@ -3047,6 +3161,8 @@ class FloatingSelectionTooltip:
         self._sync_pump()
         if restore_prev:
             self._on_dismiss(True)
+        if self._on_hidden is not None:
+            self._on_hidden()
 
     def _start_ghost(self) -> None:
         form = self._form
@@ -3857,6 +3973,8 @@ class FloatingSelectionTooltip:
         self._result_text = result
         self._streaming = streaming
         self._pending = pending
+        if pending:
+            self._stop_speech()  # another run: what is being read belongs to the last one
         box_text = result.replace("\r\n", "\n").replace("\n", "\r\n")
         if pending or self._motion != "full":  # like the page: ink at full motion only
             self._ink_runs = []
@@ -3905,13 +4023,15 @@ class FloatingSelectionTooltip:
 
         copy_w = ghost_w("已複製")
         paste_w = ghost_w("貼回")
+        speak_w = ghost_w("朗讀")  # 停止 and 失敗 are as wide
+        speak_orig_w = ghost_w("朗讀原文")
         close_w = sc(26)
         retry_w = ghost_w("重新生成")
         switch_w = ghost_w("換動作")
         orig_w = ghost_w("原文")
         cont_w = ghost_w("在主視窗繼續")
-        header_w = pad + title_w + gap + copy_w + btn_gap + paste_w + btn_gap + close_w + pad
-        footer_w = pad + retry_w + btn_gap + switch_w + btn_gap + orig_w + gap * 2 + cont_w + pad
+        header_w = pad + title_w + gap + speak_w + btn_gap + copy_w + btn_gap + paste_w + btn_gap + close_w + pad
+        footer_w = pad + retry_w + btn_gap + switch_w + btn_gap + orig_w + btn_gap + speak_orig_w + gap * 2 + cont_w + pad
         total_w = max(header_w, footer_w, card_w)
         # The text always leaves the scrollbar's room free, so it does not wrap anew when
         # one appears; the bar itself reaches into the body's padding.
@@ -3964,8 +4084,9 @@ class FloatingSelectionTooltip:
         close_x = right - close_w
         paste_x = close_x - btn_gap - paste_w
         copy_x = paste_x - btn_gap - copy_w
+        speak_x = copy_x - btn_gap - speak_w
         rects: list[tuple[int, int, int, int, dict[str, Any]]] = [
-            (pad, header_y, max(sc(40), copy_x - gap - pad), btn_h,
+            (pad, header_y, max(sc(40), speak_x - gap - pad), btn_h,
              {"kind": "status", "label": title, "clickable": False, "ax": "s"}),
             (copy_x, header_y, copy_w, btn_h,
              {"kind": "copy", "label": "複製", "icon": "copy", "clickable": not pending, "disabled": pending,
@@ -3974,6 +4095,9 @@ class FloatingSelectionTooltip:
              {"kind": "paste", "label": "貼回", "icon": "paste", "clickable": not pending, "disabled": pending,
               "ax": "r"}),
             (close_x, header_y, close_w, btn_h, {"kind": "close", "label": "×", "clickable": True, "ax": "r"}),
+            (speak_x, header_y, speak_w, btn_h,
+             {"kind": "speak", **self._speak_look("speak"), "clickable": not pending, "disabled": pending,
+              "ax": "r"}),
         ]
         # Keep the copied state across a streamed re-layout of the same card.
         if self._view == view:
@@ -3999,6 +4123,9 @@ class FloatingSelectionTooltip:
             rects.append((fx, footer_y, bw, btn_h,
                           {"kind": kind, "label": label, "icon": icon, "clickable": True, "ay": "b"}))
             fx += bw + btn_gap
+        rects.append((fx, footer_y, speak_orig_w, btn_h,
+                      {"kind": "speak_orig", **self._speak_look("speak_orig"), "clickable": bool(orig_text),
+                       "disabled": not orig_text, "ay": "b"}))
         if self._on_continue_result is not None:
             rects.append(
                 (right - cont_w, footer_y, cont_w, btn_h,
@@ -4120,7 +4247,8 @@ class FloatingSelectionTooltip:
                     "clickable": True,
                 }
             )
-        items.append({"kind": "custom", "id": "__custom__", "num": "", "label": "自訂…", "clickable": True})
+        if self._show_custom:
+            items.append({"kind": "custom", "id": "__custom__", "num": "", "label": "自訂…", "clickable": True})
         items.append({"kind": "close", "id": "__close__", "num": "", "label": "×", "clickable": True})
         self._items = items
 

@@ -317,12 +317,28 @@ def _save_temp_attachments(attachments: list[dict[str, Any]]) -> list[tuple[Path
     return saved
 
 
+def _base64_images(attachments: list[dict[str, Any]]) -> list[tuple[str, str]]:
+    """(media type, base64) of each picture among `attachments`."""
+    out: list[tuple[str, str]] = []
+    for att in attachments:
+        parsed = _parse_data_url(str(att.get("dataUrl") or ""))
+        if parsed and parsed[0] in CLAUDE_API_IMAGE_TYPES:
+            out.append((parsed[0], base64.b64encode(parsed[1]).decode("ascii")))
+    return out
+
+
+def _gemini_images(attachments: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [{"inlineData": {"mimeType": mime, "data": data}} for mime, data in _base64_images(attachments)]
+
+
 def _purge_stale_attachments(max_age_s: float = 86400.0) -> None:
     """Attachments are deleted with their session, but a killed process (e.g. the
     plugin-update restart) leaves them behind; drop anything older than a day."""
     cutoff = time.time() - max_age_s
     try:
-        for path in get_scratch_dir().glob("paste_*"):
+        scratch = get_scratch_dir()
+        # speech_*: the toolbar's clips (speech_player.py), deleted once played.
+        for path in (*scratch.glob("paste_*"), *scratch.glob("speech_*.mp3")):
             try:
                 if path.stat().st_mtime < cutoff:
                     path.unlink()
@@ -1720,14 +1736,16 @@ class AgyBridge:
                 pass
             _close_pipes(session.proc, session.stderr_thread)
 
-    def _write_user(self, session: PresetSession, payload_text: str) -> None:
+    def _write_user(
+        self, session: PresetSession, payload_text: str, images: list[tuple[str, str]] | None = None
+    ) -> None:
         if not session.proc.stdin:
             with session.state_lock:
                 session.busy = False
                 session.current_message_id = None
             raise RuntimeError("無法寫入背景 AI 程序的串流管道。")
         if session.engine == ENGINE_CLAUDE_CODE:
-            line = claude_code_user_envelope(payload_text)
+            line = claude_code_user_envelope(payload_text, images)
         else:
             line = json.dumps({"event": "user", "message": {"content": payload_text}}, ensure_ascii=False)
         try:
@@ -2482,6 +2500,7 @@ class AgyBridge:
         cancel_event: threading.Event,
         on_complete: Callable[[str, str | None], None],
         on_delta: Callable[[str], None] | None,
+        pictures: list[dict[str, Any]],
     ) -> None:
         """Selection-action turn on the Claude API or Codex (fresh, history-free)."""
         raw_model = split_engine(model)[1]
@@ -2502,14 +2521,26 @@ class AgyBridge:
         def _run() -> None:
             if engine == ENGINE_CLAUDE_API:
                 system = self._build_initial_instructions(system_prompt, ENGINE_CLAUDE_API)
-                content = [{"type": "text", "text": prompt_text}]
+                content = _claude_api_user_content(prompt_text, pictures)
                 self._run_claude_api(raw_model, system, [], content, cancel_event, _delta, _done, _error)
             else:
                 prompt = (
                     self._build_initial_instructions(system_prompt, ENGINE_CODEX)
                     + f"\n\n[Inline Replacement Task]\n{prompt_text}"
                 )
-                self._run_codex(codex_key, raw_model, prompt, [], cancel_event, _delta, _done, _error)
+                saved: list[tuple[Path, str, str]] = []
+                try:
+                    saved = _save_temp_attachments(pictures)
+                    paths = [str(p) for p, _kind, _n in saved]
+                    self._run_codex(codex_key, raw_model, prompt, paths, cancel_event, _delta, _done, _error)
+                except OSError as exc:
+                    _error(str(exc))
+                finally:
+                    for path, _k, _n in saved:
+                        try:
+                            path.unlink()
+                        except OSError:
+                            pass
 
         threading.Thread(target=_run, daemon=True, name=f"Inline-{engine}").start()
 
@@ -2692,14 +2723,18 @@ class AgyBridge:
         on_complete: Callable[[str, str | None], None],
         on_delta: Callable[[str], None] | None = None,
         keep_standby: bool = True,
+        images: list[dict[str, Any]] | None = None,
     ) -> None:
         """Execute a silent background AI turn for in-place text replacement without
         touching the user's visible Flit conversation history. `on_delta`
-        receives streamed text chunks (agy path) as they arrive."""
+        receives streamed text chunks (agy path) as they arrive. `images` are attachments
+        (a boxed part of the screen): in the message itself where the engine takes them
+        there (Claude Code answers about 1 s sooner than when it reads a file first)."""
+        pictures = list(images or [])
 
         engine = split_engine(model)[0]
         if engine in (ENGINE_CLAUDE_API, ENGINE_CODEX):
-            self._run_inline_external(engine, prompt_text, system_prompt, model, cancel_event, on_complete, on_delta)
+            self._run_inline_external(engine, prompt_text, system_prompt, model, cancel_event, on_complete, on_delta, pictures)
             return
 
         if engine == ENGINE_GEMINI_API and not (gemini_api_key or "").strip():
@@ -2714,7 +2749,7 @@ class AgyBridge:
                     f"{urllib.parse.quote(api_model, safe='')}:generateContent"
                 )
                 body: dict[str, Any] = {
-                    "contents": [{"role": "user", "parts": [{"text": prompt_text}]}],
+                    "contents": [{"role": "user", "parts": [*_gemini_images(pictures), {"text": prompt_text}]}],
                     "generationConfig": {"temperature": 0.4},
                 }
                 if system_prompt.strip():
@@ -2829,11 +2864,19 @@ class AgyBridge:
                     return
 
                 with session.lock:
+                    inline_images: list[tuple[str, str]] = []
+                    task = prompt_text
+                    if session.engine == ENGINE_CLAUDE_CODE:
+                        inline_images = _base64_images(pictures)
+                    elif pictures:
+                        saved = _save_temp_attachments(pictures)
+                        session.temp_files.extend(path for path, _kind, _name in saved)
+                        task = _attachment_prompt(saved, prompt_text)
                     # Fresh conversation every time (rotation), so always send the
                     # compact instructions together with the task.
                     payload_text = (
                         self._build_initial_instructions(system_prompt, session.engine)
-                        + f"\n\n[Inline Replacement Task]\n{prompt_text}"
+                        + f"\n\n[Inline Replacement Task]\n{task}"
                     )
                     session.first_turn_sent = True
                     with session.state_lock:
@@ -2842,7 +2885,10 @@ class AgyBridge:
                         session.current_message_id = msg_id
                         session.turn_start_time = time.perf_counter()
                         session.last_activity = time.monotonic()
-                    self._write_user(session, payload_text)
+                    if inline_images:
+                        self._write_user(session, payload_text, inline_images)
+                    else:
+                        self._write_user(session, payload_text)
             except Exception as exc:
                 _retire_stale()  # (a standby set aside before the new process failed to start)
                 with self._lock:

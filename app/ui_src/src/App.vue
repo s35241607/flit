@@ -146,6 +146,7 @@ const {
   handleFileInputChange,
   handleDragOver,
   handleDrop,
+  addPicture,
   removePendingImage,
   clearPendingImages,
 } = useImageAttachments({ showToast, focusInput })
@@ -196,6 +197,7 @@ const hasPrevWindow = ref(true)
 const hotkeyError = ref<string | null>(null)
 const translateHotkeyError = ref<string | null>(null)
 const switchHotkeyError = ref<string | null>(null)
+const captureHotkeyError = ref<string | null>(null)
 const needsLogin = ref(false)
 const toastText = ref('')
 const chatScrollRef = ref<HTMLElement | null>(null)
@@ -1835,6 +1837,7 @@ function handleStreamEvent(payload: StreamEventPayload) {
     hotkeyError.value = payload.hotkeyError ?? null
     translateHotkeyError.value = payload.translateHotkeyError ?? null
     switchHotkeyError.value = payload.switchHotkeyError ?? null
+    captureHotkeyError.value = payload.captureHotkeyError ?? null
     return
   }
   const pid = payload.presetId
@@ -2037,6 +2040,16 @@ function handleHostAction(payload: HostActionPayload) {
     focusInput()
     return
   }
+  if (payload.type === 'askAboutPicture') {
+    // A boxed part of the screen (capture hotkey): attached, waiting for the question.
+    const chatPreset =
+      settings.value.presets.find((p) => p.id === 'casual') ||
+      settings.value.presets.find((p) => p.id !== 'translate')
+    if (chatPreset) selectPreset(chatPreset.id)
+    if (addPicture(payload.dataUrl || '', '畫面截圖')) showToast('已附上截圖，輸入問題後送出')
+    focusInput()
+    return
+  }
   if (payload.type === 'selectionAction') {
     const text = (payload.text || '').trim()
     if (text) {
@@ -2077,12 +2090,13 @@ async function handleSaveSettings(nextSettings: AppSettings) {
     hotkeyError.value = res.hotkeyError
     translateHotkeyError.value = res.translateHotkeyError
     switchHotkeyError.value = res.switchHotkeyError
+    captureHotkeyError.value = res.captureHotkeyError
     nextSettings.launchAtLogin = res.launchAtLogin
     // Typed keys are now stored (encrypted) by the host; the UI keeps only the flags.
     nextSettings.geminiApiKeySet = res.geminiApiKeySet
     nextSettings.anthropicApiKeySet = res.anthropicApiKeySet
     showToast(
-      res.hotkeyError || res.translateHotkeyError || res.switchHotkeyError
+      res.hotkeyError || res.translateHotkeyError || res.switchHotkeyError || res.captureHotkeyError
         ? '設定已儲存，部分熱鍵被佔用'
         : '設定已儲存'
     )
@@ -2626,6 +2640,7 @@ async function initBridge() {
     hotkeyError.value = state.hotkeyError
     translateHotkeyError.value = state.translateHotkeyError
     switchHotkeyError.value = state.switchHotkeyError ?? null
+    captureHotkeyError.value = state.captureHotkeyError ?? null
     glassSupported.value = state.glassSupported === true
     appVersion.value = typeof state.appVersion === 'string' ? state.appVersion : ''
     void loadResumeCandidates()
@@ -2963,8 +2978,8 @@ onUnmounted(() => {
 
       <div class="shell-main">
     <!-- Banners -->
-    <div v-if="hotkeyError || translateHotkeyError || switchHotkeyError" class="banner">
-      <span>{{ hotkeyError || translateHotkeyError || switchHotkeyError }}</span>
+    <div v-if="hotkeyError || translateHotkeyError || switchHotkeyError || captureHotkeyError" class="banner">
+      <span>{{ hotkeyError || translateHotkeyError || switchHotkeyError || captureHotkeyError }}</span>
       <button type="button" @click="showSettings = true">更改熱鍵</button>
     </div>
 
@@ -3476,6 +3491,7 @@ onUnmounted(() => {
         :hotkey="settings.hotkey"
         :translate-hotkey="settings.translateHotkey"
         :switch-hotkey="settings.switchHotkey ?? 'Alt+W'"
+        :capture-hotkey="settings.captureHotkey ?? 'Alt+Q'"
         :preset-count="settings.presets.length"
         @close="showShortcuts = false; focusInput()"
       />
@@ -3493,6 +3509,7 @@ onUnmounted(() => {
       :hotkey-error="hotkeyError"
       :translate-hotkey-error="translateHotkeyError"
       :switch-hotkey-error="switchHotkeyError"
+      :capture-hotkey-error="captureHotkeyError"
       :glass-supported="glassSupported"
       :app-version="appVersion"
       @close="handleCloseSettings"

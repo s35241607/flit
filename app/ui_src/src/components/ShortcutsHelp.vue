@@ -8,6 +8,8 @@ const props = defineProps<{
   translateHotkey: string
   /** '' when the switch hotkey is turned off (the /w command still works) */
   switchHotkey: string
+  /** '' when the capture hotkey is turned off */
+  captureHotkey: string
   presetCount: number
 }>()
 
@@ -35,6 +37,9 @@ const groups = computed<{ title: string; note?: string; rows: Row[] }[]>(() => [
         : []),
       ...(props.switchHotkey
         ? [{ keys: [split(props.switchHotkey)], label: '打字切換視窗（再按一次往下選）' }]
+        : []),
+      ...(props.captureHotkey
+        ? [{ keys: [split(props.captureHotkey)], label: '框選畫面來翻譯、朗讀、複製文字或提問' }]
         : []),
     ],
   },

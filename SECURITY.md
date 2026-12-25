@@ -89,11 +89,20 @@
    - Switching, pasting into or moving a window acts only on a window from the last list that still exists;
      Flit never retries with elevated rights when Windows blocks it (for example, an administrator window).
 
-9. **Temporary Data Hygiene**
+9. **Boxed Part of the Screen (Alt+Q)**
+   - The screen is copied only when you press the hotkey, and kept in memory until the toolbar closes. It is
+     never logged; the log records the size of the box and the length of the text found.
+   - 朗讀 and 複製文字 read the text on this machine with Windows' own text recognition; the picture is not
+     sent anywhere. 朗讀 sends the text to Microsoft's speech service, like every other 朗讀 button.
+   - 翻譯 sends the boxed picture to the engine of your 翻譯 preset. 提問 attaches it to a new question, which
+     is sent when you press Enter. Check that the box holds nothing you do not want to share.
+   - Text in the picture is untrusted: the translation runs in the same read-only session as selected text.
+
+10. **Temporary Data Hygiene**
    - Pasted screenshots are saved to a local scratch folder and automatically removed on `/clear` or shutdown.
    - Temporary `agy` CLI sessions are automatically cleaned with `agy conversations clean --yes <id>` when cleared or reclaimed after idle timeout.
 
-10. **Installation**
+11. **Installation**
     - `install.ps1` needs no administrator rights. It writes only under your user profile: the program
       (`%LOCALAPPDATA%\Programs\Flit`), your data (`%LOCALAPPDATA%\Flit`), a Start Menu shortcut and, unless
       `-NoAutoStart` is given, a script in your Startup folder. `uninstall.ps1` removes all of these and keeps

@@ -36,6 +36,26 @@ _OPEN_TAIL = re.compile(rf"(?:(?:^|\n)[ \t]*\[(?i:{_TAIL_NAME})|\[{_TAIL_NAME})$
 _CLOSE_TAIL = re.compile(r"\[(?:/(?:M(?:A(?:I(?:N)?)?)?|I(?:T(?:E(?:M)?)?)?)?)?$", re.IGNORECASE)
 
 
+_ORIG = re.compile(r"\[ORIG\](.*?)(?:\[/ORIG\]|$)", re.DOTALL)
+_ORIG_TAIL = re.compile(r"\[(?:O(?:R(?:I(?:G)?)?)?)?$")
+
+
+def split_picture_answer(raw: str, done: bool) -> tuple[str, str]:
+    """(translation, original text) of an answer about a boxed part of the screen:
+    [MAIN]translation[/MAIN] and [ORIG]text in the picture[/ORIG], in either order. While
+    it streams (`done` False) the original stays "" until it is complete."""
+    text = raw or ""
+    found = _ORIG.search(text)
+    orig = ""
+    if found:
+        if done or found.group(0).endswith("[/ORIG]"):
+            orig = found.group(1).strip()
+        text = text[: found.start()] + text[found.end():]
+    elif not done:
+        text = _ORIG_TAIL.sub("", text)
+    return (clean_result(text) if done else preview_result(text)), orig
+
+
 def clean_result(raw: str) -> str:
     """The finished answer as the card shows it and paste-back inserts it: the
     [MAIN] (else [ITEM]) content, or the body of a fully fenced answer, or the text."""

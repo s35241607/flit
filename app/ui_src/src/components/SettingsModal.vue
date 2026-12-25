@@ -33,6 +33,7 @@ const props = defineProps<{
   hotkeyError: string | null
   translateHotkeyError: string | null
   switchHotkeyError: string | null
+  captureHotkeyError: string | null
   glassSupported?: boolean
   /** Flit's version, shown under the rail. */
   appVersion?: string
@@ -62,6 +63,7 @@ if (typeof draft.value.uiZoom !== 'number') draft.value.uiZoom = 100
 if (typeof draft.value.scaleWindowWithZoom !== 'boolean') draft.value.scaleWindowWithZoom = true
 if (!draft.value.selectionActionMode) draft.value.selectionActionMode = 'tooltip'
 if (typeof draft.value.switchHotkey !== 'string') draft.value.switchHotkey = 'Alt+W'
+if (typeof draft.value.captureHotkey !== 'string') draft.value.captureHotkey = 'Alt+Q'
 if (typeof draft.value.ambientEffects !== 'boolean') draft.value.ambientEffects = false
 if (typeof draft.value.glassBackdrop !== 'boolean') draft.value.glassBackdrop = false
 if (!Array.isArray(draft.value.webShortcuts)) {
@@ -146,6 +148,7 @@ provideSettingsContext({
   hotkeyError: computed(() => props.hotkeyError),
   translateHotkeyError: computed(() => props.translateHotkeyError),
   switchHotkeyError: computed(() => props.switchHotkeyError),
+  captureHotkeyError: computed(() => props.captureHotkeyError),
   glassSupported: computed(() => props.glassSupported === true),
   actionPresetOptions,
   menuCloseTick,

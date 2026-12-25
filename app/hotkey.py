@@ -1719,17 +1719,32 @@ def get_selection_anchor(
         except Exception:
             pass
 
-    work_left = 0
-    work_top = 0
-    work_right = int(user32.GetSystemMetrics(0))
-    work_bottom = int(user32.GetSystemMetrics(1))
-    # The monitor of the point the anchor stands for: the middle of a caret / text box,
+    # The point the anchor stands for: the middle of a caret / text box,
     # else the cursor itself. `anchor_top` is 10 px above the cursor, which picked the
     # monitor above when the cursor was near the top of a lower one (stacked screens).
     if used_caret or moved_anchor:
         pt = wintypes.POINT(anchor_x, (anchor_top + anchor_bottom) // 2)
     else:
         pt = wintypes.POINT(int(cur_pt.x), int(cur_pt.y))
+    return _anchor_dict(anchor_x, anchor_top, anchor_bottom, pt, used_caret)
+
+
+def region_anchor(rect: tuple[int, int, int, int]) -> dict[str, int]:
+    """The anchor for a part of the screen (left, top, right, bottom): the toolbar goes
+    above or below it, on the monitor its middle is on."""
+    left, top, right, bottom = rect
+    pt = wintypes.POINT((left + right) // 2, (top + bottom) // 2)
+    return _anchor_dict(int(pt.x), top, bottom, pt, True)
+
+
+def _anchor_dict(
+    anchor_x: int, anchor_top: int, anchor_bottom: int, pt: wintypes.POINT, used_caret: bool
+) -> dict[str, int]:
+    """An anchor with the work area and DPI of the monitor `pt` is on."""
+    work_left = 0
+    work_top = 0
+    work_right = int(user32.GetSystemMetrics(0))
+    work_bottom = int(user32.GetSystemMetrics(1))
     hmon = user32.MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST)
     if hmon:
         mi = MONITORINFO()

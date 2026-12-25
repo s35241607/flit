@@ -1002,9 +1002,15 @@ def claude_code_command(
     ]
 
 
-def claude_code_user_envelope(text: str) -> str:
+def claude_code_user_envelope(text: str, images: list[tuple[str, str]] | None = None) -> str:
+    """One user turn; `images` are (media type, base64) put before the text."""
+    content: list[dict[str, Any]] = [
+        {"type": "image", "source": {"type": "base64", "media_type": mime, "data": data}}
+        for mime, data in images or []
+    ]
+    content.append({"type": "text", "text": text})
     return json.dumps(
-        {"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": text}]}},
+        {"type": "user", "message": {"role": "user", "content": content}},
         ensure_ascii=False,
     )
 

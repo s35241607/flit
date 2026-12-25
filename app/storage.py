@@ -237,6 +237,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "translateHotkey": "Alt+E",
     # Opens the window switcher; "" turns the hotkey off (the /w command still works).
     "switchHotkey": "Alt+W",
+    # Boxes a part of the screen (screen_capture.py); "" turns the hotkey off.
+    "captureHotkey": "Alt+Q",
     "selectionActionMode": "tooltip",
     "theme": "midnight",
     "uiZoom": DEFAULT_UI_ZOOM,
@@ -628,9 +630,10 @@ def _normalize(settings: dict[str, Any]) -> dict[str, Any]:
     settings["ambientEffects"] = settings.get("ambientEffects") is True
     settings["glassBackdrop"] = settings.get("glassBackdrop") is True
     settings["computerIntroSeen"] = settings.get("computerIntroSeen") is True
-    if not isinstance(settings.get("switchHotkey"), str):
-        settings["switchHotkey"] = "Alt+W"
-    settings["switchHotkey"] = settings["switchHotkey"].strip()[:64]
+    for key in ("switchHotkey", "captureHotkey"):
+        if not isinstance(settings.get(key), str):
+            settings[key] = DEFAULT_SETTINGS[key]
+        settings[key] = settings[key].strip()[:64]
     settings["windowWidth"] = _sanitize_window_dim(settings.get("windowWidth", 0), 420, 3840)
     settings["windowHeight"] = _sanitize_window_dim(settings.get("windowHeight", 0), 340, 2160)
     sel_mode = settings.get("selectionActionMode")

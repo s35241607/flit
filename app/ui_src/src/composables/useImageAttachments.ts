@@ -170,6 +170,23 @@ export function useImageAttachments(opts: {
     reader.readAsDataURL(file)
   }
 
+  /** A picture the host sends (a boxed part of the screen). False when it was not added. */
+  function addPicture(dataUrl: string, name: string): boolean {
+    const found = /^data:image\/(png|jpeg);base64,/.exec(dataUrl)
+    if (!found) return false
+    if (pendingImages.value.length + reading >= MAX_ATTACHMENTS) {
+      showToast(`單次最多附加 ${MAX_ATTACHMENTS} 個檔案`)
+      return false
+    }
+    pendingImages.value.push({
+      id: `att-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      dataUrl,
+      name: `${name}.${found[1] === 'png' ? 'png' : 'jpg'}`,
+      kind: 'image',
+      size: Math.floor(((dataUrl.length - found[0].length) * 3) / 4),
+    })
+    return true
+  }
 
   function handlePaste(e: ClipboardEvent) {
     const files = Array.from(e.clipboardData?.files || [])
@@ -218,6 +235,7 @@ export function useImageAttachments(opts: {
     handleFileInputChange,
     handleDragOver,
     handleDrop,
+    addPicture,
     removePendingImage,
     clearPendingImages,
   }
