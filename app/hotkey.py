@@ -27,6 +27,10 @@ dwmapi = getattr(ctypes.windll, "dwmapi", None)
 DWMWA_USE_IMMERSIVE_DARK_MODE = 20
 DWMWA_WINDOW_CORNER_PREFERENCE = 33
 DWMWA_BORDER_COLOR = 34
+DWMWA_EXTENDED_FRAME_BOUNDS = 9
+DWMWA_CLOAKED = 14
+GWL_EXSTYLE = -20
+WS_EX_TRANSPARENT = 0x00000020
 DWMWA_SYSTEMBACKDROP_TYPE = 38
 DWMWCP_ROUND = 2
 DWMSBT_AUTO = 0
@@ -167,6 +171,13 @@ user32.GetMessageW.argtypes = [ctypes.POINTER(wintypes.MSG), wintypes.HWND, wint
 user32.GetMessageW.restype = ctypes.c_int
 user32.PostThreadMessageW.argtypes = [wintypes.DWORD, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
 user32.PostThreadMessageW.restype = wintypes.BOOL
+_ENUM_WINDOWS_PROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+user32.EnumWindows.argtypes = [_ENUM_WINDOWS_PROC, wintypes.LPARAM]
+user32.EnumWindows.restype = wintypes.BOOL
+user32.IsWindowVisible.argtypes = [wintypes.HWND]
+user32.IsWindowVisible.restype = wintypes.BOOL
+user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+user32.GetWindowLongW.restype = wintypes.LONG
 user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
 user32.GetClassNameW.restype = ctypes.c_int
 user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
@@ -1307,6 +1318,51 @@ def get_window_rect(hwnd: int) -> Rect | None:
     if not user32.GetWindowRect(wintypes.HWND(hwnd), ctypes.byref(rect)):
         return None
     return int(rect.left), int(rect.top), int(rect.right), int(rect.bottom)
+
+
+def monitor_rect_at(point: tuple[int, int]) -> Rect | None:
+    """The full rect of the monitor a point is on."""
+    hmon = user32.MonitorFromPoint(wintypes.POINT(*point), MONITOR_DEFAULTTONEAREST)
+    mi = MONITORINFO()
+    mi.cbSize = ctypes.sizeof(MONITORINFO)
+    if not hmon or not user32.GetMonitorInfoW(hmon, ctypes.byref(mi)):
+        return None
+    m = mi.rcMonitor
+    return int(m.left), int(m.top), int(m.right), int(m.bottom)
+
+
+def visible_window_rects(least: int = 40) -> list[Rect]:
+    """Where the windows on the screen are, front first, as they look (without the wide
+    invisible border GetWindowRect counts). Only their places: no title is read, and no
+    window is asked anything it would have to answer."""
+    out: list[Rect] = []
+    if dwmapi is None:
+        return out
+
+    def _each(hwnd: int, _param: int) -> bool:
+        h = wintypes.HWND(hwnd)
+        if not user32.IsWindowVisible(h) or user32.IsIconic(h):
+            return True
+        cloaked = wintypes.DWORD(0)
+        dwmapi.DwmGetWindowAttribute(h, DWMWA_CLOAKED, ctypes.byref(cloaked), ctypes.sizeof(cloaked))
+        # A click-through layer (a game overlay) covers the screen without being there.
+        ex_style = int(user32.GetWindowLongW(h, GWL_EXSTYLE))
+        if cloaked.value or ex_style & WS_EX_TRANSPARENT:
+            return True
+        name = ctypes.create_unicode_buffer(32)
+        user32.GetClassNameW(h, name, len(name))
+        if name.value in ("Progman", "WorkerW"):  # the desktop: a whole monitor instead
+            return True
+        r = wintypes.RECT()
+        if dwmapi.DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, ctypes.byref(r), ctypes.sizeof(r)) != 0:
+            if not user32.GetWindowRect(h, ctypes.byref(r)):
+                return True
+        if r.right - r.left >= least and r.bottom - r.top >= least:
+            out.append((int(r.left), int(r.top), int(r.right), int(r.bottom)))
+        return True
+
+    user32.EnumWindows(_ENUM_WINDOWS_PROC(_each), 0)
+    return out
 
 
 def get_window_monitor_rects(hwnd: int) -> tuple[Rect, Rect] | None:

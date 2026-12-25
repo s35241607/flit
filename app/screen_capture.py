@@ -41,19 +41,48 @@ from capture_marks import (
     draw_vector,
     make_pen,
 )
+from capture_motion import (
+    FLASH_S,
+    HANDLES_S,
+    LEAVE_S,
+    SCAN_S,
+    WIPE_S,
+    carry_wipes,
+    flash_alpha,
+    handle_size,
+    leave_radius,
+    open_radius,
+    panel_frame,
+    reach,
+    scan_band,
+    wipe,
+)
 from hotkey import (
     HWND_TOPMOST,
     SWP_NOACTIVATE,
     force_foreground,
     get_cursor_point,
     get_foreground_info,
+    monitor_rect_at,
     region_anchor,
+    visible_window_rects,
 )
 from screen_text import OcrUnavailable, count_words, lines_text, read_lines
 from selection_tooltip import (
     _BLENDFUNCTION,
+    BEAM_LEN,
+    BEAM_PEAK_U,
+    DONE_FULL_S,
+    GLIDE,
+    PRESS_S,
+    PRESS_SCALE,
+    SPRING_S,
     SRCCOPY,
+    SpringValue,
+    _dwmapi,
     _font_installed,
+    _FramePump,
+    _intptr,
     _gdi32,
     _guarded,
     _make_round_path,
@@ -62,8 +91,16 @@ from selection_tooltip import (
     _Surface,
     _user32,
     action_glyph,
+    beam_phase,
+    beam_strength,
+    done_fill,
+    done_strength,
     hex_rgb,
+    mix_rgb,
+    outline_pieces,
+    press_scale,
 )
+
 
 if TYPE_CHECKING:
     from PIL import Image
@@ -76,13 +113,32 @@ MIN_SIDE = 6  # a smaller box is a click or a slip: the picker stays open
 MAX_SIDE = 2400  # a longer picture is scaled down before it is sent (engines do so too)
 MAX_BYTES = 3_500_000  # a PNG over this is sent as JPEG
 DIM = 0.45
-HINT = "拖曳框選畫面　Esc 取消"
+HINT = "拖曳框選，或點一下選整個視窗　Esc 取消"
+BEAM_AREA = 700_000  # a box this large takes long enough to read for the light to run
+SPRING_SOFT = (300.0, 32.0)  # the light between windows: no overshoot past an edge
 SRCCOPY_CAPTUREBLT = 0x00CC0020 | 0x40000000
 
 _user32.GetDC.argtypes = [wintypes.HWND]
 _user32.GetDC.restype = wintypes.HDC
 _user32.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
 _user32.ReleaseDC.restype = ctypes.c_int
+_gdi32.CreateEllipticRgn.argtypes = [ctypes.c_int] * 4
+_gdi32.CreateEllipticRgn.restype = wintypes.HANDLE
+_gdi32.CreateRectRgn.argtypes = [ctypes.c_int] * 4
+_gdi32.CreateRectRgn.restype = wintypes.HANDLE
+_gdi32.CombineRgn.argtypes = [wintypes.HANDLE, wintypes.HANDLE, wintypes.HANDLE, ctypes.c_int]
+_gdi32.CombineRgn.restype = ctypes.c_int
+_gdi32.ExtSelectClipRgn.argtypes = [wintypes.HDC, wintypes.HANDLE, ctypes.c_int]
+_gdi32.ExtSelectClipRgn.restype = ctypes.c_int
+_user32.InvalidateRgn.argtypes = [wintypes.HWND, wintypes.HANDLE, wintypes.BOOL]
+_user32.InvalidateRgn.restype = wintypes.BOOL
+_gdi32.SaveDC.argtypes = [wintypes.HDC]
+_gdi32.RestoreDC.argtypes = [wintypes.HDC, ctypes.c_int]
+_gdi32.IntersectClipRect.argtypes = [wintypes.HDC] + [ctypes.c_int] * 4
+_gdi32.SetPixel.argtypes = [wintypes.HDC, ctypes.c_int, ctypes.c_int, wintypes.DWORD]
+RGN_AND, RGN_OR, RGN_XOR, RGN_DIFF = 1, 2, 3, 4
+_gdi32.SelectClipRgn.argtypes = [wintypes.HDC, wintypes.HANDLE]
+_gdi32.SelectClipRgn.restype = ctypes.c_int
 _imm32 = ctypes.WinDLL("imm32")
 _imm32.ImmAssociateContext.argtypes = [wintypes.HWND, wintypes.HANDLE]
 _imm32.ImmAssociateContext.restype = wintypes.HANDLE
@@ -103,6 +159,28 @@ def _inside(r: Rect, p: tuple[int, int]) -> bool:
 
 def is_box(r: Rect) -> bool:
     return r[2] - r[0] >= MIN_SIDE and r[3] - r[1] >= MIN_SIDE
+
+
+def _keep_paint_buffer(size: tuple[int, int] | None) -> None:
+    """Let WinForms keep one double buffer of up to `size` while the picker moves (None:
+    back to its own small limit, and free it). It otherwise makes and frees one for every
+    paint above 225 x 96, which costs 10 ms at 4K."""
+    import System.Drawing as Drawing  # type: ignore
+
+    context = Drawing.BufferedGraphicsManager.Current
+    context.MaximumBuffer = Drawing.Size(*(size or (225, 96)))
+    if size is None:
+        context.Invalidate()
+
+
+def _combine(region: Any, other: Any, how: int) -> None:
+    """Change `region` by `other`, which is used up."""
+    _gdi32.CombineRgn(region, region, other, how)
+    _gdi32.DeleteObject(other)
+
+
+def _area(r: Rect) -> int:
+    return (r[2] - r[0]) * (r[3] - r[1])
 
 
 def dirty_rect(old: Rect | None, new: Rect | None, border: int) -> Rect | None:
@@ -322,6 +400,11 @@ class RegionPicker:
         self._accent: tuple[int, int, int] = (96, 165, 250)
         self._icon_family = ""
         self._cursors: dict[str, Any] = {}
+        # Kept from one capture to the next.
+        self._colour = COLOURS[0]
+        self._size = 1
+        self._motion = "off"  # full / reduced / off, read at each opening
+        self._pump = _FramePump(get_host_form, self._frame)
         self._on_pick: Callable[[Picked], None] | None = None
         self._on_cancel: Callable[[], None] | None = None
         self._reset()
@@ -334,8 +417,6 @@ class RegionPicker:
         self._marks = Marks()
         self._live: Mark | None = None
         self._tool = ""
-        self._colour = COLOURS[0]
-        self._size = 1
         self._typing: Any = None
         self._modal = False
         self._panel_at: tuple[int, int] | None = None
@@ -348,10 +429,28 @@ class RegionPicker:
         self._read_box: Rect | None = None  # the box `_lines` was read for
         self._reading: Rect | None = None
         self._no_ocr = False
+        # The windows on the screen, front first, and the one a click would box.
+        self._windows: list[Rect] = []
+        self._window: Rect | None = None
+        self._glide: list[SpringValue] | None = None
+        self._glide_shown: Rect | None = None
+        # Motion: when each effect started (0.0: not running).
+        self._centre: tuple[int, int] = (0, 0)
+        self._full_reach = 1.0
+        self._light: Any = None  # the scan's gradient
+        self._swept = 0.0  # the dimming's radius at the last frame
+        self._ring: Any = None  # the region being painted, during _sweep
+        self._open_t0 = self._scan_t0 = self._beam_t0 = self._beam_done = 0.0
+        self._handles_t0 = self._panel_t0 = 0.0
+        self._wipes: dict[Rect, tuple[float, int]] = {}
+        self._leave: tuple[float, tuple[int, int, int]] | None = None
+        self._hover_box: Any = None  # (x spring, y spring, at rest)
+        self._tool_box: Any = None
+        self._press_at0: tuple[str, float] | None = None
 
     @property
     def is_open(self) -> bool:
-        return self._form is not None
+        return self._form is not None and self._leave is None
 
     def open(
         self,
@@ -360,15 +459,21 @@ class RegionPicker:
         on_cancel: Callable[[], None],
         on_grabbed: Callable[[], None] | None = None,
         zoom: float = 1.0,
+        motion: str = "off",
     ) -> bool:
         """Show the picker (any thread). `on_pick(picked)` or `on_cancel()` is called
         once, on a worker thread, after it has closed; `on_grabbed` as soon as the
         screen has been copied."""
 
         def _ui_open() -> None:
+            if self._leave is not None:
+                self._close(None)
+                if _dwmapi is not None:
+                    _dwmapi.DwmFlush()  # off the screen before it is copied again
             if self._form is not None:
                 return
             try:
+                self._motion = motion
                 self._zoom = max(0.7, min(1.5, zoom))
                 self._open_on_ui_thread(palette, on_pick, on_cancel)
                 if on_grabbed is not None:
@@ -380,7 +485,7 @@ class RegionPicker:
         return self._post(_ui_open)
 
     def cancel(self) -> None:
-        self._post(lambda: None if self._modal else self._close(self._on_cancel))
+        self._post(lambda: None if self._modal or self._leave is not None else self._go(self._on_cancel))
 
     def _post(self, fn: Callable[[], None]) -> bool:
         host = self._get_host_form()
@@ -467,6 +572,15 @@ class RegionPicker:
         self._accent = hex_rgb(palette["accent"])
         self._grab()
         self._make_hint(palette)
+        left, top, right, bottom = self._screen
+        self._windows = [
+            box_of((r[0] - left, r[1] - top), (r[2] - left, r[3] - top), self._local_bounds())
+            for r in visible_window_rects()
+        ]
+        pt = get_cursor_point() or (left, top)
+        self._centre = pt[0] - left, pt[1] - top
+        self._full_reach = reach(self._centre, self._local_bounds())
+        self._point_at_window(self._centre)
         c = WF.Cursors
         self._cursors = {
             "": c.Cross, "move": c.SizeAll, "hand": c.Hand, "text": c.IBeam,
@@ -493,6 +607,8 @@ class RegionPicker:
 
         @_guarded
         def _on_mouse_down(_sender: Any, e: Any) -> None:
+            if self._leave is not None:
+                return
             if e.Button == WF.MouseButtons.Right:
                 self._back()
             elif e.Button == WF.MouseButtons.Left:
@@ -500,16 +616,17 @@ class RegionPicker:
 
         @_guarded
         def _on_mouse_move(_sender: Any, e: Any) -> None:
-            self._move_to(self._pointer(e))
+            if self._leave is None:
+                self._move_to(self._pointer(e))
 
         @_guarded
         def _on_mouse_up(_sender: Any, e: Any) -> None:
-            if e.Button == WF.MouseButtons.Left:
+            if e.Button == WF.MouseButtons.Left and self._leave is None:
                 self._release_at(self._pointer(e))
 
         @_guarded
         def _on_key_down(_sender: Any, e: Any) -> None:
-            if self._key(str(e.KeyCode), bool(e.Control), bool(e.Shift)):
+            if self._leave is None and self._key(str(e.KeyCode), bool(e.Control), bool(e.Shift)):
                 e.Handled = True
                 e.SuppressKeyPress = True
 
@@ -519,7 +636,7 @@ class RegionPicker:
         def _on_deactivate(_sender: Any, _e: Any) -> None:
             # Another window came to the front (Alt+Tab): it stays there. While the
             # picker is still coming up the focus may bounce once; the save dialog is ours.
-            if self._form is form and not self._modal and _now() - opened > 0.4:
+            if self._form is form and not self._modal and self._leave is None and _now() - opened > 0.4:
                 self._close(self._on_cancel if get_foreground_info()[0] == 0 else None)
 
         form.Paint += _on_paint
@@ -541,6 +658,10 @@ class RegionPicker:
         form.Show()
         _user32.SetWindowPos(hwnd, HWND_TOPMOST, left, top, right - left, bottom - top, SWP_NOACTIVATE)
         force_foreground("", always_on_top=True, hwnd=hwnd)
+        if self._motion == "full":
+            _keep_paint_buffer(self._local_bounds()[2:])
+            self._open_t0 = _now()
+            self._pump.start()
         log.info("screen capture: picker open")
 
     @staticmethod
@@ -557,6 +678,9 @@ class RegionPicker:
     # ---- UI thread: mouse and keys --------------------------------------------------
 
     def _press_at(self, p: tuple[int, int]) -> None:
+        if self._open_t0:  # the drag does not wait for the opening
+            self._open_t0 = 0.0
+            self._invalidate(self._local_bounds())
         if self._typing is not None:
             self._end_typing(keep=True)
             if not self._button_at(p):
@@ -568,6 +692,9 @@ class RegionPicker:
         button = self._button_at(p)
         if button:
             self._pressed = "" if button == "panel" else button
+            if self._pressed and self._motion == "full":
+                self._press_at0 = (button, _now())
+                self._pump.start()
             self._draw_panel()
             return
         edges = handle_at(self._box, p, self._sc(9))
@@ -597,7 +724,7 @@ class RegionPicker:
         bounds = self._local_bounds()
         if what == "new":
             new = box_of(start, p, bounds)
-            if box is None or is_box(new):  # a click beside the box leaves it
+            if is_box(new) or (box is None and self._box is not None):  # a click is no box
                 self._set_box(new)
         elif what == "size" and box is not None:
             new = resized(box, edges, p[0] - start[0], p[1] - start[1], bounds)
@@ -644,20 +771,33 @@ class RegionPicker:
                     self._invalidate(live.bounds())
             return
         if self._box is None or not is_box(self._box):
-            self._set_box(None)
-            self._invalidate_hint()
-            return
+            if self._window is None or not is_box(self._window):
+                self._set_box(None)
+                self._invalidate_hint()
+                return
+            self._set_box(self._window)  # a click takes the window under the pointer
         first = not self._editing
         self._editing = True
         if first:
             log.info("screen capture: boxed %dx%d", self._box[2] - self._box[0], self._box[3] - self._box[1])
-        self._put_panel()
+        self._put_panel(pop=True)
+        if self._motion == "full":
+            now = _now()
+            self._handles_t0 = now
+            if what == "new":
+                self._scan_t0 = now
+            if not self._text_ready() and _area(self._box) >= BEAM_AREA:
+                self._beam_t0, self._beam_done = now, 0.0
+            self._pump.start()
         self._read_words()
-        self._invalidate_box(self._box)
+        self._invalidate(self._around(self._box))  # the size tag goes with the drag
         self._hover_at(p)
 
     def _hover_at(self, p: tuple[int, int]) -> None:
-        if not self._editing or self._box is None:
+        if self._box is None:
+            self._point_at_window(p)
+            return
+        if not self._editing:
             return
         button = self._button_at(p)
         edges = "" if button else handle_at(self._box, p, self._sc(9))
@@ -673,7 +813,40 @@ class RegionPicker:
         hover = "" if button == "panel" else button
         if hover != self._hover:
             self._hover = hover
+            self._glide_to("_hover_box", self._button_rect(hover))
             self._draw_panel()
+
+    def _button_rect(self, name: str) -> Rect | None:
+        return next((r for r, n in self._buttons if n == name), None) if name else None
+
+    def _point_at_window(self, p: tuple[int, int]) -> None:
+        """Light up the window under the pointer: a click boxes it."""
+        found = next((r for r in self._windows if _inside(r, p)), None)
+        if found is None:
+            left, top = self._screen[:2]
+            found = self._monitor_at((p[0] + left, p[1] + top))
+        if found == self._window:
+            return
+        now = _now()
+        before = self._window_at(now)
+        self._window = found
+        if self._motion == "full" and before is not None:
+            if self._glide is None:
+                self._glide = [SpringValue(v, SPRING_SOFT, now) for v in before]
+            for spring, v in zip(self._glide, found):
+                spring.set_target(v, now)
+            self._glide_shown = self._glide_shown if self._glide_shown is not None else before
+            self._pump.start()
+        else:
+            self._invalidate(self._around(before))
+            self._invalidate(self._around(found))
+            self._glide_shown = found
+
+    def _monitor_at(self, p: tuple[int, int]) -> Rect:
+        """The whole monitor `p` is on, for the desktop itself."""
+        left, top = self._screen[:2]
+        r = monitor_rect_at(p) or self._screen
+        return box_of((r[0] - left, r[1] - top), (r[2] - left, r[3] - top), self._local_bounds())
 
     @staticmethod
     def _arrow_cursor() -> Any:
@@ -691,7 +864,7 @@ class RegionPicker:
         elif self._tool:
             self._set_tool("")
         else:
-            self._close(self._on_cancel)
+            self._go(self._on_cancel)
 
     def _key(self, key: str, ctrl: bool, shift: bool) -> bool:
         """True when the key was used. Keys typed into the text tool's box stay there."""
@@ -705,6 +878,11 @@ class RegionPicker:
             return False
         if key == "Escape":
             self._back()
+            return True
+        if key in ("Return", "Enter") and self._box is None and self._drag is None and self._window is not None:
+            x, y = self._window[:2]
+            self._drag = ("new", (x, y), None, "")
+            self._release_at((x, y))
             return True
         if not self._editing or self._box is None or self._drag is not None:
             return False
@@ -753,7 +931,7 @@ class RegionPicker:
             if self._marks.undo() if name == "undo" else self._marks.redo():
                 self._redraw_marks()
         elif name == "close":
-            self._close(self._on_cancel)
+            self._go(self._on_cancel)
         elif name == "save":
             self._save()
         else:
@@ -761,6 +939,7 @@ class RegionPicker:
 
     def _set_tool(self, tool: str) -> None:
         self._tool = tool
+        self._glide_to("_tool_box", self._button_rect(tool))
         for r in self._bars:  # the word marks step aside while the user draws
             self._invalidate(r)
         self._draw_panel()
@@ -879,6 +1058,8 @@ class RegionPicker:
             self._reading = None
             self._read_box = box
             self._no_ocr = none
+            if self._beam_t0 and not self._beam_done and self._text_ready():
+                self._beam_done = _now()
             self._lines = placed
             self._mark_words()
             self._draw_panel()
@@ -896,6 +1077,9 @@ class RegionPicker:
             kept, self._bars = boxed_words(self._lines, self._box, self._marks.hidden())
         self._text = lines_text(kept)
         if self._bars != old:
+            if self._motion == "full":
+                self._wipes = carry_wipes(self._wipes, self._bars, _now())
+                self._pump.start()
             for r in {*old, *self._bars}:
                 self._invalidate(r)
 
@@ -923,86 +1107,493 @@ class RegionPicker:
         if box == self._box:
             return
         self._hide_panel()
-        dirty = dirty_rect(self._box, box, self._border + self._sc(6))
+        now = _now()
+        old = self._box if self._box is not None else self._window_now(now)
+        dirty = dirty_rect(self._around(old), self._around(box), 0)
+        self._scan_t0 = self._beam_t0 = self._beam_done = self._handles_t0 = 0.0
         self._box = box
+        self._glide = None
+        self._glide_shown = self._window
         self._mark_words()
         self._invalidate(dirty)
         if box is not None:
             self._read_words()
 
     def _paint(self, g: Any, clip: Any) -> None:
-        if self._dim is None or self._shown is None:
+        if self._dim is None or self._shown is None or self._bright is None:
             return
         import System.Drawing as Drawing  # type: ignore
+        import System.Drawing.Drawing2D as Drawing2D  # type: ignore
 
+        now = _now()
         x, y, w, h = int(clip.X), int(clip.Y), int(clip.Width), int(clip.Height)
         box = self._box
+        lit = box if box is not None else self._window_now(now)  # what is not dimmed
         live = self._live
+        leaving = self._leave is not None
+        circle = self._circle()
         ptr = g.GetHdc()
         try:
             hdc = int(ptr.ToInt64())
-            _gdi32.BitBlt(hdc, x, y, w, h, self._dim.hdc, x, y, SRCCOPY)
-            if box is not None:
-                bx, by = max(x, box[0]), max(y, box[1])
-                bw, bh = min(x + w, box[2]) - bx, min(y + h, box[3]) - by
+            if self._ring:
+                _gdi32.SelectClipRgn(hdc, self._ring)  # only this is painted (_sweep)
+            if circle is not None:
+                _gdi32.BitBlt(hdc, x, y, w, h, self._bright.hdc, x, y, SRCCOPY)
+                (cx, cy), r = circle
+                region = _gdi32.CreateEllipticRgn(int(cx - r), int(cy - r), int(cx + r) + 1, int(cy + r) + 1)
+                _gdi32.ExtSelectClipRgn(hdc, region, RGN_AND)
+                _gdi32.BitBlt(hdc, x, y, w, h, self._dim.hdc, x, y, SRCCOPY)
+                _gdi32.SelectClipRgn(hdc, self._ring or None)
+                _gdi32.DeleteObject(region)
+            else:
+                _gdi32.BitBlt(hdc, x, y, w, h, self._dim.hdc, x, y, SRCCOPY)
+            if lit is not None:
+                bx, by = max(x, lit[0]), max(y, lit[1])
+                bw, bh = min(x + w, lit[2]) - bx, min(y + h, lit[3]) - by
                 if bw > 0 and bh > 0:
                     _gdi32.BitBlt(hdc, bx, by, bw, bh, self._shown.hdc, bx, by, SRCCOPY)
             if live is not None and live.kind == "mosaic" and live.drawn():
                 draw_mosaic(hdc, self._shown.hdc, live.rect, live.width, _Surface)
-            if box is None and self._drag is None and self._hint is not None:
+            if box is None and self._drag is None and self._hint is not None and not leaving:
                 _gdi32.BitBlt(hdc, *self._hint_at, self._hint.w, self._hint.h, self._hint.hdc, 0, 0, SRCCOPY)
         finally:
+            if self._ring:
+                _gdi32.SelectClipRgn(hdc, None)
             g.ReleaseHdc(ptr)
-        if box is None:
-            return
+        if self._ring:
+            part = Drawing.Region.FromHrgn(_intptr(self._ring))
+            g.SetClip(part, Drawing2D.CombineMode.Replace)
+            part.Dispose()
         rect = Drawing.Rectangle
+        if circle is not None and circle[1] > 4:
+            # The circle's edge is a fine accent line, fading as it spreads.
+            (cx, cy), r = circle
+            edge = Drawing.Pen(
+                Drawing.Color.FromArgb(int(200 * (1.0 - r / max(1.0, self._full_reach))) + 30, *self._accent),
+                float(self._border),
+            )
+            g.SmoothingMode = Drawing2D.SmoothingMode.AntiAlias
+            g.DrawEllipse(edge, float(cx - r), float(cy - r), float(2 * r), float(2 * r))
+            g.SmoothingMode = getattr(Drawing2D.SmoothingMode, "None")
+            edge.Dispose()
+        if leaving:
+            if box is not None:
+                alpha = flash_alpha(now - self._leave[0])
+                if alpha > 0.0:
+                    # GDI's blend of one stretched pixel: GDI+ takes 30 ms for a 4K box.
+                    spot = _Surface(1, 1)
+                    red, green, blue = self._leave[1]
+                    _gdi32.SetPixel(spot.hdc, 0, 0, red | green << 8 | blue << 16)
+                    ptr = g.GetHdc()
+                    try:
+                        _msimg32.AlphaBlend(
+                            int(ptr.ToInt64()), box[0], box[1], box[2] - box[0], box[3] - box[1],
+                            spot.hdc, 0, 0, 1, 1, _BLENDFUNCTION(0, 0, int(255 * alpha), 0),
+                        )
+                    finally:
+                        g.ReleaseHdc(ptr)
+                        spot.dispose()
+            return
+        if lit is None:
+            return
         accent = Drawing.SolidBrush(Drawing.Color.FromArgb(*self._accent))
+        b = self._border
+        left, top, right, bottom = lit
         try:
-            if live is not None and live.kind in ("rect", "arrow"):
-                state = g.Save()
-                g.SetClip(rect(box[0], box[1], box[2] - box[0], box[3] - box[1]))
-                draw_vector(g, live)
-                g.Restore(state)
-            if not self._tool and self._typing is None:
-                wash = Drawing.SolidBrush(Drawing.Color.FromArgb(56, *self._accent))
-                line = max(2, self._sc(2))
-                for r in self._bars:
-                    if r[0] < x + w and r[2] > x and r[1] < y + h and r[3] > y:
-                        g.FillRectangle(wash, rect(r[0], r[1], r[2] - r[0], r[3] - r[1]))
-                        g.FillRectangle(accent, rect(r[0], r[3] - line, r[2] - r[0], line))
-                wash.Dispose()
-            b = self._border
-            left, top, right, bottom = box
+            if box is not None:
+                if live is not None and live.kind in ("rect", "arrow"):
+                    state = g.Save()
+                    g.SetClip(rect(box[0], box[1], box[2] - box[0], box[3] - box[1]), Drawing2D.CombineMode.Intersect)
+                    draw_vector(g, live)
+                    g.Restore(state)
+                if not self._tool and self._typing is None:
+                    self._paint_words(g, (x, y, x + w, y + h), accent, now)
+                self._paint_scan(g, box, now)
             # Outside the box, so the line never covers what is boxed.
             for rx, ry, rw, rh in (
                 (left - b, top - b, right - left + 2 * b, b), (left - b, bottom, right - left + 2 * b, b),
                 (left - b, top, b, bottom - top), (right, top, b, bottom - top),
             ):
                 g.FillRectangle(accent, rect(rx, ry, rw, rh))
-            if self._editing and (self._drag is None or self._drag[0] == "mark"):
+            if box is not None:
+                self._paint_beam(g, box, now, (x, y, x + w, y + h))
+            if self._editing and box is not None and (self._drag is None or self._drag[0] == "mark"):
                 ground = Drawing.SolidBrush(Drawing.Color.White)
-                half = max(3, self._sc(4))
-                roomy = right - left > half * 8, bottom - top > half * 8
-                for name, (hx, hy) in handle_points(box).items():
+                roomy = right - left > self._sc(32), bottom - top > self._sc(32)
+                for i, (name, (hx, hy)) in enumerate(handle_points(box).items()):
                     if (name in ("n", "s") and not roomy[0]) or (name in ("e", "w") and not roomy[1]):
+                        continue
+                    grown = handle_size(now - self._handles_t0, i) if self._handles_t0 else 1.0
+                    half = int(round(max(3, self._sc(4)) * grown))
+                    if half < 1:
                         continue
                     hx += -b if "w" in name else b if "e" in name else 0
                     hy += -b if "n" in name else b if "s" in name else 0
                     g.FillRectangle(accent, rect(hx - half, hy - half, 2 * half, 2 * half))
-                    g.FillRectangle(ground, rect(hx - half + 2, hy - half + 2, 2 * half - 4, 2 * half - 4))
+                    if half > 2:
+                        g.FillRectangle(ground, rect(hx - half + 2, hy - half + 2, 2 * half - 4, 2 * half - 4))
                 ground.Dispose()
         finally:
             accent.Dispose()
+        self._paint_size(g, lit)
         if self._panel is not None and self._panel_at is not None:
-            px, py = self._panel_at
-            if px < x + w and px + self._panel.w > x and py < y + h and py + self._panel.h > y:
+            px, py, pw, ph = self._panel_rect(now)
+            if px < x + w and px + pw > x and py < y + h and py + ph > y:
+                alpha = panel_frame(now - self._panel_t0)[1] if self._panel_t0 else 1.0
                 ptr = g.GetHdc()
                 try:
-                    _gdi32.BitBlt(
-                        int(ptr.ToInt64()), px, py, self._panel.w, self._panel.h, self._panel.hdc, 0, 0, SRCCOPY
-                    )
+                    hdc = int(ptr.ToInt64())
+                    if (pw, ph) == (self._panel.w, self._panel.h) and alpha >= 1.0:
+                        _gdi32.BitBlt(hdc, px, py, pw, ph, self._panel.hdc, 0, 0, SRCCOPY)
+                    else:
+                        _msimg32.AlphaBlend(
+                            hdc, px, py, pw, ph, self._panel.hdc, 0, 0, self._panel.w, self._panel.h,
+                            _BLENDFUNCTION(0, 0, int(round(255 * alpha)), 0),
+                        )
                 finally:
                     g.ReleaseHdc(ptr)
+
+    def _paint_words(self, g: Any, clip: Rect, accent: Any, now: float) -> None:
+        import System.Drawing as Drawing  # type: ignore
+
+        wash = Drawing.SolidBrush(Drawing.Color.FromArgb(56, *self._accent))
+        line = max(2, self._sc(2))
+        for r in self._bars:
+            if r[0] >= clip[2] or r[2] <= clip[0] or r[1] >= clip[3] or r[3] <= clip[1]:
+                continue
+            right = r[2]
+            started = self._wipes.get(r)
+            if started is not None:
+                right = int(started[1] + (r[2] - started[1]) * wipe(now - started[0]))
+            if right > r[0]:
+                g.FillRectangle(wash, Drawing.Rectangle(r[0], r[1], right - r[0], r[3] - r[1]))
+                g.FillRectangle(accent, Drawing.Rectangle(r[0], r[3] - line, right - r[0], line))
+        wash.Dispose()
+
+    def _paint_scan(self, g: Any, box: Rect, now: float) -> None:
+        """One light down a new box: what is in it is being read."""
+        band = scan_band(now - self._scan_t0, box) if self._scan_t0 else None
+        if band is None:
+            return
+        import System.Drawing as Drawing  # type: ignore
+        import System.Drawing.Drawing2D as Drawing2D  # type: ignore
+
+        top, bottom = band
+        state = g.Save()
+        g.SetClip(Drawing.Rectangle(box[0], box[1], box[2] - box[0], box[3] - box[1]), Drawing2D.CombineMode.Intersect)
+        if self._light is None:
+            # A column of pixels fading in, stretched by GDI: a GDI+ gradient across a 4K
+            # box takes 20 ms a frame.
+            self._light = _Surface(1, 256, alpha=True)
+            column = b"".join(
+                bytes([c * a // 255 for c in reversed(self._accent)] + [a]) for a in (96 * i // 255 for i in range(256))
+            )
+            ctypes.memmove(self._light.bits, column, len(column))
+        ptr = g.GetHdc()
+        try:
+            hdc = int(ptr.ToInt64())
+            saved = _gdi32.SaveDC(hdc)
+            _gdi32.IntersectClipRect(hdc, *box)
+            _msimg32.AlphaBlend(
+                hdc, box[0], int(top), box[2] - box[0], int(bottom) - int(top), self._light.hdc, 0, 0, 1, 256,
+                _BLENDFUNCTION(0, 0, 255, 1),
+            )
+            _gdi32.RestoreDC(hdc, saved)
+        finally:
+            g.ReleaseHdc(ptr)
+        edge = Drawing.SolidBrush(Drawing.Color.FromArgb(220, *self._accent))
+        g.FillRectangle(edge, float(box[0]), float(bottom) - self._border, float(box[2] - box[0]), float(self._border))
+        edge.Dispose()
+        g.Restore(state)
+
+    def _paint_beam(self, g: Any, box: Rect, now: float, clip: Rect) -> None:
+        """The toolbar's border light, here along the box while a large one is still being
+        read; it closes to a full ring once the words are there."""
+        if not self._beam_t0:
+            return
+        strength, fill = 1.0, 0.0
+        if self._beam_done:
+            t = now - self._beam_done
+            strength, fill = done_strength(t, "full"), done_fill(t)
+        if strength <= 0.0:
+            return
+        import System.Drawing as Drawing  # type: ignore
+
+        b = self._border
+        x, y = box[0] - b / 2.0 - 0.5, box[1] - b / 2.0 - 0.5
+        w, h = float(box[2] - box[0] + b), float(box[3] - box[1] + b)
+        total = 2.0 * (w + h)
+        length = BEAM_LEN * total
+        tail = beam_phase(now - self._beam_t0) * total - length
+        light = (255, 255, 255)
+        pen = Drawing.Pen(Drawing.Color.White, float(b))
+
+        def stroke(s0: float, s1: float, k: float) -> None:
+            pen.Color = Drawing.Color.FromArgb(*mix_rgb(self._accent, light, 0.75 * k))
+            for piece in outline_pieces(x, y, w, h, 0.0, s0, s1):
+                if (
+                    max(piece[1], piece[3]) < clip[0] - b or min(piece[1], piece[3]) > clip[2] + b
+                    or max(piece[2], piece[4]) < clip[1] - b or min(piece[2], piece[4]) > clip[3] + b
+                ):
+                    continue
+                g.DrawLine(pen, float(piece[1]), float(piece[2]), float(piece[3]), float(piece[4]))
+
+        steps = 40
+        for i in range(steps):
+            stroke(tail + i * length / steps, tail + (i + 1) * length / steps + 1.0, beam_strength((i + 0.5) / steps) * strength)
+        if fill > 0.0:
+            peak = tail + BEAM_PEAK_U * length
+            stroke(peak, peak + fill * total, strength)
+        pen.Dispose()
+
+    def _size_rect(self, box: Rect) -> Rect:
+        """The size tag: over the box's left corner, inside it at the top of the screen."""
+        w, h, gap = self._sc(104), self._sc(24), self._sc(8)
+        y = box[1] - gap - h
+        if y < self._work_top(box):
+            y = box[1] + gap
+        x = max(0, min(self._local_bounds()[2] - w, box[0] - self._border))
+        return x, y, x + w, y + h
+
+    def _work_top(self, box: Rect) -> int:
+        left, top = self._screen[:2]
+        x, y = max(0, box[0]), max(0, box[1])
+        return region_anchor((x + left, y + top, x + left, y + top))["workTop"] - top
+
+    def _paint_size(self, g: Any, box: Rect) -> None:
+        """"700 x 225" while the box changes, or on the window a click would take."""
+        if self._editing and (self._drag is None or self._drag[0] in ("mark", "move")):
+            return
+        if box[2] - box[0] < 1:
+            return
+        import System.Drawing as Drawing  # type: ignore
+        import System.Drawing.Text as DrawingText  # type: ignore
+
+        r = self._size_rect(box)
+        area = Drawing.RectangleF(float(r[0]), float(r[1]), float(r[2] - r[0]), float(r[3] - r[1]))
+        ground = Drawing.SolidBrush(Drawing.ColorTranslator.FromHtml(self._pal["bg"]))
+        ink = Drawing.SolidBrush(Drawing.ColorTranslator.FromHtml(self._pal["text"]))
+        font = Drawing.Font(FONT_FAMILY, float(12 * self._scale), Drawing.FontStyle.Regular, Drawing.GraphicsUnit.Pixel)
+        middle = Drawing.StringFormat(Drawing.StringFormatFlags.NoWrap)
+        middle.Alignment = middle.LineAlignment = Drawing.StringAlignment.Center
+        g.FillRectangle(ground, area)
+        g.TextRenderingHint = DrawingText.TextRenderingHint.ClearTypeGridFit
+        real = box if self._box is not None else self._window or box
+        g.DrawString(f"{real[2] - real[0]} × {real[3] - real[1]}", font, ink, area, middle)
+        for obj in (ground, ink, font, middle):
+            obj.Dispose()
+
+    # ---- UI thread: motion ----------------------------------------------------------
+
+    def _circle(self) -> tuple[tuple[int, int], float] | None:
+        """The part of the screen that is dimmed while the picker opens or leaves: as of
+        the last frame (_sweep), so a paint in between matches what is on the screen."""
+        if self._leave is not None:
+            return self._centre, self._swept
+        return (self._centre, self._swept) if self._open_t0 else None
+
+    def _window_now(self, now: float) -> Rect | None:
+        """The window under the pointer before a box is drawn, gliding from the last one."""
+        if self._window is None or self._leave is not None:
+            return None
+        if self._glide is None:
+            return self._window
+        # As of the last frame (_slide), so every paint matches what is on the screen.
+        return self._glide_shown or self._window_at(now)
+
+    def _window_at(self, now: float) -> Rect | None:
+        if self._glide is None:
+            return self._window
+        x0, y0, x1, y1 = (int(round(s.value(now))) for s in self._glide)
+        return x0, y0, max(x0 + 1, x1), max(y0 + 1, y1)
+
+    def _panel_rect(self, now: float) -> tuple[int, int, int, int]:
+        """x, y, w, h of the panel on screen: it grows out of the side the box is on."""
+        assert self._panel is not None and self._panel_at is not None and self._box is not None
+        (x, y), w, h = self._panel_at, self._panel.w, self._panel.h
+        scale = panel_frame(now - self._panel_t0)[0] if self._panel_t0 and self._motion == "full" else 1.0
+        if abs(scale - 1.0) < 0.0005:
+            return x, y, w, h
+        oy = y if y >= self._box[3] else y + h
+        return (
+            int(round(x + w * (1.0 - scale) / 2.0)), int(round(oy + (y - oy) * scale)),
+            int(round(w * scale)), int(round(h * scale)),
+        )
+
+    def _frame(self) -> bool:
+        """One animation frame: repaint what moves, forget what has arrived."""
+        form = self._form
+        if form is None:
+            return False
+        now = _now()
+        moving = False
+        parts: list[Rect | None] = []
+        if self._leave is not None:
+            if now - self._leave[0] >= LEAVE_S:
+                self._close(None)
+                return False
+            flashing = self._box if flash_alpha(now - self._leave[0] - 0.05) > 0.0 else None
+            self._sweep(leave_radius(now - self._leave[0], self._full_reach), flashing)
+            return True
+        if self._open_t0:
+            r = open_radius(now - self._open_t0, self._full_reach)
+            if r is None:
+                self._open_t0 = 0.0
+                r = self._full_reach
+            else:
+                moving = True
+            self._sweep(r, None)
+        if self._glide is not None and self._box is None:
+            arrived = all([s.settled(now, 0.5) for s in self._glide])  # every one of them snaps
+            shown = self._window_at(now)
+            if shown is not None and self._glide_shown is not None:
+                self._slide(self._glide_shown, shown)
+            if arrived:
+                self._glide = None
+            else:
+                moving = True
+        box = self._box
+        if box is not None:
+            wiping = [bar for bar, (t0, _x) in self._wipes.items() if now - t0 < WIPE_S + 0.05]
+            if wiping:
+                moving = True
+                if not self._tool:
+                    parts += wiping
+            if self._scan_t0:
+                t = now - self._scan_t0
+                a, b = scan_band(t - 0.05, box), scan_band(t, box)
+                if t >= SCAN_S + 0.05:
+                    self._scan_t0 = 0.0
+                    parts.append(box)
+                else:
+                    moving = True
+                    ys = [v for band in (a, b) if band for v in band]
+                    if ys:
+                        parts.append((box[0], max(box[1], int(min(ys)) - 4), box[2], min(box[3], int(max(ys)) + 4)))
+            if self._beam_t0:
+                if self._beam_done and now - self._beam_done >= DONE_FULL_S:
+                    self._beam_t0 = self._beam_done = 0.0
+                else:
+                    moving = True
+                e = self._border + 2
+                l, t, r, b = box
+                parts += [(l - e, t - e, r + e, t + 1), (l - e, b - 1, r + e, b + e), (l - e, t, l + 1, b), (r - 1, t, r + e, b)]
+            if self._handles_t0:
+                half = self._sc(7) + self._border
+                parts += [(x - half, y - half, x + half, y + half) for x, y in handle_points(box).values()]
+                if now - self._handles_t0 >= HANDLES_S:
+                    self._handles_t0 = 0.0
+                else:
+                    moving = True
+            if self._panel_t0:
+                parts.append(self._panel_room())
+                if now - self._panel_t0 >= SPRING_S:
+                    self._panel_t0 = 0.0
+                else:
+                    moving = True
+            if self._panel_moving(now):
+                moving = True
+                self._draw_panel()
+                parts.append(self._panel_room() if self._panel_t0 else None)
+        rects = [part for part in parts if part is not None]
+        if rects:
+            # One paint of exactly these: a paint each cost three times as much.
+            form.Update()
+            region = _gdi32.CreateRectRgn(*rects[0])
+            for part in rects[1:]:
+                _combine(region, _gdi32.CreateRectRgn(*part), RGN_OR)
+            self._paint_region(region)
+        return moving
+
+    def _sweep(self, radius: float, also: Rect | None) -> None:
+        """Repaint the ring the dimming's edge crossed since the last frame (and `also`):
+        on a 4K screen a whole repaint takes 25 ms, a ring a few."""
+        self._form.Update()  # what is still waiting is painted as the last frame was
+        (cx, cy), edge = self._centre, self._border + 3
+        outer, inner = max(radius, self._swept) + edge, max(0.0, min(radius, self._swept) - edge)
+        self._swept = radius
+        ring = _gdi32.CreateEllipticRgn(int(cx - outer), int(cy - outer), int(cx + outer) + 1, int(cy + outer) + 1)
+        _combine(ring, _gdi32.CreateEllipticRgn(int(cx - inner), int(cy - inner), int(cx + inner) + 1, int(cy + inner) + 1), RGN_DIFF)
+        if also is not None:
+            _combine(ring, _gdi32.CreateRectRgn(*also), RGN_OR)
+        self._paint_region(ring)
+
+    def _slide(self, old: Rect, new: Rect) -> None:
+        """Repaint what differs between two places of the window light: the strips it
+        gained and lost, both outlines and both size tags."""
+        self._form.Update()
+        self._glide_shown = new
+        region = _gdi32.CreateRectRgn(*old)
+        _combine(region, _gdi32.CreateRectRgn(*new), RGN_XOR)
+        e = self._border + 1
+        for l, t, r, b in (old, new):
+            for part in ((l - e, t - e, r + e, t + 1), (l - e, b - 1, r + e, b + e), (l - e, t, l + 1, b), (r - 1, t, r + e, b)):
+                _combine(region, _gdi32.CreateRectRgn(*part), RGN_OR)
+            _combine(region, _gdi32.CreateRectRgn(*self._size_rect((l, t, r, b))), RGN_OR)
+        self._paint_region(region)
+
+    def _paint_region(self, region: Any) -> None:
+        """Paint exactly this region now, and free it."""
+        self._ring = region
+        try:
+            _user32.InvalidateRgn(int(self._form.Handle.ToInt64()), region, False)
+            self._form.Update()
+        finally:
+            self._ring = None
+            _gdi32.DeleteObject(region)
+
+    def _panel_moving(self, now: float) -> bool:
+        """The highlights gliding in the panel, or a button springing back."""
+        if self._panel_at is None:
+            return False
+        moving = False
+        for name in ("_hover_box", "_tool_box"):
+            springs = getattr(self, name)
+            if springs is not None and not springs[2]:
+                if all(s.settled(now, 0.3) for s in springs[:2]):
+                    setattr(self, name, (springs[0], springs[1], True))
+                moving = True
+        if self._press_at0:
+            if now - self._press_at0[1] >= PRESS_S:
+                self._press_at0 = None
+            moving = True
+        return moving
+
+    def _panel_room(self) -> Rect | None:
+        if self._panel_at is None or self._panel is None:
+            return None
+        x, y, w, h = *self._panel_at, self._panel.w, self._panel.h
+        mx, my = w // 30, h // 12
+        return x - mx, y - my, x + w + mx, y + h + my
+
+    def _around(self, box: Rect | None) -> Rect | None:
+        """Everything painted for a box: its line, handles and size tag."""
+        if box is None:
+            return None
+        tag = self._size_rect(box)
+        out = self._border + self._sc(7)
+        return (
+            min(box[0] - out, tag[0]), min(box[1] - out, tag[1]), max(box[2] + out, tag[2]), max(box[3] + out, tag[3]),
+        )
+
+    def _glide_to(self, which: str, r: Rect | None) -> None:
+        """Send a highlight of the panel to a button; it appears in place the first time."""
+        now = _now()
+        old = getattr(self, which)
+        if r is None:
+            setattr(self, which, None)
+        elif old is None or self._motion != "full":
+            setattr(self, which, (SpringValue(r[0], GLIDE, now), SpringValue(r[1], GLIDE, now), True))
+        else:
+            # A chip and a tool differ in size: only a move within a row glides.
+            if old[1].target != r[1]:
+                old[0].snap(r[0], now)
+                old[1].snap(r[1], now)
+                setattr(self, which, (old[0], old[1], True))
+                return
+            old[0].set_target(r[0], now)
+            setattr(self, which, (old[0], old[1], False))
+            self._pump.start()
 
     # ---- UI thread: the panel -------------------------------------------------------
 
@@ -1010,10 +1601,13 @@ class RegionPicker:
         if self._panel_at is not None and self._panel is not None:
             x, y = self._panel_at
             self._invalidate((x, y, x + self._panel.w, y + self._panel.h))
+        self._invalidate(self._panel_room())  # it may still be springing in
         self._panel_at = None
+        self._panel_t0 = 0.0
         self._hover = self._pressed = ""
+        self._hover_box = self._press_at0 = None
 
-    def _put_panel(self) -> None:
+    def _put_panel(self, pop: bool = False) -> None:
         """The panel at the box, on the monitor the middle of the box is on."""
         assert self._box is not None
         left, top = self._screen[:2]
@@ -1035,6 +1629,11 @@ class RegionPicker:
         self._hide_panel()
         self._panel_at = panel_place(b, w, h, work, self._sc(12))
         self._lay_out_panel()
+        self._tool_box = None  # the scale may have changed
+        self._glide_to("_tool_box", self._button_rect(self._tool))
+        if pop and self._motion != "off":
+            self._panel_t0 = _now()
+            self._pump.start()
         self._draw_panel()
 
     def _lay_out_panel(self) -> None:
@@ -1112,6 +1711,7 @@ class RegionPicker:
         g.SmoothingMode = Drawing2D.SmoothingMode.AntiAlias
         g.TextRenderingHint = DrawingText.TextRenderingHint.ClearTypeGridFit
         brushes = {k: Drawing.SolidBrush(html(pal[k])) for k in ("elevated", "hover", "border", "text", "muted", "accent", "accent_bg", "accent_fg")}
+        light = brushes["light"] = Drawing.SolidBrush(Drawing.Color.FromArgb(34, *hex_rgb(pal["text"])))
         font = Drawing.Font(FONT_FAMILY, float(13 * self._scale), Drawing.FontStyle.Regular, Drawing.GraphicsUnit.Pixel)
         bold = Drawing.Font(FONT_FAMILY, float(13 * self._scale), Drawing.FontStyle.Bold, Drawing.GraphicsUnit.Pixel)
         icons = Drawing.Font(self._icon_family, float(15 * self._scale), Drawing.FontStyle.Regular, Drawing.GraphicsUnit.Pixel)
@@ -1141,13 +1741,32 @@ class RegionPicker:
             g.DrawString(hint, font, brushes["muted"], area((surf.w // 2, sc(9), right, sc(28))), far)
             if words:
                 g.DrawString(words[:400], font, brushes["text" if self._text else "muted"], area((pad, sc(29), right, sc(68))), ends)
+            now = _now()
+            for r, name in self._buttons:
+                if any(a[0] == name for a in ACTIONS):
+                    fill(r, brushes["accent" if name == "translate" else "elevated"], sc(8))
+            # The chosen tool's ground and the pointer's light: one box each, gliding.
+            for held, name, ground, radius in (
+                (self._tool_box, self._tool, brushes["accent_bg"], 7), (self._hover_box, self._hover, light, 8),
+            ):
+                target = self._button_rect(name)
+                if held is None or target is None or not self._enabled(name):
+                    continue
+                x, y0 = held[0].value(now), held[1].value(now)
+                fill((x, y0, x + target[2] - target[0], y0 + target[3] - target[1]), ground, sc(radius))
             for r, name in self._buttons:
                 on = self._enabled(name)
-                lit = on and name == self._hover
+                squeezed = None
+                if self._press_at0 is not None and self._press_at0[0] == name:
+                    k = press_scale(now - self._press_at0[1], PRESS_SCALE)
+                    squeezed = g.Save()
+                    mx, my = (r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0
+                    g.TranslateTransform(float(mx), float(my))
+                    g.ScaleTransform(float(k), float(k))
+                    g.TranslateTransform(float(-mx), float(-my))
                 action = next((a for a in ACTIONS if a[0] == name), None)
                 if action is not None:
                     primary = name == "translate"
-                    fill(r, brushes["accent" if primary else "hover" if lit else "elevated"], sc(8))
                     ink = brushes["accent_fg" if primary else "text" if on else "border"]
                     label = f"{action[1]}"
                     size = g.MeasureString(label, bold if primary else font)
@@ -1158,11 +1777,9 @@ class RegionPicker:
                     g.DrawString(label, bold if primary else font, ink, area((x + sc(22), r[1], x + sc(22) + int(size.Width) + sc(2), r[3])), middle)
                     key = str([a[0] for a in ACTIONS].index(name) + 1)
                     g.DrawString(key, font, ink if primary else brushes["muted" if on else "border"], area((x + total - sc(16), r[1], x + total, r[3])), middle)
+                    if squeezed is not None:
+                        g.Restore(squeezed)
                     continue
-                if name == self._tool:
-                    fill(r, brushes["accent_bg"], sc(7))
-                elif lit:
-                    fill(r, brushes["hover"], sc(7))
                 ink_key = "accent" if name == self._tool else "text" if on else "border"
                 if name.startswith("#"):
                     self._draw_swatch(g, r, name, html, pal)
@@ -1178,6 +1795,8 @@ class RegionPicker:
                 else:
                     glyph = {"undo": "\ue7a7", "redo": "\ue7a6", "close": "\ue711"}[name]
                     g.DrawString(glyph, icons, brushes[ink_key], area((r[0], r[1] + sc(2), r[2], r[3])), middle)
+                if squeezed is not None:
+                    g.Restore(squeezed)
             pen.Dispose()
         finally:
             surf.flush()
@@ -1296,19 +1915,46 @@ class RegionPicker:
             "screen capture: %s %dx%d (marks=%d chars=%d)",
             action, picked.picture.width, picked.picture.height, len(self._marks.done), len(self._text),
         )
-        self._close(lambda: on_pick(picked) if on_pick is not None else None)
+        # A shutter for the picture itself, the accent for something to be done with it.
+        flash = (255, 255, 255) if action in ("image", "save") else self._accent
+        self._go(lambda: on_pick(picked) if on_pick is not None else None, flash)
+
+    def _go(self, then: Callable[[], None] | None, flash: tuple[int, int, int] | None = None) -> None:
+        """Leave: `then` runs at once, on a worker thread; at full motion the dimming
+        meanwhile closes in on the box."""
+        if self._motion != "full" or self._form is None or self._open_t0:
+            self._close(then)
+            return
+        if self._typing is not None:
+            self._end_typing(keep=False)
+        self._leave = (_now(), flash or self._accent)
+        if flash is None:
+            self._leave = (_now() - FLASH_S, self._accent)  # nothing was done: no light
+        if self._box is not None:
+            self._centre = (self._box[0] + self._box[2]) // 2, (self._box[1] + self._box[3]) // 2
+        self._full_reach = self._swept = reach(self._centre, self._local_bounds())
+        self._invalidate(self._around(self._box))
+        self._invalidate(self._panel_room())
+        self._invalidate(self._around(self._window))
+        self._invalidate_hint()
+        self._pump.stop()  # a frame thread that is just ending would not start again
+        self._pump.start()
+        if then is not None:
+            threading.Thread(target=then, daemon=True, name="ScreenCapture").start()
 
     def _close(self, then: Callable[[], None] | None) -> None:
         """Take the picker down, free the pictures, then run `then` on a worker thread."""
         form, self._form = self._form, None
-        surfaces = (self._bright, self._shown, self._dim, self._hint, self._panel)
-        self._bright = self._shown = self._dim = self._hint = self._panel = None
+        self._pump.stop()
+        surfaces = (self._bright, self._shown, self._dim, self._hint, self._panel, self._light)
+        self._bright = self._shown = self._dim = self._hint = self._panel = self._light = None
         self._reset()
         self._on_pick = self._on_cancel = None
         if form is not None:
             try:
                 form.Hide()
                 form.Dispose()
+                _keep_paint_buffer(None)
             except Exception:
                 log.exception("screen capture: closing the picker failed")
         self._handlers = ()

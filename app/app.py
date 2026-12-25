@@ -2327,6 +2327,9 @@ class FlitApp:
         self.picker.open(
             palette, self._on_screen_part, _cancelled, on_grabbed=self.selection_tooltip.hide,
             zoom=clamp_ui_zoom(self.settings.get("uiZoom", 100)) / 100.0,
+            motion=resolve_motion(
+                self.settings.get("motionLevel"), str(self.settings.get("theme") or ""), system_reduced_motion()
+            ),
         )
         self.prewarm_inline()
 
