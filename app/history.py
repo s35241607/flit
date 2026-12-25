@@ -86,16 +86,37 @@ def _file_sig(path: Path) -> tuple[str, int, int] | None:
         return None
 
 
+MAX_TS = 4_102_444_800_000  # 2100-01-01 in ms
+
+
+def _parse(line: str) -> dict[str, Any] | None:
+    """One line of a month file, its fields of the type the code below relies on: a
+    single damaged line must neither hide the rest nor stop the retention clean-up."""
+    try:
+        rec = json.loads(line)
+    except ValueError:
+        return None  # (a torn last line after a crash)
+    if not isinstance(rec, dict) or not isinstance(rec.get("conv"), str) or not rec["conv"]:
+        return None
+    ts = rec.get("ts")
+    if type(ts) is not int or not 0 <= ts <= MAX_TS:
+        rec["ts"] = int(ts) if isinstance(ts, float) and 0 <= ts <= MAX_TS else 0
+    for key in ("preset", "presetName", "model", "user", "assistant"):
+        if not isinstance(rec.get(key, ""), str):
+            rec[key] = ""
+    for key in ("attachments", "tools"):
+        if not isinstance(rec.get(key, []), list):
+            rec[key] = []
+    return rec
+
+
 def _read(path: Path) -> list[dict[str, Any]]:
     records: list[dict[str, Any]] = []
     try:
         with path.open(encoding="utf-8", errors="replace") as fh:
             for line in fh:
-                try:
-                    rec = json.loads(line)
-                except ValueError:
-                    continue  # a torn last line after a crash must not hide the rest
-                if isinstance(rec, dict) and rec.get("conv"):
+                rec = _parse(line)
+                if rec is not None:
                     records.append(rec)
     except OSError:
         pass
@@ -152,7 +173,7 @@ def append(record: dict[str, Any]) -> bool:
     if not conv or not assistant.strip():
         return False
     ts = record.get("ts")
-    ts = int(ts) if isinstance(ts, (int, float)) and ts > 0 else int(time.time() * 1000)
+    ts = int(ts) if isinstance(ts, (int, float)) and 0 < ts <= MAX_TS else int(time.time() * 1000)
     attachments = record.get("attachments")
     clean = {
         "conv": conv[:80],
@@ -203,14 +224,6 @@ def _snippet(text: str, query: str) -> str:
     start = max(0, idx - 40)
     prefix = "…" if start else ""
     return prefix + flat[start : start + SNIPPET_CHARS]
-
-
-def _parse(line: str) -> dict[str, Any] | None:
-    try:
-        rec = json.loads(line)
-    except ValueError:
-        return None  # a torn last line after a crash must not hide the rest
-    return rec if isinstance(rec, dict) and rec.get("conv") else None
 
 
 def _read_bytes(path: Path) -> bytes:

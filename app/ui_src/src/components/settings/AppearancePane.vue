@@ -197,6 +197,7 @@ function toggleScaleWindowWithZoom() {
           class="switch"
           :class="{ on: draft.scaleWindowWithZoom }"
           role="switch"
+          aria-label="視窗隨縮放等比調整尺寸"
           :aria-checked="draft.scaleWindowWithZoom"
         >
           <span class="switch-thumb" />

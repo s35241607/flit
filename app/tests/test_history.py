@@ -495,3 +495,21 @@ def test_a_newer_search_stops_the_title_lookup(monkeypatch: pytest.MonkeyPatch) 
 def test_half_an_emoji_does_not_lose_the_turn() -> None:
     assert history.append({"conv": "half", "user": "看\ud83d", "assistant": "好"})
     assert history.get_conversation("half")[0]["user"] == "看?"
+
+
+def test_a_damaged_record_does_not_stop_search_or_retention() -> None:
+    history.append({"conv": "good", "user": "晴天", "assistant": "好"})
+    path = next(history.history_dir().glob("*.jsonl"))
+    odd = [{"conv": ["x"]}, {"conv": True, "ts": 1}, {"conv": "odd", "ts": "晴", "user": 5, "assistant": {}, "tools": 1},
+           {"conv": "odd", "ts": float("inf"), "user": "晴", "assistant": "a"}, {"conv": "good", "ts": 10**40}]
+    with path.open("a", encoding="utf-8") as fh:
+        fh.writelines(json.dumps(rec) + "\n" for rec in odd)
+    history._invalidate_cache()
+    assert "good" in [row["conv"] for row in history.search("")]
+    assert "good" in [row["conv"] for row in history.search("晴")]
+    assert history.get_conversation("good")
+    old = path.with_name("2020-01.jsonl")
+    old.write_text("".join(json.dumps(rec) + "\n" for rec in odd), encoding="utf-8")
+    history.purge_older_than(30)
+    assert path.exists() and not old.exists()
+    assert history.append({"conv": "late", "ts": float("inf"), "assistant": "a"})

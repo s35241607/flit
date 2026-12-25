@@ -163,6 +163,7 @@ watch(
             class="switch sm"
             :class="{ on: isToolEnabled(tool.cmd) }"
             role="switch"
+            :aria-label="`/${tool.cmd}`"
             :aria-checked="isToolEnabled(tool.cmd)"
           >
             <span class="switch-thumb" />
@@ -248,6 +249,7 @@ watch(
               class="switch sm"
               :class="{ on: selectedPlugin.enabled }"
               role="switch"
+              aria-label="啟用"
               :aria-checked="selectedPlugin.enabled"
             >
               <span class="switch-thumb" />
@@ -295,6 +297,7 @@ watch(
                 class="switch sm"
                 :class="{ on: selectedPlugin.autoCopy }"
                 role="switch"
+                aria-label="執行後自動複製"
                 :aria-checked="selectedPlugin.autoCopy"
               >
                 <span class="switch-thumb" />
@@ -400,6 +403,7 @@ watch(
               class="switch sm"
               :class="{ on: isToolEnabled(ext.id) }"
               role="switch"
+              :aria-label="ext.name"
               :aria-checked="isToolEnabled(ext.id)"
               @click="toggleLocalTool(ext.id)"
             >

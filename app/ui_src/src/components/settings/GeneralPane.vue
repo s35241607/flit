@@ -161,7 +161,7 @@ const idleOptions: SelectOption[] = [
             <div class="toggle-title">視窗永遠置頂</div>
             <div class="toggle-desc">懸浮於最上層，方便對照翻譯或文件</div>
           </div>
-          <button type="button" class="switch" :class="{ on: draft.alwaysOnTop }" role="switch" :aria-checked="draft.alwaysOnTop">
+          <button type="button" class="switch" :class="{ on: draft.alwaysOnTop }" role="switch" aria-label="視窗永遠置頂" :aria-checked="draft.alwaysOnTop">
             <span class="switch-thumb" />
           </button>
         </div>
@@ -171,7 +171,7 @@ const idleOptions: SelectOption[] = [
             <div class="toggle-title">未置頂時點視窗外自動收起</div>
             <div class="toggle-desc">切回工作視窗即自動隱藏（回覆串流中會自動保護不誤收）</div>
           </div>
-          <button type="button" class="switch" :class="{ on: draft.hideOnBlur }" role="switch" :aria-checked="draft.hideOnBlur">
+          <button type="button" class="switch" :class="{ on: draft.hideOnBlur }" role="switch" aria-label="未置頂時點視窗外自動收起" :aria-checked="draft.hideOnBlur">
             <span class="switch-thumb" />
           </button>
         </div>
@@ -181,7 +181,7 @@ const idleOptions: SelectOption[] = [
             <div class="toggle-title">回覆完成時通知</div>
             <div class="toggle-desc">Flit 不在前景時，回覆好了、失敗或等待你允許，會在右下角提示一下，不含回覆內容</div>
           </div>
-          <button type="button" class="switch" :class="{ on: draft.notifyWhenDone }" role="switch" :aria-checked="draft.notifyWhenDone">
+          <button type="button" class="switch" :class="{ on: draft.notifyWhenDone }" role="switch" aria-label="回覆完成時通知" :aria-checked="draft.notifyWhenDone">
             <span class="switch-thumb" />
           </button>
         </div>
@@ -191,7 +191,7 @@ const idleOptions: SelectOption[] = [
             <div class="toggle-title">單字翻譯自動發音</div>
             <div class="toggle-desc">查單字 / 短片語時自動朗讀第一個譯詞</div>
           </div>
-          <button type="button" class="switch" :class="{ on: draft.autoSpeakWord }" role="switch" :aria-checked="draft.autoSpeakWord">
+          <button type="button" class="switch" :class="{ on: draft.autoSpeakWord }" role="switch" aria-label="單字翻譯自動發音" :aria-checked="draft.autoSpeakWord">
             <span class="switch-thumb" />
           </button>
         </div>
@@ -201,7 +201,7 @@ const idleOptions: SelectOption[] = [
             <div class="toggle-title">快捷複製後自動隱藏視窗</div>
             <div class="toggle-desc">按 Ctrl + Shift + C 複製後自動收起</div>
           </div>
-          <button type="button" class="switch" :class="{ on: draft.hideAfterCopy }" role="switch" :aria-checked="draft.hideAfterCopy">
+          <button type="button" class="switch" :class="{ on: draft.hideAfterCopy }" role="switch" aria-label="快捷複製後自動隱藏視窗" :aria-checked="draft.hideAfterCopy">
             <span class="switch-thumb" />
           </button>
         </div>
@@ -211,7 +211,7 @@ const idleOptions: SelectOption[] = [
             <div class="toggle-title">Windows 開機自動啟動</div>
             <div class="toggle-desc">開機即常駐背景，隨時可按熱鍵喚出</div>
           </div>
-          <button type="button" class="switch" :class="{ on: draft.launchAtLogin }" role="switch" :aria-checked="draft.launchAtLogin">
+          <button type="button" class="switch" :class="{ on: draft.launchAtLogin }" role="switch" aria-label="Windows 開機自動啟動" :aria-checked="draft.launchAtLogin">
             <span class="switch-thumb" />
           </button>
         </div>
@@ -249,7 +249,7 @@ const idleOptions: SelectOption[] = [
             <div class="toggle-title">背景預熱啟動（零額外額度消耗）</div>
             <div class="toggle-desc">喚出視窗或切換分頁時先在背景啟動 agy / Claude Code，縮短冷啟動等待</div>
           </div>
-          <button type="button" class="switch" :class="{ on: draft.prewarmEnabled }" role="switch" :aria-checked="draft.prewarmEnabled">
+          <button type="button" class="switch" :class="{ on: draft.prewarmEnabled }" role="switch" aria-label="背景預熱啟動" :aria-checked="draft.prewarmEnabled">
             <span class="switch-thumb" />
           </button>
         </div>
@@ -259,7 +259,7 @@ const idleOptions: SelectOption[] = [
             <div class="toggle-title">清空或結束時自動刪除暫存紀錄</div>
             <div class="toggle-desc">自動清理 Antigravity（agy）留下的暫存對話</div>
           </div>
-          <button type="button" class="switch" :class="{ on: draft.autoCleanConversations }" role="switch" :aria-checked="draft.autoCleanConversations">
+          <button type="button" class="switch" :class="{ on: draft.autoCleanConversations }" role="switch" aria-label="清空或結束時自動刪除暫存紀錄" :aria-checked="draft.autoCleanConversations">
             <span class="switch-thumb" />
           </button>
         </div>
@@ -269,7 +269,7 @@ const idleOptions: SelectOption[] = [
             <div class="toggle-title">保存對話紀錄（可在左側「對話紀錄」搜尋）</div>
             <div class="toggle-desc">只存在本機資料夾的 history，不含附件內容；關閉後不再新增</div>
           </div>
-          <button type="button" class="switch" :class="{ on: draft.saveHistory }" role="switch" :aria-checked="draft.saveHistory">
+          <button type="button" class="switch" :class="{ on: draft.saveHistory }" role="switch" aria-label="保存對話紀錄" :aria-checked="draft.saveHistory">
             <span class="switch-thumb" />
           </button>
         </div>

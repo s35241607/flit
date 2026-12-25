@@ -81,6 +81,15 @@ describe('one way of doing each thing', () => {
     expect(hits(sized, styleOf, PREVIEW)).toEqual([])
   })
 
+  it('names every button for a screen reader', () => {
+    const nameless = Object.entries(sources).flatMap(([file, text]) =>
+      [...text.split('<style')[0].matchAll(/<button\b((?:[^>"]|"[^"]*")*)>([\s\S]*?)<\/button>/g)]
+        .filter(([, attrs, inner]) => !/title=|aria-label=/.test(attrs) && !inner.replace(/<!--[\s\S]*?-->|<[^>]*>/g, '').trim())
+        .map(([, attrs]) => `${file}:${attrs.replace(/\s+/g, ' ').slice(0, 80)}`)
+    )
+    expect(nameless).toEqual([])
+  })
+
   it('words things one way', () => {
     expect(hits(/／|思考程度|釘選|外部外掛|[\u4e00-\u9fff：]\.\.\./g, withoutComments)).toEqual([])
     // Keys in a hint are written "Ctrl + Shift + C".

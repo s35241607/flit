@@ -229,6 +229,8 @@ function deletePreset(id: string) {
             type="button"
             class="icon-choice"
             :class="{ selected: selectedPreset.icon === ic }"
+            :aria-label="ic"
+            :aria-pressed="selectedPreset.icon === ic"
             :style="
               selectedPreset.icon === ic
                 ? {
@@ -293,6 +295,7 @@ function deletePreset(id: string) {
             class="switch"
             :class="{ on: selectedPreset.webSearch }"
             role="switch"
+            aria-label="網路搜尋"
             :aria-checked="!!selectedPreset.webSearch"
           >
             <span class="switch-thumb" />
@@ -312,6 +315,7 @@ function deletePreset(id: string) {
             class="switch"
             :class="{ on: selectedPreset.computerAccess }"
             role="switch"
+            aria-label="操作電腦"
             :aria-checked="!!selectedPreset.computerAccess"
           >
             <span class="switch-thumb" />
