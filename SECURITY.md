@@ -100,8 +100,9 @@
    - What mosaic covers is gone from the picture that is copied, saved or sent, and is not read aloud or copied.
      Mosaic averages tiles about as tall as a line of text; for a password, box less instead.
    - 遮住個資 looks for phone, email, card and Taiwan ID numbers, keys and tokens in the text Windows read, with
-     plain rules on this machine. It is a help, not a guarantee: the text recognition misreads characters, and
-     names and addresses are not looked for. Nothing is covered until you press it, so look again before you
+     plain rules on this machine. It is a help, not a guarantee: the text recognition misreads characters (in a
+     test with Chinese text 13 pixels high it lost half of what there was to find), and names and addresses are
+     not looked for. Nothing is covered until you press it, so look again before you
      share a picture. The log records how many were covered, never what.
    - 朗讀 and 複製文字 read the text on this machine with Windows' own text recognition; the picture is not
      sent anywhere. 朗讀 sends the text to Microsoft's speech service, like every other 朗讀 button.
