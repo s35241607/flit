@@ -31,6 +31,12 @@ from selection_tooltip import (
     palette_rgb,
 )
 
+_gdi32.GetTextExtentExPointW.argtypes = [
+    wintypes.HDC, wintypes.LPCWSTR, ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_int),
+    ctypes.POINTER(ctypes.c_int), ctypes.POINTER(wintypes.SIZE),
+]
+_gdi32.GetTextExtentExPointW.restype = wintypes.BOOL
+
 # (family list, size in DIP, bold)
 FONTS = {
     "label": (LABEL_FONTS, 13.0, False),
@@ -77,6 +83,23 @@ class Look:
         size = self._sizes[key] = int(rect.right - rect.left), int(rect.bottom - rect.top)
         return size
 
+    def char_ends(self, text: str, font: str = "label") -> list[int]:
+        """Where each character of one line ends."""
+        if not text:
+            return []
+        units = len(text.encode("utf-16-le")) // 2
+        dx, size = (ctypes.c_int * units)(), wintypes.SIZE()
+        dc = _gdi32.CreateCompatibleDC(None)
+        old = _gdi32.SelectObject(dc, self.hfonts[font])
+        _gdi32.GetTextExtentExPointW(dc, text, units, 0, None, dx, ctypes.byref(size))
+        _gdi32.SelectObject(dc, old)
+        _gdi32.DeleteDC(dc)
+        out, at = [], 0
+        for ch in text:
+            at += 2 if ord(ch) > 0xFFFF else 1
+            out.append(int(dx[at - 1]))
+        return out
+
     def text(self, g: Any, texts: list[tuple[Any, ...]]) -> None:
         draw_texts(g, self.hfonts, texts)
 
@@ -115,6 +138,116 @@ def round_fill(
         g.DrawPath(pen, path)
         path.Dispose()
         pen.Dispose()
+
+
+# A line does not start with these, nor end with those.
+_NO_START = "，。、；：！？）」』】》〉”’…,.;:!?)]}%"
+_NO_END = "（「『【《〈“‘([{"
+
+
+def _wide(ch: str) -> bool:
+    """A character that may begin or end a line anywhere (Chinese, Japanese, Korean)."""
+    return "\u2e80" <= ch <= "\u9fff" or "\uac00" <= ch <= "\ud7af" or "\uf900" <= ch <= "\ufaff" or ch >= "\uff00"
+
+
+def wrap(text: str, ends: list[int], width: int) -> list[tuple[int, int]]:
+    """The lines (start, end) of one paragraph; `ends[i]` is where character i ends."""
+    out: list[tuple[int, int]] = []
+    start = 0
+    while start < len(text):
+        base = ends[start - 1] if start else 0
+        end = start + 1
+        while end < len(text) and ends[end] - base <= width:
+            end += 1
+        if end < len(text) and text[end] != " ":
+            for cut in range(end, start, -1):
+                a, b = text[cut - 1], text[cut]
+                if (a == " " or _wide(a) or _wide(b)) and b not in _NO_START and a not in _NO_END:
+                    end = cut
+                    break
+        while end < len(text) and text[end] == " ":
+            end += 1  # the spaces at a break stay on the line they end
+        out.append((start, end))
+        start = end
+    return out or [(0, 0)]
+
+
+class TextLayout:
+    """Text wrapped at a width, and where each character is: what is needed to select in
+    it. Drawn line by line with the same GDI font that measured it."""
+
+    def __init__(self, look: Look, text: str, width: int) -> None:
+        self.text, self.width, self.line_h = text, width, look.measure("字")[1]
+        self.lines: list[tuple[int, int]] = []
+        self._ends: list[list[int]] = []  # of each line's characters, from its left edge
+        at = 0
+        for para in text.split("\n"):
+            ends = look.char_ends(para)
+            for start, end in wrap(para, ends, width):
+                base = ends[start - 1] if start else 0
+                self.lines.append((at + start, at + end))
+                self._ends.append([e - base for e in ends[start:end]])
+            at += len(para) + 1
+        self.height = len(self.lines) * self.line_h
+
+    def index_at(self, x: int, y: int) -> int:
+        """The place between two characters nearest to a point."""
+        i = max(0, min(len(self.lines) - 1, y // self.line_h))
+        start, end = self.lines[i]
+        left = 0
+        for k, right in enumerate(self._ends[i]):
+            if x < (left + right) / 2:
+                return start + k
+            left = right
+        return end
+
+    def rects(self, a: int, b: int) -> list[tuple[int, int, int, int]]:
+        """What characters a to b cover, a rect for each line."""
+        out = []
+        for i, (start, end) in enumerate(self.lines):
+            if end < a or start >= b:
+                continue
+            ends = self._ends[i]
+            left = ends[a - start - 1] if a > start else 0
+            right = ends[min(b, end) - start - 1] if min(b, end) > start else 0
+            if b > end and self.text[end] == "\n":
+                right += self.line_h // 4  # the line break is in it as well
+            if right > left:
+                out.append((left, i * self.line_h, min(right, self.width), (i + 1) * self.line_h))
+        return out
+
+    def word_at(self, i: int) -> tuple[int, int]:
+        """The word around a place: letters and digits, or one run of Chinese up to its
+        punctuation."""
+        text = self.text
+        i = min(i, len(text) - 1)
+        if i < 0:
+            return 0, 0
+
+        def kind(ch: str) -> int:
+            return 0 if not (ch.isalnum() or ch == "_") else 2 if _wide(ch) else 1
+
+        same, a, b = kind(text[i]), i, i + 1
+        while same and a > 0 and kind(text[a - 1]) == same:
+            a -= 1
+        while same and b < len(text) and kind(text[b]) == same:
+            b += 1
+        return a, b
+
+    def paragraph_at(self, i: int) -> tuple[int, int]:
+        end = self.text.find("\n", i)
+        return self.text.rfind("\n", 0, i) + 1, len(self.text) if end < 0 else end
+
+    def page(self, look: Look, ink: tuple[int, int, int], ground: tuple[int, int, int], most: int) -> Any:
+        page = _Surface(self.width, max(1, min(most, self.height)))
+        page.graphics.Clear(colour(ground))
+        h = self.line_h
+        look.text(page.graphics, [
+            ("label", self.text[a:b].rstrip(), 0, i * h, self.width, (i + 1) * h, ink, DT_SINGLELINE | DT_NOPREFIX, None)
+            for i, (a, b) in enumerate(self.lines) if i * h < most
+        ])
+        page.flush()
+        return page
 
 
 class Card:

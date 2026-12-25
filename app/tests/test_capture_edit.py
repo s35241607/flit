@@ -8,6 +8,7 @@ import itertools
 import pytest
 
 import capture_marks as cm
+import capture_look
 import screen_capture as sc
 import screen_text
 
@@ -106,6 +107,78 @@ def test_unfolding_the_words_moves_nothing_away_from_the_box(box: sc.Rect, more:
         assert y == at[1]  # below the box: its top stays
     if box == (100, 700, 700, 1000):
         assert y + tall == at[1] + h  # above it: its bottom stays
+
+
+class _Font:
+    """Every character 10 wide (Chinese 20), lines 24 high."""
+
+    def char_ends(self, text: str) -> list[int]:
+        ends, at = [], 0
+        for ch in text:
+            at += 20 if capture_look._wide(ch) else 10
+            ends.append(at)
+        return ends
+
+    def measure(self, _text: str) -> tuple[int, int]:
+        return 20, 24
+
+
+def _laid_out(text: str, width: int = 200) -> capture_look.TextLayout:
+    return capture_look.TextLayout(_Font(), text, width)
+
+
+@pytest.mark.parametrize("text", [
+    "還沒推送，請執行指令並等待它完成。", "one two three four five six seven", "C:\\Users\\Test\\AppData\\Local\\Programs\\Flit",
+    "混合 mixed 文字 with words 和標點。", "", "a\n\nb",
+])
+def test_wrapping_loses_nothing_and_fits(text: str) -> None:
+    words = _laid_out(text)
+    assert "".join(text[a:b] for a, b in words.lines) == text.replace("\n", "")
+    for (a, b), ends in zip(words.lines, words._ends):
+        assert not ends or ends[len(text[a:b].rstrip()) - 1] <= 200
+        assert text[a:b][:1] not in tuple("，。、")
+
+
+def test_a_place_in_the_words_and_what_it_covers_agree() -> None:
+    text = "還沒推送，請執行指令並等待完成\nstopping pythonw.exe"
+    words = _laid_out(text)
+    for i, (a, b) in enumerate(words.lines):
+        left = 0
+        for k in range(a, b):
+            right = words._ends[i][k - a]
+            assert words.index_at(left + 1, i * 24 + 3) == k and words.index_at(right - 1, i * 24 + 3) == k + 1
+            assert words.rects(k, k + 1) == [(left, i * 24, right, i * 24 + 24)]
+            left = right
+    assert words.index_at(999, 999) == len(text) and words.index_at(-5, -5) == 0
+    assert words.rects(3, 3) == [] and len(words.rects(0, len(text))) == len(words.lines)
+
+
+def test_words_and_lines_to_click_on() -> None:
+    text = "還沒推送，請執行 deploy_local.ps1\nPID 40556"
+    words = _laid_out(text)
+    pick = lambda at, find: text[slice(*find(at))]  # noqa: E731
+    assert pick(1, words.word_at) == "還沒推送" and pick(4, words.word_at) == "，"
+    assert pick(text.index("local"), words.word_at) == "deploy_local" and pick(len(text), words.word_at) == "40556"
+    assert pick(3, words.paragraph_at) == text.split("\n")[0] and pick(len(text), words.paragraph_at) == "PID 40556"
+
+
+def test_copying_takes_the_selected_part_and_keeps_the_panel(monkeypatch: pytest.MonkeyPatch) -> None:
+    copied: list[str] = []
+    monkeypatch.setattr(sc, "set_clipboard_text", lambda text: copied.append(text) or True)
+    picker = sc.RegionPicker(lambda: None)
+    left: list[str] = []
+    monkeypatch.setattr(picker, "_go", lambda *_a: left.append("left"))
+    picker._box, picker._editing, picker._text = (0, 0, 90, 90), True, "還沒推送，請執行"
+    picker._select(5, 3)  # dragged backwards
+    assert picker._key("C", ctrl=True, shift=False) and copied == ["送，"]
+    picker._finish("copy")
+    assert copied == ["送，", "送，"] and not left
+    picker._key("A", ctrl=True, shift=False)
+    assert picker._selection() == picker._text
+    picker._key("Escape", ctrl=False, shift=False)
+    assert picker._selection() == "" and not left  # the first Esc only clears it
+    picker._key("Escape", ctrl=False, shift=False)
+    assert left
 
 
 def test_size_and_colours_show_only_with_a_tool_they_change() -> None:

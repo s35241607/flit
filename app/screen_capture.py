@@ -27,7 +27,7 @@ from ctypes import wintypes
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from capture_look import Card, Look, colour, round_fill
+from capture_look import Card, Look, TextLayout, colour, round_fill
 from capture_marks import (
     COLOURS,
     FONT_FAMILY,
@@ -66,6 +66,7 @@ from hotkey import (
     get_foreground_info,
     monitor_rect_at,
     region_anchor,
+    set_clipboard_text,
     visible_window_rects,
 )
 from screen_text import OcrUnavailable, count_words, lines_text, read_lines
@@ -74,7 +75,6 @@ from selection_tooltip import (
     BEAM_LEN,
     BEAM_PEAK_U,
     DONE_FULL_S,
-    DT_BODY,
     DT_END_ELLIPSIS,
     DT_LABEL,
     DT_LABEL_CENTER,
@@ -121,6 +121,7 @@ DIM = 0.45
 HINT = "拖曳框選，或點一下選整個視窗　Esc 取消"
 BEAM_AREA = 700_000  # a box this large takes long enough to read for the light to run
 SPRING_SOFT = (300.0, 32.0)  # the light between windows: no overshoot past an edge
+PULL_S = 0.05  # between two steps while a selection is held past the words
 WORDS_MAX_PX = 24000  # of the words drawn as one page
 SCAN_LIGHT = 56  # the reading light at its brightest, of 255
 SRCCOPY_CAPTUREBLT = 0x00CC0020 | 0x40000000
@@ -482,7 +483,14 @@ class RegionPicker:
         self._unfolded = False  # the panel shows more than two lines of the words
         self._taller = 0  # ...by this much
         self._scroll = 0  # of the words, in pixels
-        self._page: tuple[Any, Any] | None = None  # (what for, the words drawn once)
+        self._words: TextLayout | None = None
+        self._pages: dict[bool, _Surface] = {}  # the words drawn once: as they are, selected
+        self._selected: tuple[int, int] | None = None  # in _text: where it began, its other end
+        self._selecting: tuple[int, int, int] | None = None  # (what it began with, clicks)
+        self._clicked: tuple[float, tuple[int, int], int] | None = None
+        self._pull, self._pull_at = 0, (0, 0)  # the pointer held past the words
+        self._pulled = 0.0
+        self._copied = ""
         self._tool_box: Any = None
         self._press_at0: tuple[str, float] | None = None
 
@@ -643,7 +651,8 @@ class RegionPicker:
             if e.Button == WF.MouseButtons.Right:
                 self._back()
             elif e.Button == WF.MouseButtons.Left:
-                self._press_at(self._pointer(e))
+                # Compared, not bool(): a .NET enum of 0 is true in Python.
+                self._press_at(self._pointer(e), extend=WF.Control.ModifierKeys == WF.Keys.Shift)
 
         @_guarded
         def _on_mouse_move(_sender: Any, e: Any) -> None:
@@ -719,7 +728,7 @@ class RegionPicker:
 
     # ---- UI thread: mouse and keys --------------------------------------------------
 
-    def _press_at(self, p: tuple[int, int]) -> None:
+    def _press_at(self, p: tuple[int, int], extend: bool = False) -> None:
         if self._open_t0:  # the drag does not wait for the opening
             self._open_t0 = 0.0
             self._form.Opacity = 1.0
@@ -733,12 +742,18 @@ class RegionPicker:
             return
         button = self._button_at(p)
         if button:
+            if self._on_words(p):
+                self._press_words(p, extend)
+                return
             self._pressed = "" if button == "panel" else button
+            if button == "panel":
+                self._select(0, 0)
             if self._pressed and self._motion == "full":
                 self._press_at0 = (button, _now())
                 self._pump.start()
             self._draw_panel()
             return
+        self._select(0, 0)
         edges = handle_at(self._box, p, self._sc(9))
         if edges:
             self._drag = ("size", p, self._box, edges)
@@ -759,6 +774,9 @@ class RegionPicker:
         # The panel stays until the box really changes (_set_box): a click moves nothing.
 
     def _move_to(self, p: tuple[int, int]) -> None:
+        if self._selecting is not None:
+            self._drag_words(p)
+            return
         if self._drag is None:
             self._hover_at(p)
             return
@@ -793,6 +811,9 @@ class RegionPicker:
             self._invalidate(live.bounds())
 
     def _release_at(self, p: tuple[int, int]) -> None:
+        if self._selecting is not None:
+            self._selecting, self._pull = None, 0
+            return
         if self._pressed:
             pressed, self._pressed = self._pressed, ""
             self._draw_panel()
@@ -854,7 +875,9 @@ class RegionPicker:
             cursor = "" if button == "panel" else "hand"
         else:
             cursor = edges or ("" if not inside else "text" if self._tool == "text" else "" if self._tool else "move")
-        if button == "panel":
+        if button == "panel" and self._on_words(p):
+            self._form.Cursor = self._cursors["text"]
+        elif button == "panel":
             self._form.Cursor = self._arrow_cursor()
         elif self._form.Cursor != self._cursors[cursor]:
             self._form.Cursor = self._cursors[cursor]
@@ -909,6 +932,8 @@ class RegionPicker:
         elif self._drag is not None and self._drag[0] == "mark":
             self._drag, self._live = None, None
             self._redraw_marks()
+        elif self._selected:
+            self._select(0, 0)
         elif self._tool:
             self._set_tool("")
         else:
@@ -934,6 +959,12 @@ class RegionPicker:
             return True
         if not self._editing or self._box is None or self._drag is not None:
             return False
+        if ctrl and key == "A" and self._text:
+            self._select(0, len(self._text))
+            return True
+        if ctrl and key == "C" and self._selected:
+            self._copy_selection()
+            return True
         if ctrl:
             command = {"C": "image", "S": "save", "Z": "redo" if shift else "undo", "Y": "redo"}.get(key)
             if command:
@@ -1126,7 +1157,9 @@ class RegionPicker:
             self._bars = []
         else:
             kept, self._bars = boxed_words(self._lines, self._box, self._marks.hidden())
-        self._text = lines_text(kept)
+        text = lines_text(kept)
+        if text != self._text:
+            self._text, self._selected, self._selecting, self._copied = text, None, None, ""
         if self._bars != old:
             if self._motion == "full":
                 self._wipes = carry_wipes(self._wipes, self._bars, _now())
@@ -1164,6 +1197,7 @@ class RegionPicker:
         self._scan_t0 = self._beam_t0 = self._beam_done = self._handles_t0 = 0.0
         self._box = box
         self._unfolded, self._scroll = False, 0  # other words
+        self._selecting = None
         self._glide = None
         self._glide_shown = self._window
         self._mark_words()
@@ -1541,6 +1575,13 @@ class RegionPicker:
         if self._panel_at is None:
             return False
         moving = False
+        if self._selecting is not None and self._pull:
+            moving = True
+            if now - self._pulled >= PULL_S:
+                self._pulled = now
+                lines = 1 + min(3, abs(self._pull) // self._sc(40))
+                if self._scroll_to(self._scroll + (lines if self._pull > 0 else -lines) * self._layout().line_h):
+                    self._drag_words(self._pull_at)
         for name in ("_hover_box", "_tool_box"):
             springs = getattr(self, name)
             if springs is not None and not springs[3]:
@@ -1669,8 +1710,6 @@ class RegionPicker:
         if not _inside((0, 0, self._panel.w, self._panel.h), (x, y)):
             return ""
         found = next((name for r, name in self._buttons if _inside(r, (x, y)) and self._offered(name)), "")
-        if not found and _inside(self._field(), (x, y)) and self._offered("more"):
-            return "more"  # anywhere on the words
         return found or "panel"
 
     # The words: two lines, and all of them (scrolling when they are many) once unfolded.
@@ -1683,40 +1722,118 @@ class RegionPicker:
         """The same with and without the button and the scroll bar: nothing wraps anew."""
         return self._sc(PANEL_W) - self._sc(20) - self._sc(9) - self._sc(32)
 
+    def _layout(self) -> TextLayout:
+        text, width = self._headline()[1], self._words_width()
+        old = self._words
+        if old is None or old.text != text or old.width != width or old.line_h != self._use_look().measure("字")[1]:
+            self._drop_pages()
+            old = self._words = TextLayout(self._use_look(), text, width)
+        return old
+
+    def _drop_pages(self) -> None:
+        for page in self._pages.values():
+            page.dispose()
+        self._pages = {}
+        self._words = None
+
     def _words_height(self) -> int:
-        return self._use_look().measure(self._headline()[1], self._words_width())[1]
+        return self._layout().height
 
     def _words_shown(self) -> int:
         """The height of the words that show at once: whole lines."""
-        one = self._use_look().measure("字")[1]
+        one = self._layout().line_h
         return max(2, (2 * one + self._taller) // one) * one
 
     def _overflow(self) -> int:
         return max(0, self._words_height() - self._words_shown()) if self._text else 0
 
+    def _scroll_to(self, y: int) -> bool:
+        y = max(0, min(self._overflow(), y))
+        changed, self._scroll = y != self._scroll, y
+        return changed
+
     def _wheel(self, p: tuple[int, int], delta: int) -> None:
         if not self._button_at(p) or not delta:
             return
-        step = self._use_look().measure("字")[1] * (3 if self._unfolded else 1)
-        new = max(0, min(self._overflow(), self._scroll - (step if delta > 0 else -step)))
-        if new != self._scroll:
-            self._scroll = new
+        step = self._layout().line_h * (3 if self._unfolded else 1)
+        if self._scroll_to(self._scroll - (step if delta > 0 else -step)):
             self._draw_panel()
 
-    def _words_page(self) -> Any:
-        """All the words on a surface of their own, drawn once: scrolling and the panel's
-        motion only copy the part that shows."""
-        look, text, width = self._use_look(), self._headline()[1], self._words_width()
-        key = (text, width, self._scale)
-        if self._page is None or self._page[0] != key:
-            if self._page is not None:
-                self._page[1].dispose()
-            page = _Surface(width, max(1, min(WORDS_MAX_PX, self._words_height())))
-            page.graphics.Clear(colour(look.rgb["elev"]))
-            look.text(page.graphics, [("label", text, 0, 0, width, page.h, look.rgb["text"], DT_BODY, None)])
-            page.flush()
-            self._page = (key, page)
-        return self._page[1]
+    def _words_page(self, selected: bool = False) -> _Surface:
+        """All the words on a surface of their own, drawn once (and once more as they look
+        selected): scrolling, selecting and the panel's motion only copy parts of it."""
+        words, look = self._layout(), self._use_look()
+        if selected not in self._pages:
+            rgb = look.rgb
+            ground = mix_rgb(rgb["elev"], rgb["accent"], 0.42) if selected else rgb["elev"]
+            self._pages[selected] = words.page(look, rgb["text" if self._text else "muted"], ground, WORDS_MAX_PX)
+        return self._pages[selected]
+
+    def _words_origin(self) -> tuple[int, int]:
+        """Where the first word that shows is, in panel pixels."""
+        field, shown = self._field(), min(self._words_shown(), self._words_height())
+        return field[0] + self._sc(9), (field[1] + field[3] - shown) // 2
+
+    # ...which are selected and copied like any text: drag, double click for a word, three
+    # clicks for a line, Shift+click, Ctrl+A, Ctrl+C.
+
+    def _on_words(self, p: tuple[int, int]) -> bool:
+        if not self._text or self._panel_at is None or self._button_at(p) != "panel":
+            return False
+        return _inside(self._field(), (p[0] - self._panel_at[0], p[1] - self._panel_at[1]))
+
+    def _index_at(self, p: tuple[int, int]) -> int:
+        assert self._panel_at is not None
+        x, y = self._words_origin()
+        return self._layout().index_at(
+            p[0] - self._panel_at[0] - x,
+            max(self._scroll, min(self._scroll + self._words_shown() - 1, p[1] - self._panel_at[1] - y + self._scroll)),
+        )
+
+    def _press_words(self, p: tuple[int, int], extend: bool) -> None:
+        words, at, now = self._layout(), self._index_at(p), _now()
+        again = self._clicked is not None and now - self._clicked[0] <= _user32.GetDoubleClickTime() / 1000 and (
+            abs(p[0] - self._clicked[1][0]) + abs(p[1] - self._clicked[1][1]) <= self._sc(5)
+        )
+        count = self._clicked[2] % 3 + 1 if again and self._clicked is not None else 1
+        self._clicked = (now, p, count)
+        if extend and self._selected is not None:
+            start = (self._selected[0], self._selected[0])
+        else:
+            start = words.word_at(at) if count == 2 else words.paragraph_at(at) if count == 3 else (at, at)
+        self._selecting = (*start, count)
+        self._select(start[0], at if extend else start[1])
+
+    def _drag_words(self, p: tuple[int, int]) -> None:
+        """The selection grows by what it started with: characters, words or lines."""
+        assert self._selecting is not None and self._panel_at is not None
+        a, b, count = self._selecting
+        at, words = self._index_at(p), self._layout()
+        s, e = words.word_at(at) if count == 2 else words.paragraph_at(at) if count == 3 else (at, at)
+        self._select(*((b, s) if s < a else (a, max(b, e))))
+        # Held past the top or bottom: the words go on scrolling (_panel_moving).
+        y, field = p[1] - self._panel_at[1], self._field()
+        self._pull = min(0, y - field[1]) or max(0, y - field[3])
+        self._pull_at = p
+        if self._pull:
+            self._pump.start()
+
+    def _select(self, a: int, b: int) -> None:
+        """From a to b (b may be before a: Shift+click goes on from a)."""
+        new = (a, b) if a != b else None
+        if new != self._selected or self._copied:
+            self._selected, self._copied = new, ""
+            self._draw_panel()
+
+    def _selection(self) -> str:
+        return self._text[min(self._selected):max(self._selected)] if self._selected else ""
+
+    def _copy_selection(self) -> None:
+        """The panel stays: another part may be wanted."""
+        done = set_clipboard_text(self._selection())
+        self._copied = f"已複製 {count_words(self._selection())} 個字" if done else "沒有複製成功，請再試一次"
+        log.info("screen capture: %d selected chars copied (%s)", len(self._selection()), "ok" if done else "failed")
+        self._draw_panel()
 
     def _offered(self, name: str) -> bool:
         """Size and colours show only with a tool they change, the button that unfolds the
@@ -1759,27 +1876,21 @@ class RegionPicker:
 
         pad, right = sc(10), card.w - sc(10)
         title, words = self._headline()
-        hint = ("收合文字" if self._hover == "more" and self._unfolded else TOOL_HINTS.get(self._hover)) or TOOL_HINT_ON.get(self._tool) or REST_HINT
+        hint = "收合文字" if self._hover == "more" and self._unfolded else TOOL_HINTS.get(self._hover)
+        if self._selected and self._hover in ("", "copy"):
+            hint = self._copied or f"已選 {count_words(self._selection())} 個字　Ctrl+C 複製"
+        elif self._selected and self._hover == "speak":
+            hint = "朗讀選取的文字"
+        hint = hint or TOOL_HINT_ON.get(self._tool) or REST_HINT
         texts.append(("label", title, pad + sc(2), sc(6), card.w // 2, sc(32), rgb["text"], DT_LABEL, None))
         texts.append((
             "label", hint, sc(120), sc(6), right - sc(32), sc(32), rgb["muted"], DT_LABEL | DT_RIGHT | DT_END_ELLIPSIS, None,
         ))
         # The words in a box of their own, like the result card's.
         field = self._field()
-        paged = bool(self._text) and (self._unfolded or self._scroll > 0)
         shown = self._words_shown()
-        top = (field[1] + field[3] - shown) // 2
         self._scroll = min(self._scroll, self._overflow())
         round_fill(g, field, sc(7), rgb["elev"], rgb["border"], line)
-        if words and not paged:
-            words, inner = " ".join(words[:400].split("\n")), (field[0] + sc(9), field[0] + sc(9) + self._words_width())
-            one = look.measure("字")[1]
-            tall = min(2 * one, look.measure(words, inner[1] - inner[0])[1])
-            y = (field[1] + field[3] - tall) // 2
-            texts.append((
-                "label", words, inner[0], y, inner[1], y + tall, rgb["text" if self._text else "muted"],
-                DT_BODY | DT_END_ELLIPSIS, None,
-            ))
         if self._unfolded and self._overflow():
             track = field[1] + sc(32), field[3] - sc(6)
             room = track[1] - track[0]
@@ -1828,13 +1939,19 @@ class RegionPicker:
                 glyph = {"undo": "\ue7a7", "redo": "\ue7a6", "image": "\ue8c8", "save": "\ue74e"}[name]
                 texts.append(("tool", glyph, *r, mix_rgb(rgb["muted"], rgb["text"], lit) if on else ink, DT_LABEL_CENTER, None))
         look.text(g, texts)
-        if paged:
-            page = self._words_page()
+        if words:
             card.face.flush()
+            x, y = self._words_origin()
+            page = self._words_page()
             _gdi32.BitBlt(
-                card.face.hdc, field[0] + sc(9), top, page.w, min(shown, page.h - self._scroll),
-                page.hdc, 0, self._scroll, SRCCOPY,
+                card.face.hdc, x, y, page.w, min(shown, page.h - self._scroll), page.hdc, 0, self._scroll, SRCCOPY,
             )
+            if self._selected:
+                page = self._words_page(selected=True)
+                for l, t, r, b in self._layout().rects(min(self._selected), max(self._selected)):
+                    t, b = max(t, self._scroll), min(b, self._scroll + shown, page.h)
+                    if t < b:
+                        _gdi32.BitBlt(card.face.hdc, x + l, y + t - self._scroll, r - l, b - t, page.hdc, l, t, SRCCOPY)
         card.compose(moving=bool(self._panel_t0))
         self._invalidate(card.room(*self._panel_at))
 
@@ -1978,6 +2095,9 @@ class RegionPicker:
     def _finish(self, action: str, path: str = "") -> None:
         if not self._enabled(action):
             return
+        if action == "copy" and self._selected:
+            self._copy_selection()
+            return
         if self._typing is not None:
             self._end_typing(keep=True)
         box = self._box
@@ -1985,7 +2105,9 @@ class RegionPicker:
         left, top = self._screen[:2]
         picked = Picked(
             (box[0] + left, box[1] + top, box[2] + left, box[3] + top),
-            self._cut(self._shown, box), action, self._text if self._text_ready() and not self._no_ocr else None, path,
+            self._cut(self._shown, box), action,
+            (self._selection() if action == "speak" else "")
+            or (self._text if self._text_ready() and not self._no_ocr else None), path,
         )
         if self._panel_at is not None and self._panel is not None:
             x, y = self._panel_at
@@ -2021,7 +2143,7 @@ class RegionPicker:
         """Take the picker down, free the pictures, then run `then` on a worker thread."""
         form, self._form = self._form, None
         self._pump.stop()
-        surfaces = (self._bright, self._shown, self._dim, self._hint, self._panel, self._light, self._look, self._page and self._page[1])
+        surfaces = (self._bright, self._shown, self._dim, self._hint, self._panel, self._light, self._look, *self._pages.values())
         self._bright = self._shown = self._dim = self._hint = self._panel = self._light = self._look = None
         self._reset()
         self._on_pick = self._on_cancel = None
