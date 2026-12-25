@@ -596,6 +596,8 @@ export interface StreamEventPayload {
   statusText?: string
   quota?: QuotaGroup[]
   models?: ModelOption[]
+  /** With `models`: the saved default, picked by the host on a fresh install. */
+  defaultModel?: string
   plugins?: ExternalPluginMeta[]
   /** activity: 'SEARCH' for a web search step */
   activityType?: string
@@ -753,6 +755,8 @@ export interface PyWebViewApi {
     persist?: boolean
   ) => Promise<{ ok: boolean; uiZoom: number; scaleWindowWithZoom: boolean }>
   refresh_quota: () => Promise<QuotaGroup[]>
+  /** Lists every engine's models again (sent as a `models` event), then the quota. */
+  refresh_models: () => Promise<QuotaGroup[]>
   toggle_window_mode: (mode: WindowMode) => Promise<{ mode: WindowMode }>
   set_window_mode: (mode: WindowMode) => Promise<{ mode: WindowMode }>
   start_resize?: (edge: string) => Promise<void>

@@ -19,7 +19,6 @@ from PIL import Image, ImageDraw
 
 from brand import APP_VERSION
 from agy_bridge import (
-    FALLBACK_MODELS,
     AgyBridge,
     fetch_available_models,
     fetch_model_quota,
@@ -29,12 +28,14 @@ from agy_bridge import (
 from engines import (
     ENGINE_AGY,
     ENGINE_GEMINI_API,
+    MODEL_LIST_TTL_S,
     SessionCaps,
     engine_icons,
     engine_of,
     engine_quotas,
     extra_models,
-    fallback_model,
+    pick_default_model,
+    saved_models,
 )
 import history
 from inline_text import clean_result, preview_result
@@ -102,7 +103,6 @@ from storage import (
     load_settings,
     migrate_legacy_data,
     save_settings,
-    settings_path,
 )
 from window_switcher import (
     WindowSwitcher,
@@ -469,6 +469,9 @@ class JsApi:
     def refresh_quota(self) -> list[dict[str, Any]]:
         return self._app.refresh_quota()
 
+    def refresh_models(self) -> list[dict[str, Any]]:
+        return self._app.refresh_models()
+
     def preview_theme(self, skin_id: str) -> None:
         self._app.preview_theme(skin_id)
 
@@ -499,13 +502,14 @@ class JsApi:
 class FlitApp:
     def __init__(self, show_on_start: bool = False) -> None:
         self.show_on_start = show_on_start
-        fresh = not settings_path().exists()
         self.settings = load_settings()
         self.settings["launchAtLogin"] = get_startup_enabled()
         self._agy_installed = bool(find_agy_executable())
-        if fresh and not self._agy_installed:
-            self._adopt_available_engine()
-        self.models: list[dict[str, str]] = list(FALLBACK_MODELS) if self._agy_installed else []
+        # What the engines reported last time; _load_models asks them again after the page
+        # is up. Its lock keeps two loads from running at once.
+        self.models: list[dict[str, Any]] = saved_models(*self._api_keys(), agy=self._agy_installed)
+        self._models_lock = threading.Lock()
+        self._models_checked_at = time.time()
         self.quota: list[dict[str, Any]] = []
         self.window: webview.Window | None = None
         self.visible: bool = False
@@ -700,21 +704,47 @@ class FlitApp:
             public[key] = ""
         return public
 
-    def _adopt_available_engine(self) -> None:
-        """First run without the agy CLI: point the presets that default to agy at an
-        engine this machine has (Claude Code, else Codex). Saved settings are never
-        rewritten later: a missing agy then shows an error that names the way out."""
-        model = fallback_model()
-        if not model:
-            log.info("first run: no agy, Claude Code or Codex found; presets keep their models")
+    def _api_keys(self) -> tuple[str, str]:
+        return str(self.settings.get("geminiApiKey") or ""), str(self.settings.get("anthropicApiKey") or "")
+
+    def _load_models(self, refresh: bool = False) -> None:
+        """Ask every engine for its models and hand them to the page. `refresh` asks again
+        even where an answer from the last day is saved. Slow (it starts the CLIs): never on
+        the UI thread."""
+        with self._models_lock:
+            self._models_checked_at = time.time()
+            agy_models = fetch_available_models()
+            try:
+                others = extra_models(*self._api_keys(), refresh=refresh)
+            except Exception:
+                log.exception("loading engine models failed")
+                others = [m for m in self.models if m.get("engine") != ENGINE_AGY]
+            self.models = [{**m, "engine": ENGINE_AGY} for m in agy_models] + others
+            log.info("models loaded: %d agy + %d other engines", len(agy_models), len(others))
+            if not self.settings.get("defaultModel") and self.models:
+                # A fresh install: start with a model this machine really has.
+                self.settings["defaultModel"] = pick_default_model(self.models)
+                self.settings = save_settings(self.settings)
+                log.info("default model picked: %s", self.settings["defaultModel"])
+        # The UI may have asked for its initial state before this finished.
+        self._emit_to_js({
+            "type": "models", "presetId": "", "models": self.models,
+            "defaultModel": self.settings.get("defaultModel") or "",
+        })
+
+    def refresh_models(self) -> list[dict[str, Any]]:
+        """The model picker's reload button: every engine's models (sent as a `models`
+        event), then the quota, which is returned."""
+        self._load_models(refresh=True)
+        return self.refresh_quota()
+
+    def _reload_stale_models(self) -> None:
+        """Flit can stay open for weeks: list the models again when the window is shown
+        and the last time was over a day ago. Nothing watches for it in between."""
+        if not self._page_ready.is_set() or time.time() - self._models_checked_at < MODEL_LIST_TTL_S:
             return
-        for preset in self.settings.get("presets") or []:
-            if engine_of(str(preset.get("model") or "")) == ENGINE_AGY:
-                preset["model"] = model
-        if engine_of(str(self.settings.get("defaultModel") or "")) == ENGINE_AGY:
-            self.settings["defaultModel"] = model
-        self.settings = save_settings(self.settings)
-        log.info("first run without agy: presets use %s", model)
+        self._models_checked_at = time.time()
+        threading.Thread(target=self._load_models, daemon=True, name="FlitModelsStale").start()
 
     def get_initial_state(self) -> dict[str, Any]:
         # The page asks once per load: the first sign that WebView2, the page and the bridge
@@ -1049,7 +1079,7 @@ class FlitApp:
                 if model:
                     return str(model)
                 break
-        return str(self.settings.get("defaultModel", "gemini-4-hydrogen-low"))
+        return str(self.settings.get("defaultModel", ""))
 
     def prewarm_inline(self) -> None:
         if self._inline_prewarm_enabled():
@@ -1089,7 +1119,7 @@ class FlitApp:
         model = (
             model_override
             or preset.get("model")
-            or self.settings.get("defaultModel", "gemini-4-hydrogen-low")
+            or self.settings.get("defaultModel", "")
         )
         if engine_of(model) == ENGINE_GEMINI_API:
             return
@@ -1191,7 +1221,7 @@ class FlitApp:
         model = (
             model_override
             or preset.get("model")
-            or self.settings.get("defaultModel", "gemini-4-hydrogen-low")
+            or self.settings.get("defaultModel", "")
         )
         system_prompt = preset.get("systemPrompt", "")
         auto_clean = bool(self.settings.get("autoCleanConversations", True))
@@ -1315,19 +1345,8 @@ class FlitApp:
         return {"ok": True, "turns": turns}
 
     def _reload_engine_models(self) -> None:
-        """Re-list the non-agy models (the Gemini key decides which API models exist)."""
-        def _work() -> None:
-            try:
-                others = extra_models(str(self.settings.get("geminiApiKey") or ""))
-            except Exception:
-                log.exception("reloading engine models failed")
-                return
-            agy = [m for m in self.models if (m.get("engine") or ENGINE_AGY) == ENGINE_AGY]
-            self.models = agy + others
-            self._emit_to_js({"type": "models", "presetId": "", "models": self.models})
-            self.refresh_quota()
-
-        threading.Thread(target=_work, daemon=True, name="FlitModelsReload").start()
+        """List the models again after an API key changed (it decides which exist)."""
+        threading.Thread(target=self.refresh_models, daemon=True, name="FlitModelsReload").start()
 
     def save_settings(self, next_settings: dict[str, Any]) -> dict[str, Any]:
         old_keys = (self.settings.get("geminiApiKey") or "", self.settings.get("anthropicApiKey") or "")
@@ -1366,6 +1385,8 @@ class FlitApp:
         # Preserve the latest dragged window dimensions (Settings draft doesn't edit them).
         next_settings["windowWidth"] = self.settings.get("windowWidth", 0)
         next_settings["windowHeight"] = self.settings.get("windowHeight", 0)
+        # A draft opened before the engines answered has no default model yet.
+        next_settings["defaultModel"] = next_settings.get("defaultModel") or self.settings.get("defaultModel") or ""
 
         self.settings = save_settings(next_settings)
         if self.settings.get("activePresetId"):
@@ -1670,6 +1691,7 @@ class FlitApp:
         containing `anchor_point` (selection caret) or, by default, the mouse cursor."""
         self._warm_tts()
         self._set_webview_memory(low=False)
+        self._reload_stale_models()
         hwnd = 0
         if record_previous:
             own_hwnd = self._get_native_hwnd()
@@ -1922,7 +1944,7 @@ class FlitApp:
             preset = self._find_preset(str(action.get("presetId") or "translate"))
             model = (
                 preset.get("model")
-                or self.settings.get("defaultModel", "gemini-4-hydrogen-low")
+                or self.settings.get("defaultModel", "")
             )
             api_key = str(self.settings.get("geminiApiKey") or "")
             action_prompt = str(action.get("prompt") or "").strip()
@@ -2341,20 +2363,7 @@ class FlitApp:
     def run(self) -> None:
         def _load_models_and_quota() -> None:
             self._page_ready.wait(STARTUP_WAIT_S)
-            try:
-                agy_models = fetch_available_models()
-            except Exception:
-                log.exception("loading agy models failed")
-                agy_models = list(FALLBACK_MODELS) if self._agy_installed else []
-            try:
-                others = extra_models(str(self.settings.get("geminiApiKey") or ""))
-            except Exception:
-                log.exception("loading engine models failed")
-                others = []
-            self.models = [{**m, "engine": m.get("engine") or ENGINE_AGY} for m in agy_models] + others
-            log.info("models loaded: %d agy + %d other engines", len(agy_models), len(others))
-            # The UI may have asked for its initial state before this finished.
-            self._emit_to_js({"type": "models", "presetId": "", "models": self.models})
+            self._load_models()
             self.refresh_quota()
             update_agy_async()
 

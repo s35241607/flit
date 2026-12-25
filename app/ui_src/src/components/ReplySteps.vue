@@ -206,8 +206,8 @@ const headLabel = computed(() => {
   font: inherit;
   cursor: pointer;
   transition:
-    color 0.13s ease,
-    background 0.13s ease;
+    color var(--dur-fast) ease,
+    background var(--dur-fast) ease;
 }
 
 .steps-head:hover {
@@ -449,17 +449,4 @@ html[data-motion='full'] .live .head-label {
   white-space: nowrap;
 }
 
-.spin {
-  animation: stepSpin 0.9s linear infinite;
-}
-
-@keyframes stepSpin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
-html[data-motion='off'] .spin {
-  animation: none;
-}
 </style>

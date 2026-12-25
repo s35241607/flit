@@ -1,3 +1,5 @@
+import { zoomOf } from './dom'
+
 /**
  * Send flight (full motion, DESIGN.md "Motion"): the text of a message sent from the
  * composer flies from where it was typed into its new bubble while the bubble's fill fades
@@ -28,11 +30,6 @@ const ARRIVAL_TTL_MS = 500
 const FLIGHT_MAX_MS = 1000
 
 const arrivals = new Map<string, Arrival>()
-
-/** CSS pixels of the zoomed page per layout pixel of `el` (the UI zoom is CSS zoom on <html>). */
-function zoomOf(el: HTMLElement, rect: DOMRect): number {
-  return el.offsetWidth ? rect.width / el.offsetWidth : 1
-}
 
 export function composerTextOrigin(ta: HTMLTextAreaElement): FlightSource {
   const r = ta.getBoundingClientRect()

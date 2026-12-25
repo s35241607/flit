@@ -36,7 +36,7 @@ export interface SettingsContext {
   previewGlass: (on: boolean) => void
   previewZoom: (zoom: number, scaleWindow: boolean) => void
   reloadPlugins: () => void
-  refreshQuota: () => void
+  refreshModels: () => void
   /** Presets the host has saved: only those can get a work folder (the host keeps it). */
   savedPresetIds: ComputedRef<Set<string>>
   /** The host saved a preset's work folder at once (outside the draft's save / cancel). */

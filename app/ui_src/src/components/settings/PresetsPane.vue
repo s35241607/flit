@@ -19,7 +19,7 @@ const {
   quotaGroups,
   engineIcons,
   refreshingQuota,
-  refreshQuota,
+  refreshModels,
   savedPresetIds,
   workFolderPicked,
 } = useSettingsContext()
@@ -235,7 +235,7 @@ function deletePreset(id: string) {
             refreshable
             :refreshing="refreshingQuota"
             @update:model-value="(v) => (selectedPreset!.model = v)"
-            @refresh="refreshQuota"
+            @refresh="refreshModels"
           />
         </div>
       </div>
@@ -299,7 +299,7 @@ function deletePreset(id: string) {
           aria-labelledby="preset-prompt-label"
           v-model="selectedPreset.systemPrompt"
           rows="4"
-          placeholder="設定這個主題的回答風格與規則..."
+          placeholder="設定這個主題的回答風格與規則…"
         />
         <PromptComponents v-model="selectedPreset.systemPrompt" />
       </div>
@@ -309,7 +309,7 @@ function deletePreset(id: string) {
         <textarea
           v-model="startersText"
           rows="2"
-          placeholder="翻成自然英文：...&#10;幫我潤飾這句話：..."
+          placeholder="翻成自然英文：…&#10;幫我潤飾這句話：…"
         />
       </label>
 

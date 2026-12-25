@@ -337,6 +337,20 @@ def test_text_on_the_accent_matches_the_page():
         assert pal["accent_fg"].upper() == page[skin], skin
 
 
+def test_colours_match_the_page():
+    # Each palette's solid colours are the page's tokens of the same theme; the toolbar's
+    # labels are .act-btn's (--text-secondary).
+    css = (Path(__file__).resolve().parents[1] / "ui_src" / "src" / "styles" / "main.css").read_text(encoding="utf-8")
+    tokens = {"bg": "--bg-surface", "elevated": "--bg-elevated", "text": "--text-primary",
+              "muted": "--text-secondary", "accent": "--skin-accent", "danger": "--danger"}
+    for skin, pal in st.SKIN_PALETTES.items():
+        block = next(b.group(1) for b in re.finditer(r"\[data-theme='%s'\]\s*\{([^{}]*)\}" % skin, css)
+                     if "--bg-surface:" in b.group(1))
+        for key, token in tokens.items():
+            value = re.search(re.escape(token) + r":\s*(#[0-9a-fA-F]{6})", block).group(1)
+            assert pal[key].upper() == value.upper(), (skin, key)
+
+
 def test_window_edges_round_on_their_own():
     # Rounding the edges, not x and width: a still edge stays still while the other moves.
     edges = st.FloatingSelectionTooltip._rect_from_edges

@@ -24,7 +24,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   saveHistory: true,
   historyRetentionDays: 30,
   launchAtLogin: false,
-  defaultModel: 'gemini-4-hydrogen-low',
+  // Set by the host once the engines have listed their models; a preset's '' follows it.
+  defaultModel: '',
   autoCleanConversations: true,
   prewarmEnabled: true,
   geminiApiKey: '',
@@ -43,7 +44,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
       description: '中英日自然翻譯、語音發音與獨立複製',
       systemPrompt:
         '你是專業的多語翻譯助手。若使用者輸入非繁體中文，請翻譯成自然流暢的繁體中文（台灣用語）；若輸入繁體中文，請翻譯成自然道地的英文。',
-      model: 'gemini-4-hydrogen-low',
+      model: '',
       starters: [
         '翻成自然英文：這個功能我下午會補上測試',
         '翻成繁體中文：The deployment rolled back due to a failing health check.',
@@ -61,7 +62,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
       description: '日常快問快答、靈感發想',
       systemPrompt:
         '你是輕鬆、聰明且精簡的繁體中文聊天夥伴。請用自然好讀的方式直接回答，重點明確、不囉嗦。',
-      model: 'gemini-4-hydrogen-low',
+      model: '',
       starters: [
         '今天晚餐不知道吃什麼，給我 5 個點子',
         '用三句話解釋什麼是量子糾纏',
@@ -79,7 +80,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
       description: '語法查詢、正規表示式、除錯速解',
       systemPrompt:
         '你是資深全端工程師，偏好 Vue 3 (TypeScript)、Python (FastAPI) 與 PostgreSQL。請用繁體中文簡潔回答，優先提供可直接複製使用的程式碼範例。',
-      model: 'gemini-4-hydrogen-medium',
+      model: '',
       starters: [
         '寫一個驗證台灣手機號碼的 Regex',
         'PostgreSQL 怎麼查目前鎖住的 query？',
@@ -92,10 +93,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   ],
 }
 
-/** Model list shown before `agy models` answers. */
-export const DEFAULT_MODELS: ModelOption[] = [
-  { slug: 'gemini-4-hydrogen-low', label: 'Gemini 4 Hydrogen (Low)' },
-  { slug: 'gemini-4-hydrogen-medium', label: 'Gemini 4 Hydrogen (Medium)' },
-  { slug: 'gemini-4-neon-medium', label: 'Gemini 4 Neon (Medium)' },
-  { slug: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)' },
-]
+/** Stand-ins for the browser dev preview only: the real list always comes from the host. */
+export const PREVIEW_MODELS: ModelOption[] = ['Low', 'Medium', 'High'].map((effort) => ({
+  slug: `preview-${effort.toLowerCase()}`,
+  label: `預覽模型 (${effort})`,
+}))

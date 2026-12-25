@@ -4,6 +4,7 @@ import { ChevronDown, ChevronUp, Sparkles, X } from 'lucide-vue-next'
 import PresetIcon from './PresetIcon.vue'
 import type { SelectionAction } from '../types'
 import { glideStyle, useGlide } from '../composables/useGlide'
+import { fullMotion } from '../utils/dom'
 
 const props = defineProps<{
   text: string
@@ -35,7 +36,7 @@ watch(() => props.text, measure, { flush: 'post' })
 // 收合 shows the first two lines again, wherever the expanded text was scrolled to.
 watch(expanded, (on) => {
   if (on || !previewEl.value) return
-  const smooth = document.documentElement.dataset.motion === 'full'
+  const smooth = fullMotion()
   previewEl.value.scrollTo({ top: 0, behavior: smooth ? 'smooth' : 'auto' })
 })
 onMounted(() => {
@@ -56,9 +57,9 @@ const hoverChip = (e: MouseEvent) => placeGlide(e.currentTarget as HTMLElement)
   <div class="selection-bar qc-pop-in">
     <div class="sel-head">
       <div class="sel-title-row">
-        <span class="sel-icon"><Sparkles :size="12" /></span>
+        <span class="icon-badge"><Sparkles :size="12" /></span>
         <span class="sel-title">反白快選動作</span>
-        <span class="sel-count">{{ charCount }} 字</span>
+        <span class="count-pill">{{ charCount }} 字</span>
       </div>
       <div class="sel-head-right">
         <button
@@ -118,7 +119,7 @@ const hoverChip = (e: MouseEvent) => placeGlide(e.currentTarget as HTMLElement)
   border-radius: 11px;
   background: var(--bg-surface);
   border: 1px solid var(--skin-composer-focus);
-  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.22), var(--specular);
+  box-shadow: var(--shadow-popover), var(--specular);
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -138,33 +139,10 @@ const hoverChip = (e: MouseEvent) => placeGlide(e.currentTarget as HTMLElement)
   gap: 6px;
 }
 
-.sel-icon {
-  width: 20px;
-  height: 20px;
-  border-radius: 6px;
-  background: var(--skin-accent-soft);
-  color: var(--skin-accent);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-}
-
 .sel-title {
   font-size: 12px;
   font-weight: 600;
   color: var(--text-primary);
-}
-
-.sel-count {
-  font-family: var(--font-mono);
-  font-size: 10.5px;
-  padding: 1px 6px;
-  border-radius: 999px;
-  background: var(--bg-elevated);
-  color: var(--text-muted);
-  white-space: nowrap;
-  flex-shrink: 0;
 }
 
 .sel-head-right {

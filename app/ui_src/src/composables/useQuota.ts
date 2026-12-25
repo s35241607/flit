@@ -18,21 +18,26 @@ export function useQuota() {
     return Date.now() - lastFetchAt
   }
 
-  async function handleRefreshQuota() {
+  async function refresh(method: 'refresh_quota' | 'refresh_models') {
     if (!hasBridge() || refreshingQuota.value) return
     refreshingQuota.value = true
     try {
-      const groups = await callApi('refresh_quota')
+      const groups = await callApi(method)
       if (groups && groups.length) setQuota(groups)
     } finally {
       refreshingQuota.value = false
     }
   }
 
+  const handleRefreshQuota = () => refresh('refresh_quota')
+  /** The picker's reload button: models too (they arrive as a `models` event). */
+  const handleRefreshModels = () => refresh('refresh_models')
+
   return {
     quotaGroups,
     refreshingQuota,
     handleRefreshQuota,
+    handleRefreshModels,
     setQuota,
     quotaAgeMs,
   }

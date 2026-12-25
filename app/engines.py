@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import glob
 import json
+import logging
 import os
 import re
 import shutil
@@ -23,7 +24,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import model_store
 from tool_policy import COMPUTER_TOOLS, deny_rules
+
+log = logging.getLogger("flit")
 
 ENGINE_AGY = "agy"
 ENGINE_CLAUDE_CODE = "claude-code"
@@ -60,8 +64,7 @@ def engine_of(model: str) -> str:
 def split_effort(raw_model: str) -> tuple[str, str]:
     """``"opus@high"`` -> ``("opus", "high")``; no suffix -> the quick default."""
     base, _, effort = (raw_model or "").partition("@")
-    base = CLAUDE_CODE_LEGACY_ALIASES.get(base, base)
-    return base, (effort.strip().lower() or QUICK_EFFORT)
+    return resolve_claude_alias(base), (effort.strip().lower() or QUICK_EFFORT)
 
 
 @dataclass(frozen=True)
@@ -250,32 +253,14 @@ def find_codex_executable() -> str | None:
 # Model lists
 # --------------------------------------------------------------------------- #
 
-# Full model ids (the bare aliases can resolve to an older generation, e.g.
-# "haiku" -> Haiku 4.5 on some CLI builds).
-CLAUDE_CODE_MODELS = [
-    ("claude-opus-5-5", "Opus 5.5"),
-    ("claude-fable-5-2", "Fable 5.2"),
-    ("claude-sonnet-5-5", "Sonnet 5.5"),
-    ("claude-haiku-5-5", "Haiku 5.5"),
-]
-# Slugs saved by earlier builds ("cc:sonnet") map onto the versioned ids.
-CLAUDE_CODE_LEGACY_ALIASES = {
-    "sonnet": "claude-sonnet-5-5",
-    "opus": "claude-opus-5-5",
-    "haiku": "claude-haiku-5-5",
-    "fable": "claude-fable-5-2",
-}
+# Nothing below names a model version: every list is asked from its engine and remembered
+# in model_store. `refresh` (the picker's reload button) asks again; otherwise an answer
+# from the last day is used, since asking starts a CLI or a request.
+MODEL_LIST_TTL_S = 24 * 3600
 
-_claude_code_models_cache: tuple[str, list[dict[str, Any]]] | None = None
-
-
-CLAUDE_MODELS_CACHE_TTL_S = 24 * 3600
-
-
-def _claude_models_cache_file() -> Path:
-    from storage import get_data_dir
-
-    return get_data_dir() / "claude_code_models.json"
+# Claude's model families, strongest first. The CLI takes a family name as `--model` and
+# resolves it to the version it runs now; a family it adds shows up through its own list.
+CLAUDE_FAMILIES = ("opus", "fable", "sonnet", "haiku")
 
 
 def _exe_stamp(exe: str) -> float:
@@ -283,31 +268,6 @@ def _exe_stamp(exe: str) -> float:
         return os.path.getmtime(exe)
     except OSError:
         return 0.0
-
-
-def _load_claude_models_cache(exe: str) -> list[dict[str, Any]] | None:
-    """The models saved by an earlier run of the same, unchanged CLI within a day.
-
-    Listing them starts the CLI (a Node process, a second or two of CPU), which would
-    otherwise happen at every boot. An update replaces the executable (new mtime)."""
-    try:
-        data = json.loads(_claude_models_cache_file().read_text(encoding="utf-8"))
-        fresh = time.time() - float(data.get("saved", 0)) < CLAUDE_MODELS_CACHE_TTL_S
-        if data.get("exe") == exe and data.get("stamp") == _exe_stamp(exe) and fresh:
-            models = data.get("models")
-            if isinstance(models, list) and models and all(isinstance(m, dict) for m in models):
-                return models
-    except (OSError, ValueError, TypeError):
-        pass
-    return None
-
-
-def _save_claude_models_cache(exe: str, models: list[dict[str, Any]]) -> None:
-    try:
-        payload = {"exe": exe, "stamp": _exe_stamp(exe), "saved": time.time(), "models": models}
-        _claude_models_cache_file().write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
-    except OSError:
-        pass
 
 
 # Web search sessions pass --permission-prompts none (added in 2.1.259), so a search can
@@ -388,190 +348,321 @@ def claude_code_supports_computer(exe: str | None) -> bool:
     return version is not None and version >= COMPUTER_MIN_VERSION
 
 
-def _claude_code_models(exe: str) -> list[dict[str, Any]]:
-    """Query the installed Claude Code CLI via stream-json `initialize` for its exact
-    curated models, display names, descriptions, and supported effort levels."""
-    global _claude_code_models_cache
-    if _claude_code_models_cache and _claude_code_models_cache[0] == exe:
-        return _claude_code_models_cache[1]
-    cached = _load_claude_models_cache(exe)
-    if cached:
-        _claude_code_models_cache = (exe, cached)
-        return cached
+def claude_family(model: str) -> str:
+    """``"cc:claude-opus-5-5"`` -> ``"opus"``; a bare alias is its own family."""
+    base = split_engine(model)[1].split("@")[0]
+    m = re.match(r"claude-([a-z]+)", base)
+    return m.group(1) if m else base
 
-    discovered: list[dict[str, Any]] = []
-    proc: subprocess.Popen[str] | None = None
+
+def resolve_claude_alias(model: str) -> str:
+    """A bare family name (``"sonnet"``: settings saved by early builds, and the first-run
+    default) as the version the CLI last reported; anything else unchanged."""
+    if model not in CLAUDE_FAMILIES:
+        return model
+    for m in model_store.load(ENGINE_CLAUDE_CODE):
+        if claude_family(m["slug"]) == model:
+            return split_engine(m["slug"])[1]
+    return model
+
+
+def _ask_process(
+    cmd: list[str], messages: list[dict[str, Any]], wanted: set[Any], reply: Any, timeout: float
+) -> dict[Any, Any]:
+    """Write JSON lines to a CLI and collect its answers until every id in `wanted` has
+    one. `reply(message)` gives ``(id, answer)`` or None. Whatever came in time is
+    returned; the process is always ended. No model turn runs."""
+    answers: dict[Any, Any] = {}
+    done = threading.Event()
     try:
         proc = subprocess.Popen(
-            [
-                exe,
-                "-p",
-                "--input-format", "stream-json",
-                "--output-format", "stream-json",
-                "--verbose",
-                "--strict-mcp-config",
-                "--no-session-persistence",
-                "--settings", json.dumps({"disableAllHooks": True}),
-            ],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            **_no_window_kwargs(),
+            cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            text=True, encoding="utf-8", errors="replace", **_no_window_kwargs(),
         )
-        assert proc.stdin and proc.stdout
-        req = json.dumps({
-            "type": "control_request",
-            "request_id": "init-models",
-            "request": {"subtype": "initialize"},
-        })
-        proc.stdin.write(req + "\n")
-        proc.stdin.flush()
+    except (OSError, ValueError):
+        return answers
 
-        raw_models: list[dict[str, Any]] = []
-        done = threading.Event()
-
-        def _read() -> None:
-            try:
-                for line in proc.stdout or []:
-                    line = line.strip()
-                    if not line:
-                        continue
-                    try:
-                        obj = json.loads(line)
-                    except json.JSONDecodeError:
-                        continue
-                    if isinstance(obj, dict) and obj.get("type") == "control_response":
-                        resp = (obj.get("response") or {}).get("response") or {}
-                        items = resp.get("models")
-                        if isinstance(items, list):
-                            raw_models.extend(m for m in items if isinstance(m, dict))
+    def _read() -> None:
+        try:
+            for line in proc.stdout or []:
+                try:
+                    got = reply(json.loads(line))
+                except (ValueError, AttributeError, TypeError):
+                    continue
+                if got and got[0] in wanted:
+                    answers[got[0]] = got[1]
+                    if wanted <= answers.keys():
                         break
-            finally:
-                done.set()
+        finally:
+            done.set()
 
-        threading.Thread(target=_read, daemon=True, name="ClaudeModelsProbe").start()
-        done.wait(timeout=8.0)
-
-        seen: set[str] = set()
-        for m in raw_models:
-            val = str(m.get("value") or "").strip()
-            if not val or val == "default" or m.get("overflow"):
-                continue
-            model_id = str(m.get("resolvedModel") or val).strip()
-            if not model_id or model_id in seen:
-                continue
-            seen.add(model_id)
-            display = str(m.get("displayName") or model_id).strip()
-            desc = str(m.get("description") or "").strip()
-            supports_effort = bool(m.get("supportsEffort"))
-            raw_levels = m.get("supportedEffortLevels") or []
-            efforts = [str(e).strip().lower() for e in raw_levels if str(e).strip()] if supports_effort else []
-            entry: dict[str, Any] = {
-                "slug": f"cc:{model_id}",
-                "label": f"Claude · {display}",
-                "engine": ENGINE_CLAUDE_CODE,
-                "description": desc,
-            }
-            if efforts:
-                entry["efforts"] = efforts
-                entry["defaultEffort"] = QUICK_EFFORT if QUICK_EFFORT in efforts else efforts[0]
-            discovered.append(entry)
-    except Exception:
-        discovered = []
-    finally:
-        if proc is not None:
-            try:
-                proc.kill()
-            except Exception:
-                pass
-
-    if discovered:
-        _claude_code_models_cache = (exe, discovered)
-        _save_claude_models_cache(exe, discovered)
-        return discovered
-
-    return [
-        {
-            "slug": f"cc:{alias}",
-            "label": f"Claude · {name}",
-            "engine": ENGINE_CLAUDE_CODE,
-            "efforts": list(CLAUDE_EFFORTS),
-            "defaultEffort": QUICK_EFFORT,
-        }
-        for alias, name in CLAUDE_CODE_MODELS
-    ]
-
-
-CLAUDE_API_MODELS = [
-    ("claude-opus-5-5", "Claude Opus 5.5"),
-    ("claude-fable-5-2", "Claude Fable 5.2"),
-    ("claude-sonnet-5-5", "Claude Sonnet 5.5"),
-    ("claude-haiku-5-5", "Claude Haiku 5.5"),
-]
-
-# Models that accept the server-side refusal fallback (fallbacks: "default").
-CLAUDE_API_FALLBACK_MODELS = {"claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-2"}
-
-
-def _codex_models() -> list[dict[str, Any]]:
-    cache = Path.home() / ".codex" / "models_cache.json"
+    threading.Thread(target=_read, daemon=True, name="FlitAsk").start()
     try:
-        data = json.loads(cache.read_text(encoding="utf-8"))
-        items = data.get("models", data) if isinstance(data, dict) else data
-        out: list[dict[str, Any]] = []
-        for m in items:
-            if not (isinstance(m, dict) and m.get("slug") and m.get("visibility") == "list"):
+        assert proc.stdin
+        for message in messages:
+            proc.stdin.write(json.dumps(message) + "\n")
+        proc.stdin.flush()
+        done.wait(timeout)
+    except OSError:
+        pass
+    finally:
+        try:
+            proc.kill()
+        except OSError:
+            pass
+    return dict(answers)
+
+
+def _ask_claude(exe: str, requests: list[dict[str, Any]], model: str = "") -> dict[int, dict[str, Any]]:
+    """Control requests to the Claude Code CLI; the answers by position in `requests`."""
+    cmd = [
+        exe, "-p",
+        "--input-format", "stream-json",
+        "--output-format", "stream-json",
+        "--verbose",
+        "--strict-mcp-config",
+        "--no-session-persistence",
+        "--settings", json.dumps({"disableAllHooks": True}),
+    ]
+    if model:
+        cmd += ["--model", model]
+
+    def _reply(msg: dict[str, Any]) -> tuple[int, dict[str, Any]] | None:
+        if msg.get("type") != "control_response":
+            return None
+        response = msg.get("response") or {}
+        return int(response.get("request_id")), response
+
+    messages = [
+        {"type": "control_request", "request_id": str(i), "request": request}
+        for i, request in enumerate(requests)
+    ]
+    return _ask_process(cmd, messages, set(range(len(requests))), _reply, timeout=8.0)
+
+
+def _with_efforts(entry: dict[str, Any], efforts: list[str], default: str = "") -> dict[str, Any]:
+    if efforts:
+        entry["efforts"] = efforts
+        entry["defaultEffort"] = (
+            QUICK_EFFORT if QUICK_EFFORT in efforts else default if default in efforts else efforts[0]
+        )
+    return entry
+
+
+def _listed_claude_models(exe: str) -> list[dict[str, Any]]:
+    """The models the CLI offers in its own picker."""
+    answer = _ask_claude(exe, [{"subtype": "initialize"}]).get(0) or {}
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for m in (answer.get("response") or {}).get("models") or []:
+        value = str(m.get("value") or "").strip()
+        model_id = str(m.get("resolvedModel") or value).strip()
+        if not value or value == "default" or m.get("overflow") or model_id in seen:
+            continue
+        seen.add(model_id)
+        levels = m.get("supportedEffortLevels") if m.get("supportsEffort") else []
+        out.append(_with_efforts(
+            {
+                "slug": f"cc:{model_id}",
+                "label": f"Claude · {str(m.get('displayName') or model_id).strip()}",
+                "engine": ENGINE_CLAUDE_CODE,
+                "description": str(m.get("description") or "").strip(),
+            },
+            [str(e).strip().lower() for e in levels or [] if str(e).strip()],
+        ))
+    return out
+
+
+def claude_display_name(model_id: str) -> str:
+    """``"claude-opus-5-5"`` -> ``"Opus 5.5"``; an id of another shape stays as it is."""
+    m = re.fullmatch(r"claude-([a-z]+)-(\d{1,2}(?:-\d{1,2})*)(?:-\d{8})?", model_id)
+    return f"{m.group(1).capitalize()} {m.group(2).replace('-', '.')}" if m else model_id
+
+
+def _unlisted_claude_model(exe: str, family: str) -> dict[str, Any] | None:
+    """The current model of a family the CLI left out of its list, or None.
+
+    The CLI drops the models it believes the account cannot use, and that belief can be
+    wrong: it hid Opus on an account where ``--model opus`` still answered. So the model
+    stays in the picker, with the CLI's own reason as its hint."""
+    answers = _ask_claude(
+        exe, [{"subtype": "get_settings"}, {"subtype": "set_model", "model": family}], model=family
+    )
+    applied = ((answers.get(0) or {}).get("response") or {}).get("applied") or {}
+    model_id = str(applied.get("model") or "")
+    if not model_id or model_id == family:  # no answer, or a name the CLI does not know
+        return None
+    reason = str((answers.get(1) or {}).get("error") or "").strip()
+    return _with_efforts(
+        {
+            "slug": f"cc:{model_id}",
+            "label": f"Claude · {claude_display_name(model_id)}",
+            "engine": ENGINE_CLAUDE_CODE,
+            "description": f"Claude Code 沒有列出這個模型，可能無法使用{f'：{reason}' if reason else ''}",
+        },
+        list(CLAUDE_EFFORTS),
+    )
+
+
+def claude_code_models(exe: str, refresh: bool = False) -> list[dict[str, Any]]:
+    """What the installed Claude Code CLI can run: its own list, plus the current model of
+    every family it left out (the same CLI lists fewer models at some times than others)."""
+    stamp = f"{exe}|{_exe_stamp(exe)}"  # an update replaces the executable: ask again
+    if not refresh:
+        saved = model_store.load(ENGINE_CLAUDE_CODE, MODEL_LIST_TTL_S, stamp)
+        if saved:
+            return saved
+    before = {claude_family(m["slug"]): m for m in reversed(model_store.load(ENGINE_CLAUDE_CODE))}
+    models = _listed_claude_models(exe)
+    if not models:
+        # The CLI did not answer: what it said last, else the family names it resolves itself.
+        return model_store.load(ENGINE_CLAUDE_CODE) or [
+            {"slug": f"cc:{f}", "label": f"Claude · {f.capitalize()}", "engine": ENGINE_CLAUDE_CODE}
+            for f in CLAUDE_FAMILIES
+        ]
+    listed = {claude_family(m["slug"]) for m in models}
+    missing = [f for f in dict.fromkeys([*CLAUDE_FAMILIES, *before]) if f not in listed]
+    found: dict[str, dict[str, Any] | None] = {}
+    threads = [
+        threading.Thread(
+            target=lambda f=f: found.__setitem__(f, _unlisted_claude_model(exe, f)), daemon=True, name="FlitAskClaude"
+        )
+        for f in missing
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=10)
+    models += [m for m in (found.get(f) or before.get(f) for f in missing) if m]
+
+    def rank(m: dict[str, Any]) -> int:
+        family = claude_family(m["slug"])
+        return CLAUDE_FAMILIES.index(family) if family in CLAUDE_FAMILIES else len(CLAUDE_FAMILIES)
+
+    models.sort(key=rank)  # the same place in the picker (and number key) whoever listed it
+    model_store.save(ENGINE_CLAUDE_CODE, models, stamp)
+    return models
+
+
+def claude_api_connected(api_key: str) -> bool:
+    """A key in Flit's settings, one in the environment, or an `ant auth login` profile."""
+    return bool(
+        (api_key or "").strip()
+        or os.environ.get("ANTHROPIC_API_KEY")
+        or os.environ.get("ANTHROPIC_AUTH_TOKEN")
+        or (Path.home() / ".config" / "anthropic").exists()
+    )
+
+
+def claude_api_models(api_key: str, refresh: bool = False) -> list[dict[str, Any]]:
+    """The active models of the API account (``GET /v1/models``), newest first; none
+    without credentials."""
+    if not claude_api_connected(api_key):
+        return []
+    if not refresh:
+        saved = model_store.load(ENGINE_CLAUDE_API, MODEL_LIST_TTL_S)
+        if saved:
+            return saved
+    out: list[dict[str, Any]] = []
+    try:
+        import anthropic
+
+        key = (api_key or "").strip()
+        options: dict[str, Any] = {"timeout": 10.0, "max_retries": 1}
+        client = anthropic.Anthropic(api_key=key, **options) if key else anthropic.Anthropic(**options)
+        for m in client.models.list(limit=100):
+            # Deprecated models still answer, but new choices should not start on them.
+            if getattr(m, "lifecycle", None) not in (None, "active"):
                 continue
-            efforts = [
-                str(e.get("effort")).strip().lower()
-                for e in (m.get("supported_reasoning_levels") or [])
-                if isinstance(e, dict) and e.get("effort")
-            ]
-            default_eff = str(m.get("default_reasoning_level") or "").strip().lower()
-            entry: dict[str, Any] = {
-                "slug": f"codex:{m['slug']}",
-                "label": f"Codex · {m.get('display_name') or m['slug']}",
+            effort = getattr(getattr(m, "capabilities", None), "effort", None)
+            entry = {
+                "slug": f"capi:{m.id}",
+                "label": f"API · {m.display_name or m.id}",
+                "engine": ENGINE_CLAUDE_API,
+                "maxTokens": int(getattr(m, "max_tokens", None) or 0),
+            }
+            out.append(_with_efforts(
+                entry, [e for e in CLAUDE_EFFORTS if getattr(getattr(effort, e, None), "supported", False)]
+            ))
+    except Exception as exc:  # no network, a rejected key, the package missing
+        log.info("claude api model list failed: %s", type(exc).__name__)
+        out = []
+    if not out:
+        return model_store.load(ENGINE_CLAUDE_API)
+    model_store.save(ENGINE_CLAUDE_API, out)
+    return out
+
+
+def claude_api_limits(model: str) -> tuple[bool, int]:
+    """(takes an effort level, its max_tokens or 0) as the account's list says; a model
+    that is not in it is assumed to take one."""
+    for m in model_store.load(ENGINE_CLAUDE_API):
+        if m["slug"] == f"capi:{model}":
+            return bool(m.get("efforts")), int(m.get("maxTokens") or 0)
+    return True, 0
+
+
+def _ask_codex(exe: str, methods: list[str]) -> dict[str, Any]:
+    """Results of Codex app-server calls by method name; a failed call is left out."""
+    ids = {i + 2: method for i, method in enumerate(methods)}
+
+    def _reply(msg: dict[str, Any]) -> tuple[int, Any] | None:
+        return (msg["id"], msg.get("result")) if msg.get("id") in ids else None
+
+    messages: list[dict[str, Any]] = [
+        {"jsonrpc": "2.0", "id": 1, "method": "initialize",
+         "params": {"clientInfo": {"name": "flit", "version": "2.0"}}},
+        {"jsonrpc": "2.0", "method": "initialized", "params": {}},
+        *({"jsonrpc": "2.0", "id": i, "method": method, "params": {}} for i, method in ids.items()),
+    ]
+    answers = _ask_process([exe, "app-server"], messages, set(ids), _reply, timeout=12.0)
+    return {ids[i]: result for i, result in answers.items() if isinstance(result, dict)}
+
+
+def codex_models(exe: str, refresh: bool = False) -> list[dict[str, Any]]:
+    """The models Codex offers this account (app-server ``model/list``)."""
+    stamp = f"{exe}|{_exe_stamp(exe)}"
+    if not refresh:
+        saved = model_store.load(ENGINE_CODEX, MODEL_LIST_TTL_S, stamp)
+        if saved:
+            return saved
+    out: list[dict[str, Any]] = []
+    for m in (_ask_codex(exe, ["model/list"]).get("model/list") or {}).get("data") or []:
+        model = str(m.get("model") or m.get("id") or "")
+        if not model or m.get("hidden"):
+            continue
+        levels = [str(e.get("reasoningEffort") or "").lower() for e in m.get("supportedReasoningEfforts") or []]
+        out.append(_with_efforts(
+            {
+                "slug": f"codex:{model}",
+                "label": f"Codex · {m.get('displayName') or model}",
                 "engine": ENGINE_CODEX,
                 "description": str(m.get("description") or "").strip(),
-            }
-            if efforts:
-                entry["efforts"] = efforts
-                entry["defaultEffort"] = (
-                    QUICK_EFFORT if QUICK_EFFORT in efforts else (default_eff if default_eff in efforts else efforts[0])
-                )
-            out.append(entry)
-        if out:
-            return out
-    except Exception:
-        pass
-    return [{
-        "slug": "codex:gpt-6-luna",
-        "label": "Codex · GPT-6-Luna",
-        "engine": ENGINE_CODEX,
-        "efforts": ["low", "medium", "high", "xhigh"],
-        "defaultEffort": QUICK_EFFORT,
-    }]
+            },
+            [e for e in levels if e],
+            str(m.get("defaultReasoningEffort") or "").lower(),
+        ))
+    if not out:
+        return model_store.load(ENGINE_CODEX)
+    model_store.save(ENGINE_CODEX, out, stamp)
+    return out
 
 
-# Shown before a key is set; with a key the live model list replaces it.
-GEMINI_API_FALLBACK_MODELS = [
-    ("gemini-2.5-flash", "Gemini 2.5 Flash"),
-    ("gemini-2.5-pro", "Gemini 2.5 Pro"),
-    ("gemini-2.5-flash-lite", "Gemini 2.5 Flash-Lite"),
-]
-_gemini_models_cache: dict[str, list[tuple[str, str]]] = {}
+def _version_key(model_id: str) -> list[Any]:
+    """Sorts ``gemini-10`` after ``gemini-9``."""
+    return [(1, float(p), "") if re.fullmatch(r"[\d.]*\d[\d.]*", p) and p.count(".") < 2 else (0, 0.0, p)
+            for p in model_id.split("-")]
 
 
-def gemini_api_models(api_key: str) -> list[tuple[str, str]]:
-    """Text models the key can call (``models.list``), newest first; fallback list otherwise."""
+def gemini_api_models(api_key: str, refresh: bool = False) -> list[dict[str, Any]]:
+    """Text models the key can call (``models.list``), newest first; none without a key."""
     key = (api_key or "").strip()
     if not key:
-        return GEMINI_API_FALLBACK_MODELS
-    if key in _gemini_models_cache:
-        return _gemini_models_cache[key]
+        return []
+    if not refresh:
+        saved = model_store.load(ENGINE_GEMINI_API, MODEL_LIST_TTL_S)
+        if saved:
+            return saved
     import urllib.request
 
     try:
@@ -581,8 +672,9 @@ def gemini_api_models(api_key: str) -> list[tuple[str, str]]:
         )
         with urllib.request.urlopen(req, timeout=6) as resp:
             data = json.loads(resp.read().decode("utf-8"))
-    except Exception:
-        return GEMINI_API_FALLBACK_MODELS
+    except Exception as exc:
+        log.info("gemini api model list failed: %s", type(exc).__name__)
+        data = {}
     found: list[tuple[str, str]] = []
     skip = ("embedding", "image", "tts", "audio", "live", "aqa", "learnlm", "gemma", "computer-use", "robotics")
     for m in data.get("models") or []:
@@ -595,56 +687,60 @@ def gemini_api_models(api_key: str) -> list[tuple[str, str]]:
             continue  # dated snapshots / experiments clutter the list
         found.append((mid, str(m.get("displayName") or mid)))
     if not found:
-        return GEMINI_API_FALLBACK_MODELS
-    found.sort(key=lambda t: t[0], reverse=True)
-    _gemini_models_cache[key] = found[:8]
-    return _gemini_models_cache[key]
+        return model_store.load(ENGINE_GEMINI_API)
+    found.sort(key=lambda t: _version_key(t[0]), reverse=True)
+    out = [
+        {"slug": f"gapi:{mid}", "label": f"API · {name}", "engine": ENGINE_GEMINI_API} for mid, name in found[:8]
+    ]
+    model_store.save(ENGINE_GEMINI_API, out)
+    return out
 
 
-def fallback_model() -> str | None:
-    """A model for a machine without the agy CLI: Claude Code, else Codex, else None.
-    API engines need a key first, so a fresh install never lands on them."""
-    if find_claude_executable():
-        return "cc:sonnet"  # alias: maps onto the current Sonnet (CLAUDE_CODE_LEGACY_ALIASES)
-    if find_codex_executable():
-        models = _codex_models()
-        return str(models[0]["slug"]) if models else None
-    return None
+def pick_default_model(models: list[dict[str, Any]]) -> str:
+    """The model a fresh install starts with, chosen from what the engines reported:
+    agy's lightest Gemini at low effort (agy lists its strongest first), else Claude
+    Code's Sonnet, else the first model there is."""
+    agy = [m for m in models if (m.get("engine") or ENGINE_AGY) == ENGINE_AGY]
+    light = [m for m in agy if re.match(r"gemini\b.*\(low\)$", str(m.get("label") or "").strip(), re.I)]
+    sonnet = [m for m in models if m.get("engine") == ENGINE_CLAUDE_CODE and claude_family(m["slug"]) == "sonnet"]
+    for choice in (light[-1:], agy[:1], sonnet[:1], models[:1]):
+        if choice:
+            return str(choice[0]["slug"])
+    return ""
 
 
-def extra_models(gemini_api_key: str = "") -> list[dict[str, Any]]:
+def saved_models(gemini_api_key: str = "", anthropic_api_key: str = "", agy: bool = True) -> list[dict[str, Any]]:
+    """What the usable engines last reported, without asking any of them."""
+    usable = {
+        ENGINE_AGY: agy,
+        ENGINE_CLAUDE_CODE: bool(find_claude_executable()),
+        ENGINE_CODEX: bool(find_codex_executable()),
+        ENGINE_GEMINI_API: bool((gemini_api_key or "").strip()),
+        ENGINE_CLAUDE_API: claude_api_connected(anthropic_api_key),
+    }
+    return [m for engine, ok in usable.items() if ok for m in model_store.load(engine)]
+
+
+def extra_models(
+    gemini_api_key: str = "", anthropic_api_key: str = "", refresh: bool = False
+) -> list[dict[str, Any]]:
     """Model entries for the non-agy engines that are usable on this machine."""
     models: list[dict[str, Any]] = []
-    cc_efforts_by_id: dict[str, list[str]] = {}
     claude_exe = find_claude_executable()
     if claude_exe:
-        cc_models = _claude_code_models(claude_exe)
         # The page offers the 網路搜尋 / 操作電腦 switches only where the installed CLI
         # can do them.
         searchable = claude_code_supports_web_search(claude_exe)
         computer = claude_code_supports_computer(claude_exe)
-        models += [{**m, "webSearch": searchable, "computerAccess": computer} for m in cc_models]
-        for m in cc_models:
-            mid = str(m.get("slug") or "").removeprefix("cc:")
-            if mid:
-                cc_efforts_by_id[mid] = list(m.get("efforts") or [])
-    if find_codex_executable():
-        models += _codex_models()
-    models += [
-        {"slug": f"gapi:{mid}", "label": f"API · {name}", "engine": ENGINE_GEMINI_API}
-        for mid, name in gemini_api_models(gemini_api_key)
-    ]
-    for mid, name in CLAUDE_API_MODELS:
-        efforts = cc_efforts_by_id.get(mid, list(CLAUDE_EFFORTS))
-        entry: dict[str, Any] = {
-            "slug": f"capi:{mid}",
-            "label": f"API · {name}",
-            "engine": ENGINE_CLAUDE_API,
-        }
-        if efforts:
-            entry["efforts"] = efforts
-            entry["defaultEffort"] = QUICK_EFFORT if QUICK_EFFORT in efforts else efforts[0]
-        models.append(entry)
+        models += [
+            {**m, "webSearch": searchable, "computerAccess": computer}
+            for m in claude_code_models(claude_exe, refresh)
+        ]
+    codex_exe = find_codex_executable()
+    if codex_exe:
+        models += codex_models(codex_exe, refresh)
+    models += gemini_api_models(gemini_api_key, refresh)
+    models += claude_api_models(anthropic_api_key, refresh)
     return models
 
 
@@ -932,52 +1028,12 @@ def codex_quota() -> dict[str, Any]:
     exe = find_codex_executable()
     if not exe:
         return _group(ENGINE_CODEX, "Codex", "disconnected", [], "找不到 Codex")
-    try:
-        proc = subprocess.Popen(
-            [exe, "app-server"],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-            text=True, encoding="utf-8", errors="replace", **_no_window_kwargs(),
-        )
-    except Exception as exc:
-        return _group(ENGINE_CODEX, "Codex", "disconnected", [], str(exc))
-    results: dict[int, Any] = {}
-
-    def _reader() -> None:
-        for line in proc.stdout or []:
-            try:
-                msg = json.loads(line)
-            except Exception:
-                continue
-            if isinstance(msg, dict) and msg.get("id") in (2, 3):
-                results[msg["id"]] = msg.get("result") or {"error": msg.get("error")}
-
-    threading.Thread(target=_reader, daemon=True, name="CodexQuota").start()
-    try:
-        assert proc.stdin
-        def send(obj: dict[str, Any]) -> None:
-            proc.stdin.write(json.dumps(obj) + "\n")
-            proc.stdin.flush()
-        send({"jsonrpc": "2.0", "id": 1, "method": "initialize",
-              "params": {"clientInfo": {"name": "flit", "version": "2.0"}}})
-        send({"jsonrpc": "2.0", "method": "initialized", "params": {}})
-        send({"jsonrpc": "2.0", "id": 2, "method": "account/rateLimits/read", "params": {}})
-        send({"jsonrpc": "2.0", "id": 3, "method": "account/read", "params": {}})
-        deadline = time.monotonic() + 12
-        while time.monotonic() < deadline and not (2 in results and 3 in results):
-            time.sleep(0.1)
-    except Exception:
-        pass
-    finally:
-        try:
-            proc.kill()
-        except Exception:
-            pass
-
-    account = (results.get(3) or {}).get("account") if isinstance(results.get(3), dict) else None
+    answers = _ask_codex(exe, ["account/rateLimits/read", "account/read"])
+    account = (answers.get("account/read") or {}).get("account")
     if not account:
         return _group(ENGINE_CODEX, "Codex", "disconnected", [], "尚未登入 Codex")
     plan = str(account.get("planType") or "")
-    limits = (results.get(2) or {}).get("rateLimits") or {}
+    limits = (answers.get("account/rateLimits/read") or {}).get("rateLimits") or {}
     buckets = []
     for key in ("primary", "secondary"):
         win = limits.get(key)
@@ -1077,10 +1133,7 @@ def claude_code_quota() -> dict[str, Any]:
 
 
 def claude_api_quota(api_key: str) -> dict[str, Any]:
-    has_key = bool((api_key or "").strip() or os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN"))
-    if not has_key:
-        has_key = (Path.home() / ".config" / "anthropic").exists()
-    if not has_key:
+    if not claude_api_connected(api_key):
         return _group(ENGINE_CLAUDE_API, "Claude API", "disconnected", [], "未設定 API Key")
     return _group(ENGINE_CLAUDE_API, "Claude API", "payg", [], "按用量計費，沒有固定額度")
 

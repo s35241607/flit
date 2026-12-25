@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { ref } from 'vue'
 import { Check, Copy, Wrench } from 'lucide-vue-next'
+import { useCopied } from '../composables/useCopied'
 import type { LocalToolResult } from '../types'
 
 defineProps<{
@@ -11,14 +11,11 @@ const emit = defineEmits<{
   (e: 'copy', text: string): void
 }>()
 
-const copiedIdx = ref<number | null>(null)
+const { copied: copiedIdx, mark: markCopied } = useCopied<number>()
 
 function handleCopy(idx: number, val: string) {
   emit('copy', val)
-  copiedIdx.value = idx
-  window.setTimeout(() => {
-    if (copiedIdx.value === idx) copiedIdx.value = null
-  }, 1500)
+  markCopied(idx)
 }
 </script>
 
@@ -26,7 +23,7 @@ function handleCopy(idx: number, val: string) {
   <div class="tool-card">
     <div class="tool-head">
       <div class="tool-head-left">
-        <span class="tool-badge-icon"><Wrench :size="12" /></span>
+        <span class="icon-badge"><Wrench :size="12" /></span>
         <span class="tool-title">{{ result.title }}</span>
         <span v-if="result.subtitle" class="tool-sub">{{ result.subtitle }}</span>
       </div>
@@ -95,18 +92,6 @@ function handleCopy(idx: number, val: string) {
   align-items: center;
   gap: 7px;
   min-width: 0;
-}
-
-.tool-badge-icon {
-  width: 20px;
-  height: 20px;
-  border-radius: 6px;
-  background: var(--skin-accent-soft);
-  color: var(--skin-accent);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
 }
 
 .tool-title {

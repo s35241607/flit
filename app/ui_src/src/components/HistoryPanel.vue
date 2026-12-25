@@ -4,6 +4,7 @@ import { Check, Download, Search, SquarePen, Trash2 } from 'lucide-vue-next'
 import type { HistoryRow, HistoryTurn, Preset } from '../types'
 import { glideStyle, useGlide } from '../composables/useGlide'
 import { callApi } from '../utils/bridge'
+import { fullMotion, zoomOf } from '../utils/dom'
 import PresetIcon from './PresetIcon.vue'
 
 const props = defineProps<{
@@ -40,15 +41,11 @@ let sheenTimer = 0
 let sheen: Animation | null = null
 const SHEEN_SETTLE_MS = 110
 
-function fullMotion(): boolean {
-  return document.documentElement.dataset.motion === 'full'
-}
-
 function trackGlow(e: PointerEvent | MouseEvent) {
   const list = listEl.value
   if (!list || !fullMotion() || ('pointerType' in e && e.pointerType === 'touch')) return
   const r = list.getBoundingClientRect()
-  const z = list.offsetWidth ? r.width / list.offsetWidth : 1
+  const z = zoomOf(list, r)
   glowX = (e.clientX - r.left) / z + list.scrollLeft - glide.x
   if (glowFrame) return
   glowFrame = requestAnimationFrame(() => {
@@ -317,8 +314,8 @@ function handleListKeys(e: KeyboardEvent) {
   cursor: pointer;
   flex-shrink: 0;
   transition:
-    background 0.13s ease,
-    color 0.13s ease;
+    background var(--dur-fast) ease,
+    color var(--dur-fast) ease;
 }
 
 .hp-head-btn:hover {
@@ -351,8 +348,8 @@ function handleListKeys(e: KeyboardEvent) {
   font-size: 12.5px;
   outline: none;
   transition:
-    background 0.13s ease,
-    border-color 0.13s ease;
+    background var(--dur-fast) ease,
+    border-color var(--dur-fast) ease;
 }
 
 .hp-search input:focus {
@@ -443,7 +440,7 @@ html[data-motion='full'] .hp-row:hover:not(:focus-visible):not(.active) {
     color-mix(in oklab, var(--skin-accent) 40%, transparent),
     transparent
   );
-  transition: transform 140ms var(--ease-out);
+  transition: transform var(--dur-fast) var(--ease-out);
   pointer-events: none;
 }
 
@@ -454,7 +451,7 @@ html[data-motion='full'] .hp-row:hover:not(:focus-visible):not(.active) {
   background: linear-gradient(
     105deg,
     transparent 30%,
-    color-mix(in srgb, var(--beam-head) 30%, transparent) 50%,
+    color-mix(in srgb, var(--sheen) 30%, transparent) 50%,
     transparent 70%
   );
   pointer-events: none;

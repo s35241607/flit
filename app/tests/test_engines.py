@@ -1,11 +1,17 @@
 from __future__ import annotations
 
 import json
+import os
+import re
+import sys
+import time
+from pathlib import Path
 from typing import Any
 
 import pytest
 
 import engines
+import model_store
 
 
 @pytest.mark.parametrize(
@@ -27,6 +33,7 @@ def test_split_effort() -> None:
     assert engines.split_effort("claude-opus-5-5@high") == ("claude-opus-5-5", "high")
     assert engines.split_effort("claude-sonnet-5-5")[1] == engines.QUICK_EFFORT
     # Legacy short aliases map to full model ids; the effort suffix is kept.
+    model_store.save(engines.ENGINE_CLAUDE_CODE, [_cc("claude-opus-9")])
     base, effort = engines.split_effort("opus@max")
     assert base.startswith("claude-") and effort == "max"
 
@@ -231,33 +238,153 @@ def test_no_window_kwargs_hide_the_console() -> None:
     assert kw["creationflags"] and kw["startupinfo"].wShowWindow == 0
 
 
-def test_claude_models_cache_skips_the_cli_for_a_day(tmp_path, monkeypatch) -> None:
-    import engines
+# ---- model lists: asked from each engine, never written into Flit ------------------------
 
+def _cc(model: str, **extra: object) -> dict[str, object]:
+    return {"slug": f"cc:{model}", "label": f"Claude · {model}", "engine": engines.ENGINE_CLAUDE_CODE, **extra}
+
+
+def _fake_claude(monkeypatch: pytest.MonkeyPatch, listed: list[str], aliases: dict[str, str]) -> list[str]:
+    """A CLI that lists `listed` and resolves `aliases`; returns the log of what it was asked."""
+    asked: list[str] = []
+
+    def ask(exe: str, requests: list[dict[str, object]], model: str = "") -> dict[int, dict[str, object]]:
+        asked.append(model or "list")
+        if not model:
+            models = [{"value": m, "resolvedModel": m, "displayName": m} for m in listed]
+            return {0: {"response": {"models": models}}} if listed else {}
+        return {
+            0: {"response": {"applied": {"model": aliases.get(model, model)}}},
+            1: {"subtype": "error", "error": "requires a plan"},
+        }
+
+    monkeypatch.setattr(engines, "_ask_claude", ask)
+    return asked
+
+
+def test_a_family_the_cli_leaves_out_is_resolved_by_the_cli(tmp_path, monkeypatch) -> None:
+    _fake_claude(
+        monkeypatch, ["claude-novel-1", "claude-sonnet-9", "claude-haiku-9"], {"opus": "claude-opus-9-1"}
+    )
+    out = engines.claude_code_models(str(tmp_path / "claude.exe"))
+    # Fixed family order, an unknown family last; "fable" is not known to this CLI.
+    assert [m["slug"] for m in out] == [
+        "cc:claude-opus-9-1", "cc:claude-sonnet-9", "cc:claude-haiku-9", "cc:claude-novel-1",
+    ]
+    assert out[0]["label"] == "Claude · Opus 9.1"
+    assert "requires a plan" in out[0]["description"]
+    assert engines.resolve_claude_alias("opus") == "claude-opus-9-1"
+    assert engines.split_effort("opus@max") == ("claude-opus-9-1", "max")
+    assert engines.resolve_claude_alias("fable") == "fable"  # left to the CLI
+
+
+def test_claude_models_are_asked_once_a_day_or_on_refresh(tmp_path, monkeypatch) -> None:
     exe = tmp_path / "claude.exe"
     exe.write_text("x")
-    models = [{"slug": "cc:claude-test", "label": "Claude · Test", "engine": "claude-code"}]
-    monkeypatch.setattr(engines, "_claude_code_models_cache", None)
-    engines._save_claude_models_cache(str(exe), models)
-    assert engines._load_claude_models_cache(str(exe)) == models
-    # The CLI is never started on a cache hit.
-    monkeypatch.setattr(engines.subprocess, "Popen", lambda *a, **k: (_ for _ in ()).throw(AssertionError("spawned")))
-    assert engines._claude_code_models(str(exe)) == models
+    every = [f"claude-{f}-9" for f in engines.CLAUDE_FAMILIES]
+    asked = _fake_claude(monkeypatch, every, {})
+    engines.claude_code_models(str(exe))
+    engines.claude_code_models(str(exe))
+    assert asked == ["list"]
+    engines.claude_code_models(str(exe), refresh=True)
+    assert asked == ["list"] * 2
+    os.utime(exe, (1_000_000, 1_000_000))  # an update replaces the executable
+    engines.claude_code_models(str(exe))
+    assert asked == ["list"] * 3
+    now = time.time()
+    monkeypatch.setattr(model_store.time, "time", lambda: now + engines.MODEL_LIST_TTL_S + 60)
+    engines.claude_code_models(str(exe))
+    assert asked == ["list"] * 4
 
 
-def test_claude_models_cache_expires_and_follows_updates(tmp_path, monkeypatch) -> None:
-    import os
-    import engines
+def test_a_silent_cli_keeps_the_last_list(tmp_path, monkeypatch) -> None:
+    exe = str(tmp_path / "claude.exe")
+    _fake_claude(monkeypatch, [], {})
+    # Never answered: the family names, which the CLI resolves itself.
+    assert [m["slug"] for m in engines.claude_code_models(exe)] == [f"cc:{f}" for f in engines.CLAUDE_FAMILIES]
+    model_store.save(engines.ENGINE_CLAUDE_CODE, [_cc("claude-opus-9")])
+    assert [m["slug"] for m in engines.claude_code_models(exe, refresh=True)] == ["cc:claude-opus-9"]
 
-    exe = tmp_path / "claude.exe"
-    exe.write_text("x")
-    models = [{"slug": "cc:claude-test"}]
-    engines._save_claude_models_cache(str(exe), models)
-    # An update replaces the executable: its mtime changes.
-    os.utime(exe, (1_000_000, 1_000_000))
-    assert engines._load_claude_models_cache(str(exe)) is None
-    engines._save_claude_models_cache(str(exe), models)
-    real_time = engines.time.time
-    monkeypatch.setattr(engines.time, "time", lambda: real_time() + engines.CLAUDE_MODELS_CACHE_TTL_S + 1)
-    assert engines._load_claude_models_cache(str(exe)) is None
-    assert engines._load_claude_models_cache(str(tmp_path / "other.exe")) is None
+
+def test_codex_models_come_from_its_app_server(tmp_path, monkeypatch) -> None:
+    answer = {"model/list": {"data": [
+        {"model": "gpt-9", "displayName": "GPT-9", "defaultReasoningEffort": "medium",
+         "supportedReasoningEfforts": [{"reasoningEffort": "medium"}, {"reasoningEffort": "high"}]},
+        {"model": "gpt-secret", "hidden": True},
+    ]}}
+    monkeypatch.setattr(engines, "_ask_codex", lambda exe, methods: answer)
+    exe = str(tmp_path / "codex.exe")
+    out = engines.codex_models(exe)
+    assert [m["slug"] for m in out] == ["codex:gpt-9"]
+    assert out[0]["defaultEffort"] == "medium"
+    monkeypatch.setattr(engines, "_ask_codex", lambda exe, methods: {})
+    assert engines.codex_models(exe, refresh=True) == out
+
+
+def test_claude_api_models_and_their_limits(tmp_path, monkeypatch) -> None:
+    from types import SimpleNamespace as NS
+
+    on, off = NS(supported=True), NS(supported=False)
+    listed = [
+        NS(id="claude-opus-9", display_name="Claude Opus 9", lifecycle="active", max_tokens=128000,
+           capabilities=NS(effort=NS(low=on, medium=on, high=on, xhigh=off, max=on))),
+        NS(id="claude-haiku-9", display_name="Claude Haiku 9", max_tokens=32000, capabilities=None),
+        NS(id="claude-opus-8", display_name="Claude Opus 8", lifecycle="deprecated", capabilities=None),
+    ]
+    client = NS(models=NS(list=lambda limit: iter(listed)))
+    monkeypatch.setitem(sys.modules, "anthropic", NS(Anthropic=lambda **kw: client))
+    out = engines.claude_api_models("sk-test")
+    assert [m["slug"] for m in out] == ["capi:claude-opus-9", "capi:claude-haiku-9"]
+    assert out[0]["efforts"] == ["low", "medium", "high", "max"]
+    assert engines.claude_api_limits("claude-haiku-9") == (False, 32000)
+    assert engines.claude_api_limits("not-listed") == (True, 0)
+    # The key itself is never written with the list.
+    assert "sk-test" not in (model_store._path()).read_text(encoding="utf-8")
+    monkeypatch.setattr(engines, "claude_api_connected", lambda key: False)
+    assert engines.claude_api_models("") == []
+
+
+def test_gemini_versions_sort_as_numbers() -> None:
+    ids = ["gemini-9-pro", "gemini-10-pro", "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-flash"]
+    assert sorted(ids, key=engines._version_key, reverse=True)[:3] == [
+        "gemini-10-pro", "gemini-9-pro", "gemini-2.5-flash-lite",
+    ]
+
+
+def test_default_model_is_picked_from_what_is_there() -> None:
+    agy = [
+        {"slug": "a", "label": "Gemini Big (Low)"}, {"slug": "b", "label": "Gemini Small (High)"},
+        {"slug": "c", "label": "Gemini Small (Low)"}, {"slug": "d", "label": "Claude X (Low)"},
+    ]
+    cc = [_cc("claude-opus-9"), _cc("claude-sonnet-9")]
+    assert engines.pick_default_model([*agy, *cc]) == "c"
+    assert engines.pick_default_model(cc) == "cc:claude-sonnet-9"
+    assert engines.pick_default_model([{"slug": "codex:x", "label": "X", "engine": "codex"}]) == "codex:x"
+    assert engines.pick_default_model([]) == ""
+
+
+def test_no_model_version_is_written_into_flit() -> None:
+    """Every list is dynamic: a model name in the source would go stale. Comments and
+    docstrings may give examples; tests may too."""
+    import io
+    import tokenize
+
+    app = Path(engines.__file__).parent
+    name = re.compile(r"(claude|gemini|gpt)-(\w+-)?\d|\b(opus|sonnet|haiku|fable|gemini|gpt)[ -]\d", re.I)
+    bad: list[str] = []
+    for path in app.glob("*.py"):
+        line_start = True
+        for tok in tokenize.generate_tokens(io.StringIO(path.read_text(encoding="utf-8")).readline):
+            if tok.type == tokenize.STRING and not line_start and name.search(tok.string):
+                bad.append(f"{path.name}:{tok.start[0]}")
+            if tok.type not in (tokenize.COMMENT, tokenize.NL):
+                line_start = tok.type in (tokenize.NEWLINE, tokenize.INDENT, tokenize.DEDENT)
+    for path in (app / "ui_src" / "src").rglob("*"):
+        if path.suffix not in (".ts", ".vue") or "__tests__" in path.parts:
+            continue
+        for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            code = re.sub(r"(^\s*(//|/?\*|<!--).*)|(\s//.*)", "", line)
+            if name.search(code):
+                bad.append(f"{path.name}:{n}")
+    assert not bad, bad
+

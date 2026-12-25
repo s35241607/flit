@@ -10,6 +10,12 @@ from ctypes import wintypes
 from typing import Any, Callable
 
 from hotkey import (
+    HWND_TOPMOST,
+    SWP_NOACTIVATE,
+    SWP_NOMOVE,
+    SWP_NOSIZE,
+    SWP_NOZORDER,
+    SWP_SHOWWINDOW,
     apply_window_chrome,
     begin_caption_drag,
     force_foreground,
@@ -212,12 +218,6 @@ _msimg32.AlphaBlend.restype = wintypes.BOOL
 SW_HIDE = 0
 SW_SHOWNOACTIVATE = 4
 SPI_GETCLIENTAREAANIMATION = 0x1042
-HWND_TOPMOST = -1
-SWP_NOSIZE = 0x0001
-SWP_NOMOVE = 0x0002
-SWP_NOZORDER = 0x0004
-SWP_NOACTIVATE = 0x0010
-SWP_SHOWWINDOW = 0x0040
 SWP_NOCOPYBITS = 0x0100
 SWP_NOOWNERZORDER = 0x0200
 SRCCOPY = 0x00CC0020
@@ -1006,7 +1006,7 @@ SKIN_PALETTES: dict[str, dict[str, Any]] = {
         "hover": "#253044",
         "border": "#2B364B",
         "text": "#EEF2F8",
-        "muted": "#8A98B0",
+        "muted": "#9AA7BD",
         "accent": "#60A5FA",
         "accent_bg": "#1B2C44",
         "accent_fg": "#0B0E14",
@@ -1019,7 +1019,7 @@ SKIN_PALETTES: dict[str, dict[str, Any]] = {
         "hover": "#35243D",
         "border": "#462E50",
         "text": "#FAF0F6",
-        "muted": "#B597AC",
+        "muted": "#BFA3B6",
         "accent": "#F472B6",
         "accent_bg": "#3A1E33",
         "accent_fg": "#1B0D17",
@@ -1032,7 +1032,7 @@ SKIN_PALETTES: dict[str, dict[str, Any]] = {
         "hover": "#21213D",
         "border": "#1F5D6B",
         "text": "#EEF9FF",
-        "muted": "#849FBC",
+        "muted": "#8EA7C4",
         "accent": "#00F0FF",
         "accent_bg": "#10323F",
         "accent_fg": "#050A10",
@@ -1045,7 +1045,7 @@ SKIN_PALETTES: dict[str, dict[str, Any]] = {
         "hover": "#26362E",
         "border": "#2E4338",
         "text": "#ECF5EF",
-        "muted": "#8FA998",
+        "muted": "#98B3A1",
         "accent": "#4ADE80",
         "accent_bg": "#193424",
         "accent_fg": "#07140B",
@@ -1058,7 +1058,7 @@ SKIN_PALETTES: dict[str, dict[str, Any]] = {
         "hover": "#362B24",
         "border": "#4A3A30",
         "text": "#F7EFE8",
-        "muted": "#B49E8E",
+        "muted": "#BFA999",
         "accent": "#F59E0B",
         "accent_bg": "#3A2A15",
         "accent_fg": "#180F05",
@@ -1071,7 +1071,7 @@ SKIN_PALETTES: dict[str, dict[str, Any]] = {
         "hover": "#21314D",
         "border": "#29445C",
         "text": "#ECF8F9",
-        "muted": "#8AA9B8",
+        "muted": "#92B2C0",
         "accent": "#2DD4BF",
         "accent_bg": "#14343B",
         "accent_fg": "#051615",
@@ -1084,7 +1084,7 @@ SKIN_PALETTES: dict[str, dict[str, Any]] = {
         "hover": "#F9DFEA",
         "border": "#F2C6D9",
         "text": "#2C1622",
-        "muted": "#8A6076",
+        "muted": "#754C62",
         "accent": "#EC4899",
         "accent_bg": "#FDE4F0",
         "accent_fg": "#FFFFFF",
@@ -1097,7 +1097,7 @@ SKIN_PALETTES: dict[str, dict[str, Any]] = {
         "hover": "#E2E8F0",
         "border": "#D1D9E6",
         "text": "#111827",
-        "muted": "#64748B",
+        "muted": "#4B5563",
         "accent": "#2563EB",
         "accent_bg": "#DBEAFE",
         "accent_fg": "#FFFFFF",
@@ -1110,7 +1110,7 @@ SKIN_PALETTES: dict[str, dict[str, Any]] = {
         "hover": "#EAE0D0",
         "border": "#DDD0BD",
         "text": "#291E14",
-        "muted": "#806B58",
+        "muted": "#6B5644",
         "accent": "#D97706",
         "accent_bg": "#FEF3C7",
         "accent_fg": "#FFFFFF",
@@ -1123,7 +1123,7 @@ SKIN_PALETTES: dict[str, dict[str, Any]] = {
         "hover": "#D5EFE5",
         "border": "#BCE3D5",
         "text": "#102620",
-        "muted": "#537A6F",
+        "muted": "#43695F",
         "accent": "#0D9488",
         "accent_bg": "#CCFBF1",
         "accent_fg": "#FFFFFF",
@@ -1136,7 +1136,7 @@ SKIN_PALETTES: dict[str, dict[str, Any]] = {
         "hover": "#E3DAFB",
         "border": "#D3C5F8",
         "text": "#1F1636",
-        "muted": "#6B5D8C",
+        "muted": "#5C4E7E",
         "accent": "#7C3AED",
         "accent_bg": "#EDE9FE",
         "accent_fg": "#FFFFFF",
@@ -1149,7 +1149,7 @@ SKIN_PALETTES: dict[str, dict[str, Any]] = {
         "hover": "#FBE0D0",
         "border": "#F5CCB4",
         "text": "#2D180E",
-        "muted": "#8C5E48",
+        "muted": "#7A4F3A",
         "accent": "#EA580C",
         "accent_bg": "#FFEDD5",
         "accent_fg": "#FFFFFF",
@@ -1162,7 +1162,7 @@ SKIN_PALETTES: dict[str, dict[str, Any]] = {
         "hover": "#202020",
         "border": "#2E2E2E",
         "text": "#F5F5F5",
-        "muted": "#9A9A9A",
+        "muted": "#A3A3A3",
         "accent": "#F0F0F0",
         "accent_bg": "#262626",
         "accent_fg": "#000000",
@@ -1175,7 +1175,7 @@ SKIN_PALETTES: dict[str, dict[str, Any]] = {
         "hover": "#13261A",
         "border": "#1F4A22",
         "text": "#B9F6A8",
-        "muted": "#6FB85C",
+        "muted": "#74CF5E",
         "accent": "#4AF626",
         "accent_bg": "#123A12",
         "accent_fg": "#031003",
@@ -1189,7 +1189,7 @@ SKIN_PALETTES: dict[str, dict[str, Any]] = {
         "hover": "#351C25",
         "border": "#4A2733",
         "text": "#F8ECEA",
-        "muted": "#BE97A0",
+        "muted": "#C9A3A8",
         "accent": "#F43F5E",
         "accent_bg": "#3D1520",
         "accent_fg": "#1A0509",
@@ -1202,7 +1202,7 @@ SKIN_PALETTES: dict[str, dict[str, Any]] = {
         "hover": "#E2DACB",
         "border": "#CFC5B4",
         "text": "#1F1C18",
-        "muted": "#6E655B",
+        "muted": "#57504A",
         "accent": "#B42318",
         "accent_bg": "#F3DCD6",
         "accent_fg": "#FFFFFF",
@@ -1216,7 +1216,7 @@ SKIN_PALETTES: dict[str, dict[str, Any]] = {
         "hover": "#E2E2E2",
         "border": "#000000",
         "text": "#000000",
-        "muted": "#3D3D3D",
+        "muted": "#1F1F1F",
         "accent": "#0039B3",
         "accent_bg": "#DCE4F7",
         "accent_fg": "#FFFFFF",
@@ -1230,7 +1230,7 @@ SKIN_PALETTES: dict[str, dict[str, Any]] = {
         "hover": "#DCD5CD",
         "border": "#CBC2B9",
         "text": "#3A3633",
-        "muted": "#7D756E",
+        "muted": "#6B6560",
         "accent": "#566985",
         "accent_bg": "#DFE3EA",
         "accent_fg": "#FFFFFF",
@@ -2936,7 +2936,7 @@ class FloatingSelectionTooltip:
         }
         # Busy text shimmer: a white light on dark skins, the ink colour on light ones.
         rgb["peak"] = rgb["text"] if light else (255, 255, 255)
-        # The beam's head: the accent lifted 40% towards white on dark skins (--beam-head).
+        # The sheen's light: the accent lifted 40% towards white on dark skins (--sheen).
         rgb["head"] = rgb["accent"] if light else mix_rgb(rgb["accent"], (255, 255, 255), 0.40)
         # Text on an accent fill (--skin-accent-fg), and the primary chip under the pointer:
         # the accent lifted on dark skins, deepened on light ones.
@@ -3134,10 +3134,7 @@ class FloatingSelectionTooltip:
     def _place(self, total_w: int, total_h: int) -> tuple[int, int, bool]:
         """Where a window of this size goes: centred above the selection, or below it
         when there is no room; where the user left it once moved; (x, y, above)."""
-        scale = self._dpi_scale
-
-        def sc(v: float) -> int:
-            return max(1, int(round(v * scale)))
+        sc = self._sc
 
         if self._dragging:
             x, y, _w, _h = self._real_rect()  # being moved: grow where it is now
@@ -3493,10 +3490,7 @@ class FloatingSelectionTooltip:
         if mode == "busy":
             self._busy_started = _now()
         self._paint_resources()
-        scale = self._dpi_scale
-
-        def sc(v: float) -> int:
-            return max(1, int(round(v * scale)))
+        sc = self._sc
 
         pad_x = sc(10)
         pad_y = sc(6)
@@ -3538,9 +3532,14 @@ class FloatingSelectionTooltip:
             self._refresh_hover()
         self._sync_cursor(mode == "notice" or self._hover_idx >= 0)
 
+    def _sc(self, v: float) -> int:
+        """Design pixels to whole device pixels, at least one."""
+        return max(1, int(round(v * self._dpi_scale)))
+
     def _result_suffix(self, now: float) -> str:
         if self._streaming:
-            return "生成中" + "." * (int(now / 0.4) % 3 + 1)
+            # The page's words for the same two states (思考中, 回覆中).
+            return ("思考中" if self._pending else "回覆中") + "." * (int(now / 0.4) % 3 + 1)
         if self._result_elapsed is not None:
             return f"{self._result_elapsed:.1f}s"
         return ""
@@ -3590,10 +3589,7 @@ class FloatingSelectionTooltip:
             self._done = {"t0": _now()}  # the run's answer is complete: the beam finishes
         self._result_elapsed = elapsed
         self._paint_resources()
-        scale = self._dpi_scale
-
-        def sc(v: float) -> int:
-            return max(1, int(round(v * scale)))
+        sc = self._sc
 
         work_left = int(self._anchor.get("workLeft", 0))
         work_top = int(self._anchor.get("workTop", 0))
@@ -3616,7 +3612,7 @@ class FloatingSelectionTooltip:
 
         tw = self._text_w
         title_w = tw("label", title) + sc(RESULT_TITLE_DIP + 4)
-        title_w += tw("label", "  生成中...")
+        title_w += tw("label", "  回覆中...")
         # Same anatomy as the Web UI .act-btn: 9px side padding, 12px icon, 5px gap.
         icon_w = sc(12) + sc(5)
 
@@ -3626,7 +3622,7 @@ class FloatingSelectionTooltip:
         copy_w = ghost_w("已複製")
         paste_w = ghost_w("貼回")
         close_w = sc(26)
-        retry_w = ghost_w("重試")
+        retry_w = ghost_w("重新生成")
         switch_w = ghost_w("換動作")
         orig_w = ghost_w("原文")
         cont_w = ghost_w("在主視窗繼續")
@@ -3692,7 +3688,7 @@ class FloatingSelectionTooltip:
         )
         fx = pad
         for kind, label, icon, bw in (
-            ("retry", "重試", "retry", retry_w),
+            ("retry", "重新生成", "retry", retry_w),
             ("switch", "換動作", "switch", switch_w),
             ("orig", "原文", "collapse" if show_orig else "expand", orig_w),
         ):
@@ -3788,9 +3784,7 @@ class FloatingSelectionTooltip:
         self._dpi = dpi
         self._dpi_scale = scale
         self._paint_resources()
-
-        def sc(v: float) -> int:
-            return max(1, int(round(v * scale)))
+        sc = self._sc
 
         fluent = self._font_icon_family == "Segoe Fluent Icons"
         items: list[dict[str, Any]] = []

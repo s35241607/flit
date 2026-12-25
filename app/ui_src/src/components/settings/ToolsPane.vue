@@ -127,7 +127,7 @@ watch(menuCloseTick, () => (showPluginTemplateMenu.value = false))
           :class="{ active: toolsSubTab === 'plugins' }"
           @click="toolsSubTab = 'plugins'"
         >
-          <span>自訂擴充 Plugins</span>
+          <span>自訂擴充</span>
           <span class="subtab-count">{{ draft.customPlugins.length + (externalPlugins?.length || 0) }}</span>
         </button>
       </div>
@@ -313,7 +313,7 @@ watch(menuCloseTick, () => (showPluginTemplateMenu.value = false))
           <textarea
             v-model="selectedPlugin.template"
             rows="3"
-            placeholder="輸入提示詞或文字片段內容，可使用 {{input}}、{{date}}、{{datetime}} 變數..."
+            placeholder="輸入提示詞或文字片段內容，可使用 {{input}}、{{date}}、{{datetime}} 變數…"
           />
         </div>
 
@@ -334,7 +334,7 @@ watch(menuCloseTick, () => (showPluginTemplateMenu.value = false))
         <div class="ext-head">
           <div class="ext-title-row">
             <FileCode2 :size="13" />
-            <span>外部 Plugins 資料夾（支援 .py / .json）</span>
+            <span>外掛資料夾（支援 .py / .json）</span>
           </div>
           <div class="ext-actions">
             <button
@@ -344,7 +344,7 @@ watch(menuCloseTick, () => (showPluginTemplateMenu.value = false))
               @click="handleCreateExamplePlugin"
             >
               <Plus :size="11" />
-              <span>範例 Plugin</span>
+              <span>範例外掛</span>
             </button>
             <button type="button" class="ext-btn" @click="handleOpenPluginsFolder">
               <FolderOpen :size="11" />
@@ -400,7 +400,7 @@ watch(menuCloseTick, () => (showPluginTemplateMenu.value = false))
           </div>
         </div>
         <div v-else class="ext-empty">
-          尚無外部外掛。點擊上方「範例 Plugin」可立即建立示範用的 <code>/sys</code> Python 外掛，或將自寫的 <code>.py</code> / <code>.json</code> 放入資料夾後按「重新載入」。
+          尚無外掛。點擊上方「範例外掛」可立即建立示範用的 <code>/sys</code> Python 外掛，或將自寫的 <code>.py</code> / <code>.json</code> 放入資料夾後按「重新載入」。
         </div>
       </div>
     </div>

@@ -62,8 +62,9 @@ const { families, activeFamily, activeEffort, familyOf, effortOf } =
   useModelFamilies(models, effectiveSlug)
 const following = computed(() => props.followDefault !== undefined && !props.modelValue)
 
+// API stays without models: its list needs a key, and the empty tab says where to put it.
 const tabs = computed(() =>
-  TABS.filter((t) => families.value.some((f) => t.engines.includes(f.engine)))
+  TABS.filter((t) => t.id === 'api' || families.value.some((f) => t.engines.includes(f.engine)))
 )
 const tabOf = (engine: ModelEngine): EngineTab['id'] =>
   TABS.find((t) => t.engines.includes(engine))?.id ?? 'agy'
@@ -94,7 +95,7 @@ const quotaSections = computed<QuotaSection[]>(() => {
   if (!tab.value) return []
   const out: QuotaSection[] = []
   for (const engine of tab.value.engines) {
-    if (!families.value.some((f) => f.engine === engine)) continue
+    if (tab.value.id !== 'api' && !families.value.some((f) => f.engine === engine)) continue
     if (engine === 'agy') {
       const groups = agyGroups(props.quotaGroups)
       if (!groups.length) out.push({ key: 'agy', title: 'Antigravity', group: null })
@@ -121,7 +122,7 @@ const tabQuotaSummary = computed<{
 }>(() => {
   const groups = quotaSections.value.map((s) => s.group).filter((g): g is QuotaGroup => Boolean(g))
   if (!groups.length) {
-    return { pct: null, text: '讀取中', color: 'var(--text-muted)', disconnected: false }
+    return { pct: null, text: '讀取中…', color: 'var(--text-muted)', disconnected: false }
   }
   if (groups.every((g) => g.status === 'disconnected')) {
     return { pct: null, text: '未連接', color: 'var(--danger)', disconnected: true }
@@ -466,7 +467,7 @@ onUnmounted(() => {
           type="button"
           class="mp-icon-btn"
           :disabled="refreshing"
-          title="重新整理額度"
+          title="重新整理模型與額度"
           @click.stop="emit('refresh')"
         >
           <RefreshCw :size="11.5" :class="{ spin: refreshing }" />
@@ -577,7 +578,7 @@ onUnmounted(() => {
               <div
                 class="mp-dots"
                 role="radiogroup"
-                :aria-label="`${f.label} 思考程度`"
+                :aria-label="`${f.label} 思考強度`"
               >
                 <button
                   v-for="(o, idx) in f.options"
@@ -603,7 +604,9 @@ onUnmounted(() => {
           </div>
         </template>
       </template>
-      <div v-else class="mp-empty">尚無可用模型</div>
+      <div v-else class="mp-empty">
+        {{ tab?.id === 'api' ? '到「設定 → 一般」填入 API Key，就會列出可用的模型' : '尚無可用模型' }}
+      </div>
     </div>
 
     <!-- Ultra-Slim Keyboard Shortcut Whisper Footer -->
@@ -674,7 +677,7 @@ onUnmounted(() => {
   white-space: nowrap;
   flex-shrink: 0;
   cursor: pointer;
-  transition: background 0.13s ease, color 0.13s ease;
+  transition: background var(--dur-fast) ease, color var(--dur-fast) ease;
 }
 
 .mp-tab:hover {
@@ -695,7 +698,7 @@ onUnmounted(() => {
   object-fit: contain;
   flex-shrink: 0;
   opacity: 0.78;
-  transition: opacity 0.13s ease;
+  transition: opacity var(--dur-fast) ease;
 }
 
 .mp-tab:hover .mp-sys-icon,
@@ -706,7 +709,7 @@ onUnmounted(() => {
 .mp-brand-logo {
   flex-shrink: 0;
   opacity: 0.72;
-  transition: opacity 0.13s ease, color 0.13s ease;
+  transition: opacity var(--dur-fast) ease, color var(--dur-fast) ease;
 }
 
 .mp-tab.active .mp-brand-logo {
@@ -764,7 +767,7 @@ onUnmounted(() => {
   justify-content: center;
   flex-shrink: 0;
   cursor: pointer;
-  transition: background 0.13s ease, color 0.13s ease;
+  transition: background var(--dur-fast) ease, color var(--dur-fast) ease;
 }
 
 .mp-icon-btn:hover {
@@ -773,7 +776,7 @@ onUnmounted(() => {
 }
 
 .mp-toggle-btn svg {
-  transition: transform 0.15s ease;
+  transition: transform var(--dur-fast) ease;
 }
 
 .mp-toggle-btn.open svg {
@@ -910,7 +913,7 @@ onUnmounted(() => {
   font-size: 11.5px;
   text-align: left;
   cursor: pointer;
-  transition: background 0.13s ease, color 0.13s ease, border-color 0.13s ease;
+  transition: background var(--dur-fast) ease, color var(--dur-fast) ease, border-color var(--dur-fast) ease;
 }
 
 .mp-follow:hover {
@@ -1015,7 +1018,7 @@ onUnmounted(() => {
   font-size: 12.5px;
   font-weight: 500;
   cursor: pointer;
-  transition: background 0.12s ease, color 0.12s ease;
+  transition: background var(--dur-fast) ease, color var(--dur-fast) ease;
 }
 
 .mp-row.highlighted {
@@ -1053,7 +1056,7 @@ html[data-motion='full'] .mp-row.highlighted {
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  transition: background 0.12s ease, color 0.12s ease;
+  transition: background var(--dur-fast) ease, color var(--dur-fast) ease;
 }
 
 .mp-row.highlighted .mp-idx {
@@ -1117,7 +1120,7 @@ html[data-motion='full'] .mp-row.highlighted {
   background: var(--bg-active);
   cursor: pointer;
   flex-shrink: 0;
-  transition: transform 0.13s ease, background 0.13s ease;
+  transition: transform var(--dur-fast) ease, background var(--dur-fast) ease;
 }
 
 .mp-dot-btn:hover {
@@ -1180,13 +1183,4 @@ html[data-motion='full'] .mp-row.highlighted {
   }
 }
 
-.spin {
-  animation: mp-spin 0.9s linear infinite;
-}
-
-@keyframes mp-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
 </style>

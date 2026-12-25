@@ -60,7 +60,7 @@ defineEmits<{ (e: 'pick'): void }>()
   background: var(--bg-elevated);
   overflow: hidden;
   cursor: pointer;
-  transition: border-color 0.14s ease, transform 0.14s ease, box-shadow 0.14s ease;
+  transition: border-color var(--dur-fast) ease, transform var(--dur-fast) ease, box-shadow var(--dur-fast) ease;
 }
 
 .skin-card:hover {

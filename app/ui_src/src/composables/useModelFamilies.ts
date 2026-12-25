@@ -34,18 +34,13 @@ export interface ModelFamily {
 const AGY_EFFORT_RE = /^(.*?)\s*\((minimal|low|medium|high|xhigh|max|ultra)\)\s*$/i
 const ENGINE_PREFIX_RE = /^(Claude Code|Claude|API|Codex) · /
 
-// Slugs saved by earlier builds used bare Claude Code aliases.
-const LEGACY_SLUGS: Record<string, string> = {
-  'cc:sonnet': 'cc:claude-sonnet-5-5',
-  'cc:opus': 'cc:claude-opus-5-5',
-  'cc:haiku': 'cc:claude-haiku-5-5',
-  'cc:fable': 'cc:claude-fable-5-2',
-}
-
-export function normalizeSlug(slug: string): string {
+/** "cc:sonnet" (saved by earlier builds) as the Sonnet in the list; any other slug unchanged. */
+export function resolveAlias(slug: string, models: ModelOption[]): string {
   const [base, effort] = slug.split('@')
-  const mapped = LEGACY_SLUGS[base] ?? base
-  return effort ? `${mapped}@${effort}` : mapped
+  if (!/^cc:[a-z]+$/.test(base) || models.some((m) => m.slug === base)) return slug
+  const current = models.find((m) => m.slug.startsWith(`cc:claude-${base.slice(3)}-`))
+  if (!current) return slug
+  return effort ? `${current.slug}@${effort}` : current.slug
 }
 
 function sortOptions(options: EffortOption[]): EffortOption[] {
@@ -98,7 +93,7 @@ export function useModelFamilies(models: Ref<ModelOption[]>, activeModelSlug: Re
   })
 
   function familyOf(rawSlug: string): ModelFamily | undefined {
-    const slug = normalizeSlug(rawSlug)
+    const slug = resolveAlias(rawSlug, models.value)
     const base = slug.split('@')[0]
     return families.value.find((f) =>
       f.options.some((o) => o.slug === slug || (o.slug.split('@')[0] === base && f.engine !== 'agy'))
@@ -107,7 +102,7 @@ export function useModelFamilies(models: Ref<ModelOption[]>, activeModelSlug: Re
 
   /** Effort currently in use for a slug ("" when the model has none). */
   function effortOf(rawSlug: string): string {
-    const slug = normalizeSlug(rawSlug)
+    const slug = resolveAlias(rawSlug, models.value)
     const fam = familyOf(slug)
     if (!fam) return ''
     if (fam.engine === 'agy') return fam.options.find((o) => o.slug === slug)?.effort ?? ''

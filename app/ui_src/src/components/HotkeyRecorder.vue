@@ -179,7 +179,7 @@ onUnmounted(() => {
   border: 1px solid var(--border-subtle);
   background: var(--bg-elevated);
   cursor: pointer;
-  transition: all 0.15s ease;
+  transition: all var(--dur-fast) ease;
   user-select: none;
 }
 

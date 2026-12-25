@@ -10,6 +10,7 @@ import {
 import CustomSelect from '../CustomSelect.vue'
 import { type SelectionAction } from '../../types'
 import { useSettingsContext } from './context'
+import { zoomOf } from '../../utils/dom'
 
 const { draft, actionPresetOptions } = useSettingsContext()
 
@@ -83,7 +84,7 @@ function toBarPoint(e: PointerEvent): { x: number; y: number } | null {
   const bar = actionBarEl.value
   if (!bar) return null
   const rect = bar.getBoundingClientRect()
-  const scale = bar.offsetWidth ? rect.width / bar.offsetWidth : 1
+  const scale = zoomOf(bar, rect)
   return { x: (e.clientX - rect.left) / scale, y: (e.clientY - rect.top) / scale }
 }
 
@@ -371,7 +372,7 @@ onDeactivated(() => {
         <textarea
           v-model="selectedAction.prompt"
           rows="4"
-          placeholder="告訴 AI 要如何處理反白選取的文字..."
+          placeholder="告訴 AI 要如何處理反白選取的文字…"
         />
       </label>
 

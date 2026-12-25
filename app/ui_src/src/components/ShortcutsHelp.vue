@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { Keyboard, X } from 'lucide-vue-next'
+import { Keyboard } from 'lucide-vue-next'
+import OverlayModal from './OverlayModal.vue'
 
 const props = defineProps<{
   hotkey: string
@@ -101,102 +102,29 @@ const groups = computed<{ title: string; note?: string; rows: Row[] }[]>(() => [
 </script>
 
 <template>
-  <div class="shortcuts-backdrop" @click="emit('close')">
-    <div
-      class="shortcuts-card qc-modal-in"
-      role="dialog"
-      aria-modal="true"
-      aria-label="快捷鍵說明"
-      @click.stop
-    >
-      <header class="sc-head">
-        <Keyboard :size="15" />
-        <span class="sc-title">快捷鍵</span>
-        <button type="button" class="sc-close" title="關閉 (Esc)" aria-label="關閉" @click="emit('close')">
-          <X :size="14" />
-        </button>
-      </header>
-      <div class="sc-body">
-        <section v-for="g in groups" :key="g.title" class="sc-group">
-          <div class="sc-group-title">
-            <span>{{ g.title }}</span>
-            <small v-if="g.note">{{ g.note }}</small>
-          </div>
-          <div v-for="row in g.rows" :key="row.label" class="sc-row">
-            <span class="sc-label">{{ row.label }}</span>
-            <span class="sc-keys">
-              <template v-for="(combo, ci) in row.keys" :key="ci">
-                <span v-if="ci > 0" class="sc-or">/</span>
-                <span v-for="k in combo" :key="k" class="kbd">{{ k }}</span>
-              </template>
-            </span>
-          </div>
-        </section>
-      </div>
+  <OverlayModal title="快捷鍵" label="快捷鍵說明" :width="560" @close="emit('close')">
+    <template #icon><Keyboard :size="15" /></template>
+    <div class="sc-body">
+      <section v-for="g in groups" :key="g.title" class="sc-group">
+        <div class="sc-group-title">
+          <span>{{ g.title }}</span>
+          <small v-if="g.note">{{ g.note }}</small>
+        </div>
+        <div v-for="row in g.rows" :key="row.label" class="sc-row">
+          <span class="sc-label">{{ row.label }}</span>
+          <span class="sc-keys">
+            <template v-for="(combo, ci) in row.keys" :key="ci">
+              <span v-if="ci > 0" class="sc-or">/</span>
+              <span v-for="k in combo" :key="k" class="kbd">{{ k }}</span>
+            </template>
+          </span>
+        </div>
+      </section>
     </div>
-  </div>
+  </OverlayModal>
 </template>
 
 <style scoped>
-.shortcuts-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 3000;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 16px;
-  background: rgba(0, 0, 0, 0.45);
-}
-
-.shortcuts-card {
-  width: min(560px, 100%);
-  max-height: 100%;
-  display: flex;
-  flex-direction: column;
-  border-radius: 14px;
-  background: var(--bg-popover);
-  background-image: var(--grain);
-  border: 1px solid var(--border-subtle);
-  box-shadow: var(--shadow-modal), var(--specular);
-  overflow: hidden;
-}
-
-.sc-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 12px 14px;
-  border-bottom: 1px solid var(--border-subtle);
-  color: var(--skin-accent);
-  flex-shrink: 0;
-}
-
-.sc-title {
-  flex: 1;
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--text-primary);
-}
-
-.sc-close {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 26px;
-  height: 26px;
-  border: none;
-  border-radius: 7px;
-  background: transparent;
-  color: var(--text-muted);
-  cursor: pointer;
-}
-
-.sc-close:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
-}
-
 .sc-body {
   overflow-y: auto;
   padding: 6px 14px 14px;

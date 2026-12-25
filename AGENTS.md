@@ -31,6 +31,7 @@ flit/
     ├── hotkey.py                    # Win32 global hotkeys, clipboard, caret anchor, per-monitor DPI and window placement, paste-back
     ├── inline_text.py               # Toolbar result text: [MAIN]/[ITEM] content kept, cleaned the same way while streaming and when done
     ├── job_guard.py                 # Windows Job Object for 操作電腦 sessions: whole process tree ends with it, no clipboard, process cap
+    ├── model_store.py               # The model list each engine last reported (model_lists.json); no model name is built in
     ├── notices.py                   # Completion notices: which chat turn ends get a card while Flit is not in front (pure logic)
     ├── plugin_loader.py             # External .py / .json slash plugins: discovery, SHA-256 trust, runs via plugin_runner
     ├── plugin_runner.py             # Child-process entry that loads ONE plugin and prints JSON (python -I)
@@ -56,6 +57,7 @@ flit/
         │   ├── ReplyMarkdown.vue    # One run of a reply's text: markdown patched by top-level block, ink while it streams
         │   ├── ReplySteps.vue       # A group of a reply's steps (searches, tool calls): one line folded, a thread of rows open, search links
         │   ├── HistoryPanel.vue     # 對話紀錄 sidebar beside the chat (drawer below 700px, Ctrl+H): one-line rows by day; a click switches the chat
+        │   ├── OverlayModal.vue     # Small dialog shell (scrim, card, title, close) of ShortcutsHelp and ComputerAccessIntro
         │   ├── ShortcutsHelp.vue    # F1 / Ctrl+/ keyboard shortcut overlay (keep in sync with handleGlobalKeydown)
         │   ├── ToolResultCard.vue   # Local zero-quota converter/generator result card
         │   ├── ApprovalCard.vue     # 操作電腦: an action waiting for the user (plain text, risk labels, allow / decline)
@@ -67,10 +69,11 @@ flit/
         │   ├── HotkeyRecorder.vue   # Interactive hotkey capture input
         │   ├── PresetIcon.vue       # Lucide icon resolver
         │   └── RollingNumber.vue    # Digits that roll to a new value (zoom readout, wait seconds)
-        ├── src/composables/         # useSlashCommands, useImageAttachments, useModelFamilies, useQuota, useZoom, useWindowSwitcher, useGlide (gliding list highlight)
+        ├── src/composables/         # useSlashCommands, useImageAttachments, useModelFamilies, useQuota, useZoom, useWindowSwitcher, useGlide (gliding list highlight), useCopied (the 已複製 state of copy buttons)
         └── src/utils/
             ├── localTools.ts        # Safe math parser & 15 offline format/encoding/crypto tools
             ├── motion.ts            # resolveMotion(), streaming reveal pacing, ink runs, ambience per theme, rolling digits
+            ├── dom.ts              # fullMotion(), zoomOf()
             ├── gpu.ts               # graphicsCap: WebView2 without the GPU, or slow frames (full motion then runs as reduced)
             ├── framePacing.ts       # Frame intervals while a reply streams at full motion; slow-frames verdict
             ├── sendFlight.ts        # Send flight: composer text origin, planned arrivals, the flying copy of a new bubble
@@ -90,7 +93,7 @@ flit/
             ├── quota.ts             # Quota group lookup / tone helpers
             ├── translationParser.ts # [MAIN]/[ITEM]/[ALT] structured translation parser
             ├── tts.ts               # Audio playback queue calling Python synthesize_speech
-            └── __tests__/           # vitest: localTools, translationParser, webShortcuts, webSearch, toolCalls, replySteps, replyTable, replyChart, codeBlock, unread, outputComponents, tooltip, markdown XSS, motion, windowMatch, gpu, framePacing
+            └── __tests__/           # vitest: localTools, translationParser, webShortcuts, webSearch, toolCalls, replySteps, replyTable, replyChart, codeBlock, unread, outputComponents, tooltip, markdown XSS, motion, windowMatch, gpu, framePacing, consistency (DESIGN.md rules checked on the source)
 ```
 
 Runtime locations: program `%LOCALAPPDATA%\Programs\Flit\app` (with its `.venv`), data `%LOCALAPPDATA%\Flit` (`settings.json`, `history\`, `plugins\`, `webview\` (WebView2's profile, kept for its GPU shader cache), `flit.log`, `launcher.log`, `crash.log`).
@@ -114,7 +117,7 @@ Runtime locations: program `%LOCALAPPDATA%\Programs\Flit\app` (with its `.venv`)
 - Python 3.12 runs from the `uv`-managed `app\.venv` of the installed copy; dependencies are pinned in `app/requirements.txt`.
 - Always run bytecode syntax check (from `app\`) before finishing:
   ```powershell
-  python -m py_compile launcher.py brand.py install_support.py app.py storage.py hotkey.py agy_bridge.py engines.py tts_engine.py selection_tooltip.py plugin_loader.py plugin_runner.py history.py window_switcher.py inline_text.py tool_policy.py job_guard.py notices.py
+  python -m py_compile launcher.py brand.py install_support.py app.py storage.py hotkey.py agy_bridge.py engines.py model_store.py tts_engine.py selection_tooltip.py plugin_loader.py plugin_runner.py history.py window_switcher.py inline_text.py tool_policy.py job_guard.py notices.py
   ```
 - Run the unit tests from the repo root (`conftest.py` points every test at its own temp data dir; no pywebview needed):
   ```powershell
@@ -208,6 +211,9 @@ Run `install.ps1` and `deploy-local.ps1` from the user's real terminal: an agent
 
 ### Alternative Engines (`engines.py`, `agy_bridge.py`)
 - The model slug picks the engine: `cc:<alias>` Claude Code CLI (persistent `claude -p` stream-json, Read tool only unless the preset turns on web search (below), hooks / MCP / session persistence off), `capi:<model>` Claude API via the `anthropic` SDK (streaming, low effort, server-side refusal fallback), `codex:<model>` Codex CLI (`codex exec --json --ephemeral --ignore-user-config`, transcript replay per turn). `gapi:<model>` Gemini API over HTTPS (needs the Gemini API key). Unprefixed slugs stay on agy; an API key never silently reroutes agy models.
+- **No model name is written into Flit** (`test_no_model_version_is_written_into_flit`): every list is asked from its engine and remembered per engine in `model_lists.json` (`model_store.py`), so the picker is full right after a start and an engine that does not answer keeps what it had. Sources: `agy models`; Claude Code's `initialize` control request; Codex's app-server `model/list`; `GET /v1/models` of the Claude API and Gemini API (only with credentials; without a key the API tab is empty and says where to put one). An answer is used for a day (`MODEL_LIST_TTL_S`; agy is asked at every start) or until the CLI's executable changes; the picker's reload button (`refresh_models`) and a changed API key always ask again, and `show_window` lists them again when the last time was over a day ago. All of it is free: no model turn runs.
+  - Claude Code leaves out the models it believes the account cannot use, and that can be wrong (it hid Opus while `--model opus` still answered). `CLAUDE_FAMILIES` are the CLI's own aliases, not versions: for a family missing from the list, `--model <family>` plus `get_settings` returns the version it stands for, and `set_model` the CLI's reason, which becomes the row's hint. `cc:<family>` slugs (early builds) resolve through the same list (`resolve_claude_alias`, `resolveAlias` in `useModelFamilies.ts`).
+  - `defaultModel` is `""` on a fresh install until `pick_default_model` chooses one from what was listed; a preset's `""` follows the default. Limits that differ per model (effort levels, `max_tokens`) come from the same lists (`claude_api_limits`), and `fallbacks="default"` is sent for every Claude API model.
 - Locate the Codex Store app through the AppX repository in HKCU, never by globbing `C:\Program Files\WindowsApps` (normal processes can't list it and would fall back to a stale CLI).
 - **Web search (Claude Code only, opt-in per preset)**: a preset's `webSearch` (normalized to a real `True` only) becomes `SessionCaps(web_search=True)`, read by `FlitApp._preset_caps` from the saved settings, never sent by the page with a message. `AgyBridge._resolve_caps` (outside `_lock`: it may run `claude --version`) drops it for other engines and for a CLI older than `WEB_SEARCH_MIN_VERSION` (2.1.259; `claude_code_version()` caches per executable path + mtime, in memory and on disk). A session's caps are part of its identity: `send_message` / `prewarm` replace an idle process started with other caps, and the transcript replays into the new one. The search command line is `--tools Read,WebSearch --allowedTools WebSearch --permission-mode dontAsk --permission-prompts none --restricted` with `SEARCH_SYSTEM_PROMPT` and `CLAUDE_CODE_MAX_WEB_SEARCHES_PER_SESSION=4` (the CLI counts it per turn); without caps the command line is exactly the plain read-only one (a test pins it). Never add `WebFetch` / `Bash` there.
   - `system/init` arrives at the start of every turn. A session with caps must report no tool beyond `claude_code_tools(caps)` and, for search, `permissionMode == "dontAsk"`; otherwise `_check_claude_init` fails the running turn and ends the process before the model acts (`PresetSession.refused`).

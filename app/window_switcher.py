@@ -20,7 +20,16 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from hotkey import activate_window, get_process_image, move_window_to_active_monitor
+from hotkey import (
+    ICON_BIG,
+    ICON_SMALL,
+    MONITOR_DEFAULTTONEAREST,
+    PROCESS_QUERY_LIMITED_INFORMATION,
+    SW_RESTORE,
+    activate_window,
+    get_process_image,
+    move_window_to_active_monitor,
+)
 
 log = logging.getLogger("flit")
 
@@ -109,17 +118,12 @@ WS_EX_TOOLWINDOW = 0x00000080
 WS_EX_APPWINDOW = 0x00040000
 WS_EX_NOACTIVATE = 0x08000000
 DWMWA_CLOAKED = 14
-MONITOR_DEFAULTTONEAREST = 2
 WM_GETICON = 0x007F
-ICON_SMALL = 0
-ICON_BIG = 1
 ICON_SMALL2 = 2
 GCLP_HICON = -14
 GCLP_HICONSM = -34
 SMTO_ABORTIFHUNG = 0x0002
-SW_RESTORE = 9
 SW_MAXIMIZE = 3
-PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 TOKEN_QUERY = 0x0008
 TOKEN_ELEVATION_CLASS = 20  # TokenElevation
 

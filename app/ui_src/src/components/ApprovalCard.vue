@@ -149,7 +149,7 @@ function answer(approved: boolean) {
           type="button"
           class="act-btn"
           :disabled="approval.sending"
-          :title="first ? '拒絕 (Ctrl+Shift+N)' : '拒絕'"
+          :title="first ? '拒絕 (Ctrl + Shift + N)' : '拒絕'"
           @click="answer(false)"
         >
           拒絕
@@ -158,7 +158,7 @@ function answer(approved: boolean) {
           type="button"
           class="act-btn primary"
           :disabled="approval.sending || !armed"
-          :title="first ? '允許 (Ctrl+Shift+Y)' : '允許'"
+          :title="first ? '允許 (Ctrl + Shift + Y)' : '允許'"
           @click="answer(true)"
         >
           允許

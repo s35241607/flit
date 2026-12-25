@@ -408,7 +408,7 @@ export function useSlashCommands(deps: SlashCommandDeps) {
     inputText.value = ''
     resizeTextarea()
     if (!hasBridge()) {
-      showToast('外部 Python Plugin 只能在 Flit 桌面程式中執行')
+      showToast('Python 外掛只能在 Flit 桌面程式中執行')
       return
     }
     const resp = await callApi('run_external_plugin', ext.id, arg)

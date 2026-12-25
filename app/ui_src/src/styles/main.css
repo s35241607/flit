@@ -984,9 +984,9 @@ html[data-motion='full'] .qc-edge-fade {
   /* Light on the top edge, faded out by 40% of the height. */
   --edge-light: rgba(255, 255, 255, 0.1);
   --lit: linear-gradient(180deg, var(--edge-light), transparent 40%);
-  /* The bright head of the light running around the composer: the accent lifted
-     towards white, kept clearly coloured (a near-white head glared on dark skins). */
-  --beam-head: color-mix(in srgb, var(--skin-accent) 60%, #fff);
+  /* The light of the sheen that crosses a finished answer (composer, native toolbar):
+     the accent lifted towards white, kept clearly coloured. */
+  --sheen: color-mix(in srgb, var(--skin-accent) 60%, #fff);
 }
 
 [data-theme='sakura-light'],
@@ -1002,7 +1002,7 @@ html[data-motion='full'] .qc-edge-fade {
   --grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 .05 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
   /* A light top edge on a light card only blurs its outline: keep the border crisp. */
   --edge-light: transparent;
-  --beam-head: var(--skin-accent);
+  --sheen: var(--skin-accent);
 }
 
 /* High contrast stays flat: hard edges, no texture. */
@@ -1010,7 +1010,7 @@ html[data-motion='full'] .qc-edge-fade {
   --shadow-lift: 0 0 0 transparent;
   --grain: none;
   --edge-light: transparent;
-  --beam-head: var(--skin-accent);
+  --sheen: var(--skin-accent);
 }
 
 /* Keyboard-first app: every button shows a focus ring for Tab / arrow navigation
@@ -1260,11 +1260,11 @@ html[data-motion='full'] :is(button, [role='button']):hover:not(:disabled) > svg
 
 /* The globe turns once; 重新生成 winds back once. */
 html[data-motion='full'] :is(button, [role='button']):hover:not(:disabled) > svg.lucide-globe-icon {
-  animation: qcIconSpin var(--dur-soft) var(--soft);
+  animation: qc-spin var(--dur-soft) var(--soft);
 }
 
 html[data-motion='full'] :is(button, [role='button']):hover:not(:disabled) > svg.lucide-rotate-ccw-icon {
-  animation: qcIconSpin var(--dur-soft) var(--soft) reverse;
+  animation: qc-spin var(--dur-soft) var(--soft) reverse;
 }
 
 html[data-motion='full'] :is(button, [role='button']):hover:not(:disabled) > svg:is(.lucide-laptop-minimal-icon, .lucide-clipboard-paste-icon) {
@@ -1358,7 +1358,7 @@ html[data-motion='full'] :is(button, [role='button']):hover:not(:disabled) > svg
 
 /* Refresh turns once. */
 html[data-motion='full'] :is(button, [role='button']):hover:not(:disabled) > svg.lucide-refresh-cw-icon {
-  animation: qcIconSpin var(--dur-soft) var(--soft);
+  animation: qc-spin var(--dur-soft) var(--soft);
 }
 
 /* Done and magic: a quick pop. */
@@ -1386,7 +1386,7 @@ html[data-motion='full'] :is(button, [role='button']):hover:not(:disabled)
 }
 
 html[data-motion='full'] :is(button, [role='button']):hover:not(:disabled) > svg.lucide-compass-icon {
-  animation: qcIconSpin var(--dur-soft) var(--soft);
+  animation: qc-spin var(--dur-soft) var(--soft);
 }
 
 /* An icon inside a wrapper (a preset's icon on its tab, a picker row) hops too, so no
@@ -1515,12 +1515,6 @@ html[data-motion='full'] .submit-btn:not(.stop):hover:not(:disabled)::after {
   }
   80% {
     transform: rotate(-2deg);
-  }
-}
-
-@keyframes qcIconSpin {
-  to {
-    transform: rotate(360deg);
   }
 }
 
@@ -2550,6 +2544,106 @@ html[data-motion='full'] .md-chart.entering :is(.md-bar-value, .md-line-end, .md
    .primary: the one emphasized action of a card. .icon-only: square.
    Hover is always accent; "copied" is always success.
    ============================================================ */
+/* ============================================================
+   MODALS: one scrim, card, title and close button for Settings and every overlay
+   (OverlayModal.vue).
+   ============================================================ */
+:root {
+  --scrim: rgba(0, 0, 0, 0.5);
+  /* Over the user's own pictures: the lightbox and the buttons drawn on an image. */
+  --scrim-deep: rgba(0, 0, 0, 0.76);
+  --on-scrim: #fff;
+}
+
+.qc-scrim {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 14px;
+  background: var(--scrim);
+  backdrop-filter: blur(6px);
+}
+
+.qc-modal {
+  max-height: 100%;
+  overflow: hidden;
+  border: 1px solid var(--border-strong);
+  border-radius: 14px;
+  background: var(--bg-surface);
+  background-image: var(--grain);
+  box-shadow: var(--shadow-modal), var(--specular);
+}
+
+.qc-modal-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.qc-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.qc-close:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+/* An icon in a small accent tile (command and tool rows, card headers). */
+.icon-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  background: var(--skin-accent-soft);
+  color: var(--skin-accent);
+  flex-shrink: 0;
+}
+
+.icon-badge.lg {
+  width: 22px;
+  height: 22px;
+}
+
+/* A count beside a heading. */
+.count-pill {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--bg-elevated);
+  color: var(--text-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+/* Progress: runs at every motion level. */
+.spin {
+  animation: qc-spin 0.9s linear infinite;
+}
+
+@keyframes qc-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 .act-btn {
   display: inline-flex;
   align-items: center;
@@ -2568,7 +2662,7 @@ html[data-motion='full'] .md-chart.entering :is(.md-bar-value, .md-line-end, .md
   white-space: nowrap;
   flex-shrink: 0;
   cursor: pointer;
-  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+  transition: background var(--dur-fast) ease, border-color var(--dur-fast) ease, color var(--dur-fast) ease;
 }
 
 .act-btn svg {

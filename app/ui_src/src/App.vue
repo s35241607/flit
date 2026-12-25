@@ -43,7 +43,7 @@ import SelectionActionBar from './components/SelectionActionBar.vue'
 import SettingsModal from './components/SettingsModal.vue'
 import ThemeAmbience from './components/ThemeAmbience.vue'
 import WindowSwitcherList from './components/WindowSwitcherList.vue'
-import { DEFAULT_MODELS, DEFAULT_SETTINGS } from './defaults'
+import { DEFAULT_SETTINGS, PREVIEW_MODELS } from './defaults'
 import {
   ATTACHMENT_ACCEPT,
   ATTACHMENT_KIND_LABEL,
@@ -112,7 +112,7 @@ import {
 } from './types'
 
 const settings = ref<AppSettings>(JSON.parse(JSON.stringify(DEFAULT_SETTINGS)))
-const models = ref<ModelOption[]>([...DEFAULT_MODELS])
+const models = ref<ModelOption[]>(import.meta.env.DEV ? [...PREVIEW_MODELS] : [])
 const engineIcons = ref<Record<string, string>>({})
 const externalPlugins = ref<ExternalPluginMeta[]>([])
 const pluginsDir = ref('')
@@ -450,6 +450,7 @@ const {
   quotaGroups,
   refreshingQuota,
   handleRefreshQuota,
+  handleRefreshModels,
   setQuota,
   quotaAgeMs,
 } = useQuota()
@@ -841,7 +842,7 @@ function selectModel(slug: string, toastMsg = '已切換模型') {
 function cycleModelEffort() {
   const fam = activeFamily.value
   if (!fam || fam.options.length <= 1) {
-    showToast('目前模型無思考程度選項')
+    showToast('目前模型沒有思考強度選項')
     return
   }
   const curIdx = fam.options.findIndex((o) => o.effort === activeEffort.value)
@@ -1404,7 +1405,7 @@ async function handleReloadPlugins() {
   const list = await callApi('reload_plugins')
   if (Array.isArray(list)) {
     externalPlugins.value = list
-    showToast(`已重新載入 ${list.length} 個外部外掛`)
+    showToast(`已重新載入 ${list.length} 個外掛`)
   }
 }
 
@@ -1740,6 +1741,7 @@ function handleStreamEvent(payload: StreamEventPayload) {
   }
   if (payload.type === 'models' && payload.models?.length) {
     models.value = payload.models
+    if (!settings.value.defaultModel && payload.defaultModel) settings.value.defaultModel = payload.defaultModel
     return
   }
   if (payload.type === 'plugins') {
@@ -2023,7 +2025,7 @@ async function handleTogglePin() {
     settings.value.alwaysOnTop = !settings.value.alwaysOnTop
     return
   }
-  showToast(settings.value.alwaysOnTop ? '已釘選置頂' : '已取消置頂（點視窗外自動收起）')
+  showToast(settings.value.alwaysOnTop ? '已置頂' : '已取消置頂（點視窗外自動收起）')
 }
 
 const windowMode = ref<WindowMode>('normal')
@@ -2658,10 +2660,10 @@ onUnmounted(() => {
             :aria-current="preset.id === activePreset.id ? 'page' : undefined"
             :title="
               presetWaiting(preset.id)
-                ? `${preset.name}：等待允許 (Ctrl+${index + 1})`
+                ? `${preset.name}：等待允許 (Ctrl + ${index + 1})`
                 : unreadPresets.includes(preset.id) && !streamingByPreset[preset.id]
-                  ? `${preset.name}：有新回覆 (Ctrl+${index + 1})`
-                  : `${preset.name} (Ctrl+${index + 1})`
+                  ? `${preset.name}：有新回覆 (Ctrl + ${index + 1})`
+                  : `${preset.name} (Ctrl + ${index + 1})`
             "
             @click="selectPreset(preset.id)"
           >
@@ -2893,7 +2895,7 @@ onUnmounted(() => {
               @click="continueConversation(resumeCandidate.conv, resumeCandidate.preset)"
             >
               <span class="cmd-left">
-                <span class="cmd-icon">
+                <span class="cmd-icon icon-badge lg">
                   <History :size="12" />
                 </span>
                 <span class="cmd-text">繼續上次對話：{{ resumeCandidate.title }}</span>
@@ -2910,7 +2912,7 @@ onUnmounted(() => {
               @click="handleSend(s)"
             >
               <span class="cmd-left">
-                <span class="cmd-icon">
+                <span class="cmd-icon icon-badge lg">
                   <PresetIcon :name="activePreset.icon" :size="12" />
                 </span>
                 <span class="cmd-text">{{ s }}</span>
@@ -2973,7 +2975,7 @@ onUnmounted(() => {
 
     <!-- Image Lightbox -->
     <transition name="fade">
-      <div v-if="previewImageSrc" class="image-lightbox" title="關閉 (Esc)" @click="closeImagePreview">
+      <div v-if="previewImageSrc" class="image-lightbox qc-scrim" title="關閉 (Esc)" @click="closeImagePreview">
         <img :src="previewImageSrc" alt="圖片預覽" @click.stop />
         <button type="button" class="lightbox-close" title="關閉 (Esc)" @click.stop="closeImagePreview">
           <X :size="16" />
@@ -3019,7 +3021,7 @@ onUnmounted(() => {
           @mousedown.prevent="executeSlashPaletteItem(item)"
         >
           <div class="slash-left">
-            <span class="slash-icon" :class="item.kind">
+            <span class="slash-icon icon-badge lg" :class="item.kind">
               <Globe v-if="item.kind === 'web'" :size="13" />
               <Puzzle v-else-if="item.kind === 'plugin'" :size="13" />
               <Wrench v-else-if="item.kind === 'tool'" :size="13" />
@@ -3233,7 +3235,7 @@ onUnmounted(() => {
             refreshable
             :refreshing="refreshingQuota"
             @update:model-value="selectModel"
-            @refresh="handleRefreshQuota"
+            @refresh="handleRefreshModels"
             @open-change="(isOpen) => { if (isOpen) { showSkinMenu = false } else { focusInput() } }"
           />
           <button
@@ -3375,7 +3377,7 @@ onUnmounted(() => {
       @preview-glass="handlePreviewGlass"
       @preview-zoom="handlePreviewZoom"
       @reload-plugins="handleReloadPlugins"
-      @refresh-quota="handleRefreshQuota"
+      @refresh-models="handleRefreshModels"
       @work-folder-picked="applyWorkFolder"
     />
   </div>
@@ -3390,7 +3392,7 @@ onUnmounted(() => {
   background: var(--bg-root);
   position: relative;
   overflow: hidden;
-  transition: background 0.22s ease;
+  transition: background var(--dur-base) ease;
 }
 
 /* Glass (DESIGN.md "Glass"): the tinted window background is #app's (main.css), so a
@@ -3438,7 +3440,7 @@ html[data-motion='reduced'][data-enter='run'] .shell {
   border-radius: 12px;
   border: 2px dashed var(--skin-accent);
   background: color-mix(in srgb, var(--bg-root) 80%, transparent);
-  backdrop-filter: blur(4px);
+  backdrop-filter: blur(6px);
   color: var(--text-primary);
   font-size: 15px;
   font-weight: 600;
@@ -3458,7 +3460,7 @@ html[data-motion='reduced'][data-enter='run'] .shell {
   background: var(--skin-glow);
   pointer-events: none;
   z-index: 0;
-  transition: background 0.3s ease;
+  transition: background var(--dur-slow) ease;
 }
 
 .topbar {
@@ -3613,8 +3615,8 @@ html[data-motion='full'] .preset-tab.active {
   cursor: pointer;
   flex-shrink: 0;
   transition:
-    background 0.14s ease,
-    color 0.14s ease;
+    background var(--dur-fast) ease,
+    color var(--dur-fast) ease;
 }
 
 .preset-tab:hover {
@@ -3871,7 +3873,7 @@ html[data-motion='full'] .hp-drawer-leave-to {
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  transition: background 0.13s ease, color 0.13s ease;
+  transition: background var(--dur-fast) ease, color var(--dur-fast) ease;
 }
 
 .zoom-btn:hover:not(:disabled) {
@@ -3898,7 +3900,7 @@ html[data-motion='full'] .hp-drawer-leave-to {
   font-weight: 600;
   line-height: 1;
   cursor: pointer;
-  transition: background 0.13s ease, color 0.13s ease;
+  transition: background var(--dur-fast) ease, color var(--dur-fast) ease;
 }
 
 .zoom-readout:hover {
@@ -3936,7 +3938,7 @@ html[data-motion='full'] .hp-drawer-leave-to {
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  transition: all 0.13s ease;
+  transition: all var(--dur-fast) ease;
 }
 
 .icon-btn:hover {
@@ -4075,7 +4077,7 @@ html[data-motion='full'] .qc-slide-up {
   text-align: left;
   font-size: 13px;
   cursor: pointer;
-  transition: all 0.12s ease;
+  transition: all var(--dur-fast) ease;
 }
 
 .command-row:hover {
@@ -4089,18 +4091,6 @@ html[data-motion='full'] .qc-slide-up {
   align-items: center;
   gap: 10px;
   min-width: 0;
-}
-
-.cmd-icon {
-  width: 22px;
-  height: 22px;
-  border-radius: 6px;
-  background: var(--skin-accent-soft);
-  color: var(--skin-accent);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
 }
 
 .cmd-text {
@@ -4120,7 +4110,7 @@ html[data-motion='full'] .qc-slide-up {
   justify-content: center;
   color: var(--text-muted);
   opacity: 0;
-  transition: opacity 0.12s ease;
+  transition: opacity var(--dur-fast) ease;
   flex-shrink: 0;
 }
 
@@ -4189,7 +4179,7 @@ html[data-motion='full'] .qc-slide-up {
 
 .fade-enter-active,
 .fade-leave-active {
-  transition: opacity 0.18s ease;
+  transition: opacity var(--dur-base) ease;
 }
 .fade-enter-from,
 .fade-leave-to {
@@ -4241,7 +4231,7 @@ html[data-motion='full'] .qc-slide-up {
   color: var(--text-primary);
   text-align: left;
   cursor: pointer;
-  transition: background 0.12s ease;
+  transition: background var(--dur-fast) ease;
 }
 
 .slash-row:hover,
@@ -4262,18 +4252,6 @@ html[data-motion='full'] .slash-row.active {
   font-size: 12px;
   min-width: 0;
   overflow: hidden;
-}
-
-.slash-icon {
-  width: 22px;
-  height: 22px;
-  border-radius: 6px;
-  background: var(--skin-accent-soft);
-  color: var(--skin-accent);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
 }
 
 .slash-icon.tool {
@@ -4408,15 +4386,9 @@ html[data-motion='full'] .slash-row.active {
 }
 
 .image-lightbox {
-  position: fixed;
-  inset: 0;
   z-index: 1000;
-  display: flex;
-  align-items: center;
-  justify-content: center;
   padding: 28px;
-  background: rgba(0, 0, 0, 0.78);
-  backdrop-filter: blur(4px);
+  background: var(--scrim-deep);
   cursor: zoom-out;
 }
 
@@ -4425,7 +4397,7 @@ html[data-motion='full'] .slash-row.active {
   max-height: 100%;
   object-fit: contain;
   border-radius: 10px;
-  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.5);
+  box-shadow: var(--shadow-modal);
   cursor: default;
 }
 
@@ -4440,13 +4412,13 @@ html[data-motion='full'] .slash-row.active {
   justify-content: center;
   border: none;
   border-radius: 50%;
-  background: rgba(255, 255, 255, 0.14);
-  color: #fff;
+  background: color-mix(in srgb, var(--on-scrim) 14%, transparent);
+  color: var(--on-scrim);
   cursor: pointer;
 }
 
 .lightbox-close:hover {
-  background: rgba(255, 255, 255, 0.26);
+  background: color-mix(in srgb, var(--on-scrim) 26%, transparent);
 }
 
 .attach-item.file {
@@ -4509,8 +4481,8 @@ html[data-motion='full'] .slash-row.active {
   height: 16px;
   border-radius: 50%;
   border: none;
-  background: rgba(0, 0, 0, 0.72);
-  color: #fff;
+  background: var(--scrim-deep);
+  color: var(--on-scrim);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -4537,7 +4509,7 @@ html[data-motion='full'] .slash-row.active {
   box-shadow: var(--specular), var(--shadow-lift);
   border-radius: 14px;
   padding: 11px 8px 7px;
-  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+  transition: border-color var(--dur-fast) ease, box-shadow var(--dur-fast) ease;
 }
 
 .composer-tools {
@@ -4553,14 +4525,12 @@ html[data-motion='full'] .slash-row.active {
   min-width: 6px;
 }
 
-/* Full motion: while the active preset generates, a light with a bright head runs
-   around the border (::after) inside a glow that breathes (::before, opacity only).
-   One hue (the accent at rising strength): a tail in the second accent mixed two hues
-   (pink and coral, cyan and magenta) that was tiring to have in view while reading.
-   When the reply is done the head races on round the ring until it is full, the ring
-   and the glow fade, and a sheen crosses the composer once (.composer-sheen). The
-   pseudo-elements exist only in those states, so an idle composer costs nothing. */
-.composer-box::before,
+/* Full motion: while the active preset generates, a fine line of plain accent runs round
+   the border, swelling out of it and sinking back at both ends: the same light as on the
+   selection toolbar (selection_tooltip.py beam_strength), no glow and no bright head.
+   When the reply is done the ring fills ahead of the light and fades, and a sheen
+   crosses the composer once (.composer-sheen). The pseudo-element exists only in those
+   states, so an idle composer costs nothing. */
 .composer-box::after {
   content: '';
   display: none;
@@ -4576,58 +4546,39 @@ html[data-motion='full'] .slash-row.active {
   pointer-events: none;
 }
 
+/* Full accent at 0turn, sinking to nothing over the next 0.084 and back over the 0.336
+   behind it (smoothstep, 42% of the lap in all). */
 .composer-box::after {
-  background: conic-gradient(
+  --beam: conic-gradient(
     from var(--qc-angle),
-    transparent 0turn 0.6turn,
-    color-mix(in srgb, var(--skin-accent) 22%, transparent) 0.8turn,
-    var(--skin-accent) 0.95turn,
-    var(--beam-head) 0.995turn,
-    transparent 1turn
+    var(--skin-accent) 0turn,
+    color-mix(in srgb, var(--skin-accent) 84%, transparent) 0.021turn,
+    color-mix(in srgb, var(--skin-accent) 50%, transparent) 0.042turn,
+    color-mix(in srgb, var(--skin-accent) 16%, transparent) 0.063turn,
+    transparent 0.084turn 0.664turn,
+    color-mix(in srgb, var(--skin-accent) 16%, transparent) 0.748turn,
+    color-mix(in srgb, var(--skin-accent) 50%, transparent) 0.832turn,
+    color-mix(in srgb, var(--skin-accent) 84%, transparent) 0.916turn,
+    var(--skin-accent) 1turn
   );
+  background: var(--beam);
 }
 
 html[data-motion='full'] .composer-box.generating::after {
   display: block;
   animation:
-    composerFlow 2.2s linear infinite,
+    composerFlow 2.6s linear infinite,
     composerFadeIn var(--dur-slow) ease-out;
 }
 
-html[data-motion='full'] .composer-box.generating::before,
-html[data-motion='full'] .composer-box.just-done::before {
-  display: block;
-  padding: 0;
-  -webkit-mask: none;
-  mask: none;
-  box-shadow:
-    0 0 0 1px color-mix(in srgb, var(--skin-accent) 12%, transparent),
-    0 0 18px 0 color-mix(in srgb, var(--skin-accent) 20%, transparent);
-}
-
-html[data-motion='full'] .composer-box.generating::before {
-  animation: composerBreathe 2.2s ease-in-out infinite;
-}
-
-html[data-motion='full'] .composer-box.just-done:not(.generating)::before {
-  animation: composerAuraOut 0.45s ease-out forwards;
-}
-
-/* The same beam plus a solid arc that grows from the head (--qc-fill). Stops behind
-   the arc's edge are pulled up to it, so the arc eats the tail as it comes round. */
+/* The same light under a solid arc that grows ahead of its brightest point (--qc-fill). */
 html[data-motion='full'] .composer-box.just-done:not(.generating)::after {
   display: block;
-  background: conic-gradient(
-    from var(--qc-angle),
-    var(--skin-accent) var(--qc-fill),
-    transparent var(--qc-fill) 0.6turn,
-    color-mix(in srgb, var(--skin-accent) 22%, transparent) 0.8turn,
-    var(--skin-accent) 0.95turn,
-    var(--beam-head) 0.995turn,
-    transparent 1turn
-  );
+  background:
+    conic-gradient(from var(--qc-angle), var(--skin-accent) var(--qc-fill), transparent var(--qc-fill)),
+    var(--beam);
   animation:
-    composerFlow 2.2s linear infinite,
+    composerFlow 2.6s linear infinite,
     composerFill 0.42s ease-out forwards,
     composerFadeOut 0.45s ease-out 0.42s forwards;
 }
@@ -4654,7 +4605,7 @@ html[data-motion='full'] .composer-box.just-done:not(.generating)::after {
   background: linear-gradient(
     100deg,
     transparent,
-    color-mix(in srgb, var(--beam-head) 14%, transparent) 50%,
+    color-mix(in srgb, var(--sheen) 14%, transparent) 50%,
     transparent
   );
   transform: translateX(-110%);
@@ -4681,27 +4632,6 @@ html[data-motion='full'] .composer-sheen::after {
 }
 
 @keyframes composerFadeOut {
-  to {
-    opacity: 0;
-  }
-}
-
-@keyframes composerBreathe {
-  0%,
-  100% {
-    opacity: 0.3;
-  }
-  50% {
-    opacity: 0.65;
-  }
-}
-
-/* Starts near the breathe's midpoint: a new animation can't start from the old one's
-   current frame. */
-@keyframes composerAuraOut {
-  from {
-    opacity: 0.55;
-  }
   to {
     opacity: 0;
   }
@@ -4742,7 +4672,7 @@ html[data-motion='full'] .composer-sheen::after {
   justify-content: center;
   cursor: pointer;
   flex-shrink: 0;
-  transition: all 0.14s ease;
+  transition: all var(--dur-fast) ease;
 }
 
 .attach-btn:hover {
@@ -4777,7 +4707,7 @@ html[data-motion='full'] .composer-sheen::after {
   white-space: nowrap;
   flex-shrink: 1;
   cursor: pointer;
-  transition: background 0.14s ease, color 0.14s ease;
+  transition: background var(--dur-fast) ease, color var(--dur-fast) ease;
 }
 
 .computer-pill svg {
@@ -4793,7 +4723,7 @@ html[data-motion='full'] .composer-sheen::after {
 
 .computer-pill-chevron {
   opacity: 0.7;
-  transition: transform 0.16s ease;
+  transition: transform var(--dur-fast) ease;
 }
 
 .computer-pill.open .computer-pill-chevron {
@@ -4974,7 +4904,7 @@ html[data-motion='full'] .composer-box textarea::placeholder {
   justify-content: center;
   cursor: pointer;
   flex-shrink: 0;
-  transition: all 0.14s ease;
+  transition: all var(--dur-fast) ease;
 }
 
 .submit-btn:hover:not(:disabled) {
@@ -5004,7 +4934,7 @@ html[data-motion='full'] .composer-box textarea::placeholder {
   border: 1.5px solid transparent;
   border-top-color: var(--skin-accent);
   border-right-color: var(--skin-accent-soft);
-  animation: spinRing 0.9s linear infinite;
+  animation: qc-spin 0.9s linear infinite;
   pointer-events: none;
 }
 
@@ -5013,7 +4943,7 @@ html[data-motion='full'] .composer-box textarea::placeholder {
   height: 8px;
   border-radius: 2px;
   background: var(--text-secondary);
-  transition: background 0.14s ease, transform 0.14s ease;
+  transition: background var(--dur-fast) ease, transform var(--dur-fast) ease;
 }
 
 .submit-btn.stop:hover {
@@ -5024,12 +4954,6 @@ html[data-motion='full'] .composer-box textarea::placeholder {
 .submit-btn.stop:hover .stop-glyph {
   background: var(--text-primary);
   transform: scale(0.92);
-}
-
-@keyframes spinRing {
-  to {
-    transform: rotate(360deg);
-  }
 }
 
 /* Bottom Action Bar */

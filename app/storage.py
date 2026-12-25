@@ -244,7 +244,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "saveHistory": True,
     "historyRetentionDays": 30,
     "launchAtLogin": False,
-    "defaultModel": "gemini-4-hydrogen-low",
+    # "" until the engines have listed their models (engines.pick_default_model); a
+    # preset's own "model" of "" follows this one.
+    "defaultModel": "",
     "autoCleanConversations": True,
     "prewarmEnabled": True,
     "geminiApiKey": "",
@@ -265,7 +267,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
             "accent": "#60A5FA",
             "description": "中英日自然翻譯、語音發音與獨立複製",
             "systemPrompt": NEW_TRANSLATE_PROMPT,
-            "model": "gemini-4-hydrogen-low",
+            "model": "",
             "starters": [
                 "翻成自然英文：這個功能我下午會補上測試",
                 "翻成繁體中文：The deployment rolled back due to a failing health check.",
@@ -281,7 +283,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
             "systemPrompt": (
                 "你是輕鬆、聰明且精簡的繁體中文聊天夥伴。請用自然好讀的方式直接回答，重點明確、不囉嗦。"
             ),
-            "model": "gemini-4-hydrogen-low",
+            "model": "",
             "starters": [
                 "今天晚餐不知道吃什麼，給我 5 個點子",
                 "用三句話解釋什麼是量子糾纏",
@@ -298,7 +300,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
                 "你是資深全端工程師，熟悉 Vue 3 (TypeScript)、Python (FastAPI) 與 PostgreSQL。"
                 "請用繁體中文簡潔回答，優先提供可直接複製使用的程式碼範例。"
             ),
-            "model": "gemini-4-hydrogen-medium",
+            "model": "",
             "starters": [
                 "寫一個驗證台灣手機號碼的 Regex",
                 "PostgreSQL 怎麼查目前鎖住的 query？",
@@ -590,6 +592,8 @@ def _normalize(settings: dict[str, Any]) -> dict[str, Any]:
     or half-written settings.json can never crash startup."""
     if settings.get("theme") not in VALID_SKINS:
         settings["theme"] = "midnight"
+    if not isinstance(settings.get("defaultModel"), str):
+        settings["defaultModel"] = ""
     settings["uiZoom"] = clamp_ui_zoom(settings.get("uiZoom", DEFAULT_UI_ZOOM))
     settings["scaleWindowWithZoom"] = bool(settings.get("scaleWindowWithZoom", True))
     if settings.get("motionLevel") not in MOTION_LEVELS:

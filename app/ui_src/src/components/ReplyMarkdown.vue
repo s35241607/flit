@@ -3,6 +3,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { renderMarkdownBlocks } from '../utils/markdown'
 import { INK_SETTLE_MS, inkRendered, nextInkRuns, unwrapInk, type InkRun } from '../utils/motion'
 import { stripStreamingTags } from '../utils/translationParser'
+import { fullMotion } from '../utils/dom'
 
 /** One run of a reply's text: MessageBubble splits a reply where it searched or used a
  *  tool (utils/replySteps.ts) and shows each run with one of these. */
@@ -11,10 +12,6 @@ const props = defineProps<{
   /** This run is the reply's end and the reply is still streaming. */
   streaming: boolean
 }>()
-
-function fullMotion(): boolean {
-  return document.documentElement.dataset.motion === 'full'
-}
 
 const renderedBlocks = computed<string[]>(() => {
   const raw = props.streaming ? stripStreamingTags(props.text) : props.text

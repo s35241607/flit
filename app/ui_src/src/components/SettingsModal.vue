@@ -47,7 +47,7 @@ const emit = defineEmits<{
   (e: 'preview-glass', on: boolean): void
   (e: 'preview-zoom', zoom: number, scaleWindow: boolean): void
   (e: 'reload-plugins'): void
-  (e: 'refresh-quota'): void
+  (e: 'refresh-models'): void
   (e: 'work-folder-picked', presetId: string, folder: string): void
 }>()
 
@@ -88,7 +88,7 @@ const navMeta: Record<NavSection, { title: string; subtitle: string }> = {
   },
   tools: {
     title: '斜線工具與擴充',
-    subtitle: '開關內建轉換工具，並自訂 AI 指令、文字片段或載入外部 Python / JSON Plugins',
+    subtitle: '開關內建轉換工具，並自訂 AI 指令、文字片段或載入 Python / JSON 外掛',
   },
   selection: {
     title: '反白動作',
@@ -140,7 +140,7 @@ provideSettingsContext({
   previewGlass: (on: boolean) => emit('preview-glass', on),
   previewZoom: (zoom: number, scaleWindow: boolean) => emit('preview-zoom', zoom, scaleWindow),
   reloadPlugins: () => emit('reload-plugins'),
-  refreshQuota: () => emit('refresh-quota'),
+  refreshModels: () => emit('refresh-models'),
   savedPresetIds: computed(() => new Set(props.settings.presets.map((p) => p.id))),
   workFolderPicked: (presetId: string, folder: string) => emit('work-folder-picked', presetId, folder),
 })
@@ -152,11 +152,11 @@ function handleSave() {
 
 <template>
   <div
-    class="qc-settings modal-backdrop qc-fade-in"
+    class="qc-settings qc-scrim"
     @mousedown.self="emit('close')"
     @click="menuCloseTick++"
   >
-    <div class="modal-card qc-modal-in">
+    <div class="modal-card qc-modal qc-modal-in">
       <div class="modal-shell">
         <!-- Left Navigation Rail -->
         <aside class="nav-rail">
@@ -231,10 +231,10 @@ function handleSave() {
         <div class="content-pane">
           <header class="pane-header">
             <div class="pane-heading">
-              <h2>{{ navMeta[activeTab].title }}</h2>
+              <h2 class="qc-modal-title">{{ navMeta[activeTab].title }}</h2>
               <p>{{ navMeta[activeTab].subtitle }}</p>
             </div>
-            <button type="button" class="icon-close" @click="emit('close')" title="關閉 (Esc)">
+            <button type="button" class="qc-close" @click="emit('close')" title="關閉 (Esc)">
               <X :size="15" />
             </button>
           </header>

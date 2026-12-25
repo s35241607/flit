@@ -18,7 +18,6 @@ from pathlib import Path
 from typing import Any, Callable
 
 from engines import (
-    CLAUDE_API_FALLBACK_MODELS,
     ENGINE_AGY,
     ENGINE_CLAUDE_API,
     ENGINE_CLAUDE_CODE,
@@ -27,6 +26,7 @@ from engines import (
     MAX_WEB_SEARCHES_PER_TURN,
     NO_CAPS,
     SessionCaps,
+    claude_api_limits,
     claude_code_command,
     claude_code_supports_computer,
     claude_code_supports_web_search,
@@ -45,6 +45,7 @@ from engines import (
     web_search_outcome,
 )
 import job_guard
+import model_store
 import tool_policy
 from storage import get_scratch_dir
 
@@ -62,15 +63,6 @@ def _hidden_startupinfo() -> subprocess.STARTUPINFO | None:
     si.dwFlags |= STARTF_USESHOWWINDOW
     si.wShowWindow = 0  # SW_HIDE
     return si
-
-FALLBACK_MODELS = [
-    {"slug": "gemini-4-hydrogen-low", "label": "Gemini 4 Hydrogen (Low)"},
-    {"slug": "gemini-4-hydrogen-medium", "label": "Gemini 4 Hydrogen (Medium)"},
-    {"slug": "gemini-4-hydrogen-high", "label": "Gemini 4 Hydrogen (High)"},
-    {"slug": "gemini-4-neon-medium", "label": "Gemini 4 Neon (Medium)"},
-    {"slug": "gemini-4-neon-high", "label": "Gemini 4 Neon (High)"},
-    {"slug": "claude-sonnet-5-5-medium", "label": "Claude Sonnet 5.5 (Medium)"},
-]
 
 
 def find_agy_executable() -> str | None:
@@ -147,7 +139,8 @@ def update_agy_async() -> None:
 
 
 def fetch_available_models() -> list[dict[str, str]]:
-    """agy's model list; empty without the agy CLI (Flit then offers the other engines)."""
+    """agy's model list, or the one it gave last when it does not answer; empty without
+    the agy CLI (Flit then offers the other engines)."""
     agy = find_agy_executable()
     if not agy:
         return []
@@ -163,9 +156,9 @@ def fetch_available_models() -> list[dict[str, str]]:
             creationflags=CREATE_NO_WINDOW,
             startupinfo=_hidden_startupinfo(),
         )
-        if res.returncode != 0:
-            return FALLBACK_MODELS
         models: list[dict[str, str]] = []
+        if res.returncode != 0:
+            return model_store.load(ENGINE_AGY)
         for line in res.stdout.splitlines():
             line = line.strip()
             if not line or "\t" not in line:
@@ -174,10 +167,13 @@ def fetch_available_models() -> list[dict[str, str]]:
             slug = slug.strip()
             label = label.strip()
             if slug and label and not slug.startswith("Fetching"):
-                models.append({"slug": slug, "label": label})
-        return models or FALLBACK_MODELS
+                models.append({"slug": slug, "label": label, "engine": ENGINE_AGY})
+        if not models:
+            return model_store.load(ENGINE_AGY)
+        model_store.save(ENGINE_AGY, models)
+        return models
     except Exception:
-        return FALLBACK_MODELS
+        return model_store.load(ENGINE_AGY)
 
 
 def fetch_model_quota() -> list[dict[str, Any]]:
@@ -821,9 +817,9 @@ class AgyBridge:
             exe = find_claude_executable()
             if not exe:
                 raise RuntimeError("找不到 Claude Code（claude）。請先安裝：npm i -g @anthropic-ai/claude-code")
-            alias, effort = split_effort(raw_model or "claude-sonnet-5-5")
+            alias, effort = split_effort(raw_model or "sonnet")
             run_caps = replace(caps, work_folder=work_dir) if caps.computer else caps
-            cmd = claude_code_command(exe, alias or "claude-sonnet-5-5", effort, run_caps)
+            cmd = claude_code_command(exe, alias or "sonnet", effort, run_caps)
         elif engine == ENGINE_AGY:
             agy = find_agy_executable()
             if not agy:
@@ -1715,7 +1711,7 @@ class AgyBridge:
         system_prompt: str,
         api_key: str,
         images: list[dict[str, Any]],
-        model: str = "gemini-2.5-flash",
+        model: str,
     ) -> None:
         cancel_ev = self._begin_external(preset_id, message_id)
         if cancel_ev is None:
@@ -1745,7 +1741,7 @@ class AgyBridge:
             t0 = time.perf_counter()
             url = (
                 "https://generativelanguage.googleapis.com/v1beta/models/"
-                f"{urllib.parse.quote(model or 'gemini-2.5-flash', safe='')}:streamGenerateContent?alt=sse"
+                f"{urllib.parse.quote(model, safe='')}:streamGenerateContent?alt=sse"
             )
             body: dict[str, Any] = {
                 "contents": history,
@@ -1876,24 +1872,23 @@ class AgyBridge:
         model, effort = split_effort(model)
         t0 = time.perf_counter()
         user_turn = {"role": "user", "content": user_content}
+        takes_effort, model_max = claude_api_limits(model)
         params: dict[str, Any] = {
             "model": model,
-            "max_tokens": 64000,
+            "max_tokens": min(64000, model_max) if model_max else 64000,
             "system": system,
             "messages": [*history, user_turn],
-            "output_config": {"effort": effort},
             "cache_control": {"type": "ephemeral"},
         }
+        if takes_effort:
+            params["output_config"] = {"effort": effort}
         try:
             client = anthropic.Anthropic(api_key=key) if key else anthropic.Anthropic()
-            if model in CLAUDE_API_FALLBACK_MODELS:
-                # Server-side refusal fallback, routed by refusal category.
-                stream_cm = client.beta.messages.stream(
-                    **params, betas=["server-side-fallback-2026-07-01"], fallbacks="default"
-                )
-            else:
-                stream_cm = client.messages.stream(**params)
-            with stream_cm as stream:
+            # Server-side refusal fallback, routed by refusal category. "default" is valid
+            # for every model: one without fallback models simply runs alone.
+            with client.beta.messages.stream(
+                **params, betas=["server-side-fallback-2026-07-01"], fallbacks="default"
+            ) as stream:
                 for chunk in stream.text_stream:
                     if cancel_ev.is_set():
                         return
@@ -2357,7 +2352,7 @@ class AgyBridge:
             on_complete("", "尚未設定 Gemini API 金鑰：請到 設定 → 一般 → Gemini API Key 填入，或改用其他模型。")
             return
         if engine == ENGINE_GEMINI_API:
-            api_model = split_engine(model)[1] or "gemini-2.5-flash"
+            api_model = split_engine(model)[1]
 
             def _run_api() -> None:
                 url = (

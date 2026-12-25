@@ -137,7 +137,7 @@ function toggleScaleWindowWithZoom() {
         <div class="skin-section-head">
           <ZoomIn :size="13" />
           <span>介面縮放</span>
-          <span class="skin-count">{{ draft.uiZoom }}%</span>
+          <span class="count-pill">{{ draft.uiZoom }}%</span>
         </div>
         <button
           v-if="draft.uiZoom !== 100"
@@ -307,7 +307,7 @@ function toggleScaleWindowWithZoom() {
       <div class="skin-section-head">
         <Moon :size="13" />
         <span>暗色系</span>
-        <span class="skin-count">{{ darkSkins.length }}</span>
+        <span class="count-pill">{{ darkSkins.length }}</span>
       </div>
       <div class="skin-grid">
         <ThemeSkinCard
@@ -324,7 +324,7 @@ function toggleScaleWindowWithZoom() {
       <div class="skin-section-head">
         <Sun :size="13" />
         <span>亮色系</span>
-        <span class="skin-count">{{ lightSkins.length }}</span>
+        <span class="count-pill">{{ lightSkins.length }}</span>
       </div>
       <div class="skin-grid">
         <ThemeSkinCard

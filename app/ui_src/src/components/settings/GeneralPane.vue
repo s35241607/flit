@@ -20,7 +20,7 @@ const {
   quotaGroups,
   engineIcons,
   refreshingQuota,
-  refreshQuota,
+  refreshModels,
   hotkeyError,
   translateHotkeyError,
   switchHotkeyError,
@@ -201,7 +201,7 @@ const idleOptions: SelectOption[] = [
             :engine-icons="engineIcons"
             refreshable
             :refreshing="refreshingQuota"
-            @refresh="refreshQuota"
+            @refresh="refreshModels"
           />
         </div>
         <div class="field">

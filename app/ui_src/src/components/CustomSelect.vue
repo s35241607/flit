@@ -107,7 +107,7 @@ onUnmounted(() => {
   color: var(--text-primary);
   font-size: 12.5px;
   cursor: pointer;
-  transition: border-color 0.14s ease, background 0.14s ease;
+  transition: border-color var(--dur-fast) ease, background var(--dur-fast) ease;
 }
 
 .cselect-trigger:hover,
@@ -124,7 +124,7 @@ onUnmounted(() => {
 .cselect-chev {
   color: var(--text-muted);
   flex-shrink: 0;
-  transition: transform 0.14s ease;
+  transition: transform var(--dur-fast) ease;
 }
 
 .cselect.open .cselect-chev {

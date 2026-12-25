@@ -1,3 +1,5 @@
+import { zoomOf } from './dom'
+
 /**
  * Tables in a reply (DESIGN.md "Reply Tables"). utils/markdown.ts renders each finished
  * GFM table in a frame with a bar (filter, copy, CSV); MessageBubble hands their clicks,
@@ -200,10 +202,6 @@ const DRAG_START_PX = 5
 
 /** The page's zoom (html { zoom }) as seen by this element: pointer positions are
  *  viewport px, widths layout px. */
-function zoomOf(el: HTMLElement): number {
-  return el.offsetWidth ? el.getBoundingClientRect().width / el.offsetWidth : 1
-}
-
 /** Where `to` lands a column dragged from `from` among the others: every column moves
  *  in every row, its <col> (width) with it; the header keeps its sort state. */
 export function moveColumn(table: HTMLTableElement, from: number, to: number): void {

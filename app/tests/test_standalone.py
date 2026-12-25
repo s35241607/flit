@@ -8,7 +8,6 @@ from pathlib import Path
 
 import pytest
 
-import engines
 import hotkey
 import launcher
 import storage
@@ -157,18 +156,3 @@ def test_no_legacy_login_entry_leaves_login_start_off(monkeypatch: pytest.Monkey
     assert hotkey.get_startup_enabled() is False
 
 
-@pytest.mark.parametrize(
-    ("claude", "codex", "expected"),
-    [
-        (True, True, "cc:sonnet"),
-        (False, True, "codex:gpt-test"),
-        (False, False, None),
-    ],
-)
-def test_fallback_model_prefers_claude_code_then_codex(
-    monkeypatch: pytest.MonkeyPatch, claude: bool, codex: bool, expected: str | None
-) -> None:
-    monkeypatch.setattr(engines, "find_claude_executable", lambda: "claude.exe" if claude else None)
-    monkeypatch.setattr(engines, "find_codex_executable", lambda: "codex.exe" if codex else None)
-    monkeypatch.setattr(engines, "_codex_models", lambda: [{"slug": "codex:gpt-test"}])
-    assert engines.fallback_model() == expected

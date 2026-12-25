@@ -25,7 +25,7 @@ import ReplyMarkdown from './ReplyMarkdown.vue'
 import ReplySteps from './ReplySteps.vue'
 import ApprovalCard from './ApprovalCard.vue'
 import type { ChatMessage } from '../types'
-import { renderMarkdown, COPY_ICON, CHECK_ICON } from '../utils/markdown'
+import { renderMarkdown, CHECK_ICON } from '../utils/markdown'
 import { chartControl, toggleChart } from '../utils/replyChart'
 import { codeExtension, codeFileText, toggleFold } from '../utils/codeBlock'
 import {
@@ -47,6 +47,8 @@ import { parseTranslation } from '../utils/translationParser'
 import { loadingKey, playingKey, toggleSpeak } from '../utils/tts'
 import { searchActivityLabel } from '../utils/webSearch'
 import { replyParts, stepLive, type StepItem } from '../utils/replySteps'
+import { flashCopied, useCopied } from '../composables/useCopied'
+import { fullMotion, zoomOf } from '../utils/dom'
 
 const props = defineProps<{
   message: ChatMessage
@@ -79,11 +81,7 @@ const emit = defineEmits<{
   (e: 'approval-remember', interruptId: string, checked: boolean): void
 }>()
 
-const copiedKey = ref<string | null>(null)
-
-function fullMotion(): boolean {
-  return document.documentElement.dataset.motion === 'full'
-}
+const { copied: copiedKey, mark: markCopied } = useCopied<string>()
 
 // Send flight (utils/sendFlight.ts): a message just sent from the composer hides its
 // bubble while a copy flies in from the composer; its reply rises in after it.
@@ -225,7 +223,7 @@ function moveEdgeLight(e: PointerEvent) {
   if (!spot || e.pointerType === 'touch' || !fullMotion()) return
   const card = e.currentTarget as HTMLElement
   const r = card.getBoundingClientRect()
-  const z = card.offsetWidth ? r.width / card.offsetWidth : 1
+  const z = zoomOf(card, r)
   spot.style.transform = `translate(${(e.clientX - r.left) / z}px, ${(e.clientY - r.top) / z}px)`
 }
 
@@ -233,10 +231,6 @@ function moveEdgeLight(e: PointerEvent) {
 // back to): its long code blocks start folded. One streamed in front of the user stays
 // open (DESIGN.md "Code Blocks").
 const settledAtMount = !props.message.streaming
-
-// The bar's buttons are static HTML from the renderer: their own markup goes back after
-// the "copied" check.
-const tableActLabels = new WeakMap<HTMLButtonElement, string>()
 
 function tableAction(btn: HTMLButtonElement) {
   // A chart only in a finished reply: its text would shift the ink offsets of one still
@@ -259,13 +253,7 @@ function tableAction(btn: HTMLButtonElement) {
     return
   }
   emit('copy', act === 'markdown' ? toMarkdownTable(rows) : toTsv(rows))
-  if (!tableActLabels.has(btn)) tableActLabels.set(btn, btn.innerHTML)
-  btn.innerHTML = `${CHECK_ICON}<span class="act-label">${act === 'markdown' ? 'MD' : '已複製'}</span>`
-  btn.classList.add('copied')
-  window.setTimeout(() => {
-    btn.innerHTML = tableActLabels.get(btn) ?? btn.innerHTML
-    btn.classList.remove('copied')
-  }, 1500)
+  flashCopied(btn, `${CHECK_ICON}<span class="act-label">${act === 'markdown' ? 'MD' : '已複製'}</span>`)
 }
 
 function handleMarkdownInput(event: Event) {
@@ -338,10 +326,7 @@ const fallbackSpeakText = computed(() => {
 
 function triggerCopy(key: string, text: string) {
   emit('copy', text)
-  copiedKey.value = key
-  window.setTimeout(() => {
-    if (copiedKey.value === key) copiedKey.value = null
-  }, 1500)
+  markCopied(key)
 }
 
 function handleCopyAllItems() {
@@ -419,12 +404,7 @@ function handleMarkdownClick(event: MouseEvent) {
   try {
     const rawCode = decodeURIComponent(encoded)
     emit('copy', rawCode)
-    btn.innerHTML = `${CHECK_ICON}<span class="act-label">已複製</span>`
-    btn.classList.add('copied')
-    window.setTimeout(() => {
-      btn.innerHTML = `${COPY_ICON}<span class="act-label">複製</span>`
-      btn.classList.remove('copied')
-    }, 1500)
+    flashCopied(btn, `${CHECK_ICON}<span class="act-label">已複製</span>`)
   } catch {
     // ignore
   }
@@ -1028,7 +1008,7 @@ html[data-motion='full'] .msg-block.qc-follow {
   padding-bottom: 2px;
   flex-shrink: 0;
   opacity: 0;
-  transition: opacity 0.14s ease;
+  transition: opacity var(--dur-fast) ease;
 }
 
 .msg-block.user:hover .user-actions,
@@ -1095,7 +1075,7 @@ html[data-motion='full'] .msg-block.qc-follow {
   object-fit: cover;
   display: block;
   cursor: zoom-in;
-  transition: opacity 0.15s ease;
+  transition: opacity var(--dur-fast) ease;
 }
 
 .user-thumb:hover {
@@ -1154,7 +1134,7 @@ html[data-motion='full'] .assistant-card:hover .edge-light {
   height: 300px;
   background: radial-gradient(
     closest-side,
-    color-mix(in srgb, var(--beam-head) 80%, transparent),
+    color-mix(in srgb, var(--sheen) 80%, transparent),
     transparent 70%
   );
 }
@@ -1217,7 +1197,7 @@ html[data-motion='full'] .assistant-card:hover .edge-light-spot {
   align-items: center;
   gap: 4px;
   opacity: 0;
-  transition: opacity 0.14s ease;
+  transition: opacity var(--dur-fast) ease;
 }
 
 .assistant-card:hover .head-actions,
@@ -1287,7 +1267,7 @@ html[data-motion='full'] .assistant-card:hover .edge-light-spot {
   border-radius: 9px;
   background: var(--bg-elevated);
   border: 1px solid var(--border-subtle);
-  transition: border-color 0.14s ease;
+  transition: border-color var(--dur-fast) ease;
 }
 
 .trans-item-row:hover {
@@ -1363,16 +1343,6 @@ html[data-motion='full'] .assistant-card:hover .edge-light-spot {
   color: var(--text-secondary);
   padding: 2px 2px 0;
   line-height: 1.6;
-}
-
-.spin {
-  animation: spinAnim 0.8s linear infinite;
-}
-
-@keyframes spinAnim {
-  to {
-    transform: rotate(360deg);
-  }
 }
 
 .error-box {

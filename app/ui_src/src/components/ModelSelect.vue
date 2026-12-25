@@ -5,6 +5,7 @@ import ModelPicker from './ModelPicker.vue'
 import { effortLabel, useModelFamilies } from '../composables/useModelFamilies'
 import { ENGINE_LABELS, engineOfModel, type ModelEngine, type ModelOption, type QuotaGroup } from '../types'
 import { headlinePercent, quotaFor, quotaTone } from '../utils/quota'
+import { zoomOf } from '../utils/dom'
 
 /**
  * Unified model selector shared by the composer's tool row (`variant="composer"`) and
@@ -78,13 +79,15 @@ const display = computed(() => {
   const fam = familyOf(slug)
   const effort = fam ? effortOf(slug) : ''
   const following = props.followDefault !== undefined && !props.modelValue
+  // A fresh install, until the engines have answered.
+  if (!slug) return { prefix: '', name: '讀取模型中…', effort: '', engine: '' }
 
   if (props.variant === 'composer') {
     let name: string
     if (!fam) {
       name = slug.replace(/^(cc|capi|codex|gapi):/, '').split('@')[0]
     } else {
-      const short = fam.label.replace(/^Gemini 4 /, 'G4 ').replace(/^Claude /, '')
+      const short = fam.label.replace(/^Gemini (\d+(?:\.\d+)?) /, 'G$1 ').replace(/^Claude /, '')
       name = (COMPACT_ENGINE_PREFIX[fam.engine] ?? '') + short
     }
     return {
@@ -103,26 +106,11 @@ const display = computed(() => {
   }
 })
 
-/**
- * Measure the effective CSS zoom ratio between getBoundingClientRect() viewport
- * pixels and unscaled layout CSS pixels inside `<html style="zoom: ...">`.
- */
-function getZoomScale(el: HTMLElement): number {
-  if (el.offsetWidth > 0) {
-    const measured = el.getBoundingClientRect().width / el.offsetWidth
-    if (Number.isFinite(measured) && measured > 0.25 && measured < 4) {
-      return measured
-    }
-  }
-  const raw = parseFloat(getComputedStyle(document.documentElement).zoom || '1')
-  return Number.isFinite(raw) && raw > 0 ? raw : 1
-}
-
 function place() {
   const el = triggerRef.value
   if (!el) return
 
-  const scale = getZoomScale(el)
+  const scale = zoomOf(el)
   const rawRect = el.getBoundingClientRect()
 
   // Convert viewport coordinates into layout CSS pixels (zoom-invariant)
@@ -364,7 +352,7 @@ defineExpose({ toggle, close, isOpen: open })
   text-align: left;
   cursor: pointer;
   white-space: nowrap;
-  transition: border-color 0.14s ease, background 0.14s ease, color 0.14s ease;
+  transition: border-color var(--dur-fast) ease, background var(--dur-fast) ease, color var(--dur-fast) ease;
 }
 
 .msel-dot {
@@ -396,7 +384,7 @@ defineExpose({ toggle, close, isOpen: open })
 .msel-chev {
   color: var(--text-muted);
   flex-shrink: 0;
-  transition: transform 0.14s ease, color 0.14s ease;
+  transition: transform var(--dur-fast) ease, color var(--dur-fast) ease;
 }
 
 .msel.open .msel-chev {
