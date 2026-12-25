@@ -2,33 +2,14 @@
 is left on the screen, and the marks and buttons never move sideways."""
 from __future__ import annotations
 
-import math
-
 import capture_motion as m
 
-SCREEN = (0, 0, 3840, 2160)
-
-
-def test_the_opening_covers_the_screen_from_any_point() -> None:
-    for centre in ((0, 0), (1900, 1000), (3839, 2159)):
-        full = m.reach(centre, SCREEN)
-        assert all(math.dist(centre, c) <= full for c in ((0, 0), (3840, 0), (0, 2160), (3840, 2160)))
-    radii = [m.open_radius(m.OPEN_S * i / 20, 2000.0) for i in range(20)]
-    assert radii[0] == 0.0 and radii == sorted(radii) and max(radii) <= 2000.0
-    assert m.open_radius(m.OPEN_S, 2000.0) is None
-
-
-def test_leaving_closes_in_to_nothing() -> None:
-    radii = [m.leave_radius(m.LEAVE_S * i / 20, 2000.0) for i in range(21)]
-    assert radii[0] == 2000.0 and abs(radii[-1]) < 1e-6
-    assert radii == sorted(radii, reverse=True)
-    assert m.leave_radius(9.0, 2000.0) == radii[-1]
-
-
-def test_the_flash_only_fades() -> None:
-    alphas = [m.flash_alpha(m.FLASH_S * i / 10) for i in range(11)]
-    assert alphas[0] == m.FLASH and alphas == sorted(alphas, reverse=True) and alphas[-1] == 0.0
-    assert m.flash_alpha(-1.0) == 0.0
+def test_the_picker_fades_in_and_out_whole() -> None:
+    came = [m.open_alpha(m.OPEN_S * i / 20) for i in range(21)]
+    assert came[0] == 0.0 and came == sorted(came) and abs(came[-1] - 1.0) < 1e-6
+    left = [m.leave_alpha(m.LEAVE_S * i / 20) for i in range(21)]
+    assert left[0] == 1.0 and left == sorted(left, reverse=True) and abs(left[-1]) < 1e-6
+    assert m.open_alpha(9.0) == came[-1] and m.leave_alpha(9.0) == left[-1]
 
 
 def test_the_scan_crosses_the_whole_box_once() -> None:

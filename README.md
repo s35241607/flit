@@ -299,6 +299,7 @@ flit/
     ├── job_guard.py              # 操作電腦：用 Windows Job Object 管住它啟動的程式
     ├── hotkey.py                 # Win32 全域熱鍵、反白取字、多螢幕定位、開機自啟
     ├── screen_capture.py         # Alt+Q 框選畫面、標出文字與操作面板
+    ├── capture_look.py           # 框選面板的字體、配色與卡片外觀（與工具列共用）
     ├── capture_motion.py         # 框選畫面的動畫時間
     ├── capture_marks.py          # 框選圖片上的標記與馬賽克
     ├── screen_text.py            # 以 Windows 內建功能在本機辨識圖中文字

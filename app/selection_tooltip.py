@@ -256,6 +256,11 @@ DT_BODY = DT_WORDBREAK | DT_EDITCONTROL | DT_NOPREFIX
 DT_NOCLIP = 0x0100
 DT_RUN = DT_SINGLELINE | DT_NOPREFIX | DT_NOCLIP  # a piece of one line of the result text
 
+# GDI text (gamma-corrected ClearType) renders Noto Sans TC Medium as crisp and
+# full-bodied as Chromium WebView2 does. The first installed one is used.
+LABEL_FONTS = ("Noto Sans TC Medium", "Noto Sans TC", "Microsoft JhengHei UI", "Segoe UI Variable Text", "Segoe UI")
+MONO_FONTS = ("JetBrainsMono NF", "Cascadia Code", "Consolas")
+ICON_FONTS = ("Segoe Fluent Icons", "Segoe MDL2 Assets")
 # Segoe Fluent Icons / MDL2 glyphs for the result-mode action buttons (same icons
 # as the Web UI's Lucide Copy / ClipboardPaste / Check).
 ICON_GLYPHS = {
@@ -1347,6 +1352,72 @@ class _Surface:
             self.hbmp = None
 
 
+def draw_texts(g: Any, hfonts: dict[str, int], texts: list[tuple[Any, ...]]) -> None:
+    """(font, text, left, top, right, bottom, colour, DT_ flags, clip) each, in one GDI pass."""
+    if not texts:
+        return
+    hp = g.GetHdc()
+    try:
+        hdc = int(hp.ToInt64())
+        _gdi32.SetBkMode(hdc, GDI_TRANSPARENT)
+        rect = wintypes.RECT()
+        first_font = None
+        current = 0
+        for font, text, left, top, right, bottom, colour, flags, clip in texts:
+            hfont = hfonts.get(font, 0)
+            if not hfont or not text:
+                continue
+            if hfont != current:
+                prev = _gdi32.SelectObject(hdc, hfont)
+                if first_font is None:
+                    first_font = prev
+                current = hfont
+            _gdi32.SetTextColor(hdc, colour[0] | (colour[1] << 8) | (colour[2] << 16))
+            rect.left, rect.top, rect.right, rect.bottom = int(left), int(top), int(right), int(bottom)
+            if clip is None:
+                _user32.DrawTextW(hdc, text, -1, ctypes.byref(rect), flags)
+            else:
+                saved = _gdi32.SaveDC(hdc)
+                _gdi32.IntersectClipRect(hdc, *clip)
+                _user32.DrawTextW(hdc, text, -1, ctypes.byref(rect), flags)
+                _gdi32.RestoreDC(hdc, saved)
+        if first_font is not None:
+            _gdi32.SelectObject(hdc, first_font)
+    finally:
+        g.ReleaseHdc(hp)
+
+
+def palette_rgb(pal: dict[str, Any]) -> dict[str, tuple[int, int, int]]:
+    """A skin's colours as the toolbar (and the capture picker) uses them."""
+    light = bool(pal.get("light"))
+    rgb = {
+        "bg": hex_rgb(pal["bg"]),
+        "elev": hex_rgb(pal["elevated"]),
+        "hover": hex_rgb(pal["hover"]),
+        "border": hex_rgb(pal["border"]),
+        "text": hex_rgb(pal["text"]),
+        "muted": hex_rgb(pal["muted"]),
+        "accent": hex_rgb(pal["accent"]),
+        "accent_bg": hex_rgb(pal["accent_bg"]),
+        "danger": hex_rgb(pal.get("danger", "#F87171")),
+        "success": hex_rgb(pal.get("success", SUCCESS_LIGHT if light else SUCCESS_DARK)),
+        "warning": hex_rgb(pal.get("warning", WARNING_LIGHT if light else WARNING_DARK)),
+    }
+    # Busy text shimmer: a white light on dark skins, the ink colour on light ones.
+    rgb["peak"] = rgb["text"] if light else (255, 255, 255)
+    # The sheen's light: the accent lifted 40% towards white on dark skins (--sheen).
+    rgb["head"] = rgb["accent"] if light else mix_rgb(rgb["accent"], (255, 255, 255), 0.40)
+    # Text on an accent fill (--skin-accent-fg), and the primary chip under the pointer:
+    # the accent lifted on dark skins, deepened on light ones.
+    rgb["accent_fg"] = hex_rgb(pal.get("accent_fg", "#FFFFFF" if light else "#0B0E14"))
+    rgb["accent_hover"] = (
+        mix_rgb(rgb["accent"], (0, 0, 0), 0.12) if light else mix_rgb(rgb["accent"], (255, 255, 255), 0.16)
+    )
+    # Placeholder lines at full strength (they pulse from the card's own fill).
+    rgb["skeleton"] = mix_rgb(rgb["border"], rgb["muted"], 0.35)
+    return rgb
+
+
 class _PaintRes:
     """Fonts (GDI+ fonts and their GDI HFONTs), colours and the reusable GDI+ objects of
     one toolbar look; rebuilt when the scale or the skin changes."""
@@ -1636,8 +1707,9 @@ class _Afterimage:
             self._shadow_key = key
         ctypes.memmove(card.bits, shadow.bits, card.w * card.h * 4)
 
+    @classmethod
     def _draw_shadow(
-        self,
+        cls,
         g: Any,
         rect: tuple[int, int, int, int],
         size: tuple[int, int],
@@ -1651,9 +1723,9 @@ class _Afterimage:
         import System.Drawing.Imaging as Imaging  # type: ignore
 
         x, y, w, h = rect
-        f = max(2, int(round(self.SHADOW_BLUR_DIP * scale)))
+        f = max(2, int(round(cls.SHADOW_BLUR_DIP * scale)))
         sw, sh = size[0] // f + 3, size[1] // f + 3
-        gain = 1.0 if light else self.SHADOW_DARK_GAIN
+        gain = 1.0 if light else cls.SHADOW_DARK_GAIN
         small = Drawing.Bitmap(sw, sh, Imaging.PixelFormat.Format32bppPArgb)
         try:
             sg = Drawing.Graphics.FromImage(small)
@@ -1661,7 +1733,7 @@ class _Afterimage:
                 sg.SmoothingMode = Drawing2D.SmoothingMode.AntiAlias
                 sg.PixelOffsetMode = Drawing2D.PixelOffsetMode.Half  # as the scale-up reads it
                 sg.Clear(Drawing.Color.Transparent)
-                for inset_dip, drop_dip, alpha in self.SHADOW_LAYERS_DIP:
+                for inset_dip, drop_dip, alpha in cls.SHADOW_LAYERS_DIP:
                     inset, drop = inset_dip * scale, drop_dip * scale
                     path = _make_round_path(
                         (x + inset) / f, (y + inset + drop) / f, (w - 2 * inset) / f, (h - 2 * inset) / f,
@@ -3232,22 +3304,8 @@ class FloatingSelectionTooltip:
     def _resolve_font_families(self) -> tuple[str, str]:
         if self._font_label_family and self._font_mono_family:
             return self._font_label_family, self._font_mono_family
-        # GDI text (gamma-corrected ClearType) renders Noto Sans TC Medium as crisp and
-        # full-bodied as Chromium WebView2 does.
-        label_candidates = (
-            "Noto Sans TC Medium",
-            "Noto Sans TC",
-            "Microsoft JhengHei UI",
-            "Segoe UI Variable Text",
-            "Segoe UI",
-        )
-        mono_candidates = (
-            "JetBrainsMono NF",
-            "Cascadia Code",
-            "Consolas",
-        )
-        self._font_label_family = self._first_installed(label_candidates) or "Microsoft JhengHei UI"
-        self._font_mono_family = self._first_installed(mono_candidates) or "Consolas"
+        self._font_label_family = self._first_installed(LABEL_FONTS) or "Microsoft JhengHei UI"
+        self._font_mono_family = self._first_installed(MONO_FONTS) or "Consolas"
         return self._font_label_family, self._font_mono_family
 
     def _make_icon_font(self) -> Any | None:
@@ -3256,7 +3314,7 @@ class FloatingSelectionTooltip:
         import System.Drawing as Drawing  # type: ignore
 
         if self._font_icon_family is None:
-            self._font_icon_family = self._first_installed(("Segoe Fluent Icons", "Segoe MDL2 Assets"))
+            self._font_icon_family = self._first_installed(ICON_FONTS)
         if not self._font_icon_family:
             return None
         size = float(max(10.0, 12.0 * self._dpi_scale))
@@ -3284,33 +3342,8 @@ class FloatingSelectionTooltip:
             res.fonts["icon"] = icon
         for name, font in res.fonts.items():
             res.hfonts[name] = int(font.ToHfont().ToInt64())
-        light = bool(pal.get("light"))
-        res.light = light
-        rgb = {
-            "bg": hex_rgb(pal["bg"]),
-            "elev": hex_rgb(pal["elevated"]),
-            "hover": hex_rgb(pal["hover"]),
-            "border": hex_rgb(pal["border"]),
-            "text": hex_rgb(pal["text"]),
-            "muted": hex_rgb(pal["muted"]),
-            "accent": hex_rgb(pal["accent"]),
-            "accent_bg": hex_rgb(pal["accent_bg"]),
-            "danger": hex_rgb(pal.get("danger", "#F87171")),
-            "success": hex_rgb(pal.get("success", SUCCESS_LIGHT if light else SUCCESS_DARK)),
-            "warning": hex_rgb(pal.get("warning", WARNING_LIGHT if light else WARNING_DARK)),
-        }
-        # Busy text shimmer: a white light on dark skins, the ink colour on light ones.
-        rgb["peak"] = rgb["text"] if light else (255, 255, 255)
-        # The sheen's light: the accent lifted 40% towards white on dark skins (--sheen).
-        rgb["head"] = rgb["accent"] if light else mix_rgb(rgb["accent"], (255, 255, 255), 0.40)
-        # Text on an accent fill (--skin-accent-fg), and the primary chip under the pointer:
-        # the accent lifted on dark skins, deepened on light ones.
-        rgb["accent_fg"] = hex_rgb(pal.get("accent_fg", "#FFFFFF" if light else "#0B0E14"))
-        rgb["accent_hover"] = (
-            mix_rgb(rgb["accent"], (0, 0, 0), 0.12) if light else mix_rgb(rgb["accent"], (255, 255, 255), 0.16)
-        )
-        # Placeholder lines at full strength (they pulse from the card's own fill).
-        rgb["skeleton"] = mix_rgb(rgb["border"], rgb["muted"], 0.35)
+        res.light = bool(pal.get("light"))
+        rgb = palette_rgb(pal)
         res.rgb = rgb
         res.brush = Drawing.SolidBrush(Drawing.Color.Black)
         res.pen = Drawing.Pen(Drawing.Color.Black, 1.0)
@@ -4944,38 +4977,7 @@ class FloatingSelectionTooltip:
     def _draw_texts(self, g: Any, texts: list[tuple[Any, ...]]) -> None:
         """All labels of a frame in one GDI pass on the frame's own DC: DrawTextW with a
         transparent background, ClearType blended onto what is already drawn."""
-        if not texts:
-            return
-        hfonts = self._res.hfonts
-        hp = g.GetHdc()
-        try:
-            hdc = int(hp.ToInt64())
-            _gdi32.SetBkMode(hdc, GDI_TRANSPARENT)
-            rect = wintypes.RECT()
-            first_font = None
-            current = 0
-            for font, text, left, top, right, bottom, colour, flags, clip in texts:
-                hfont = hfonts.get(font, 0)
-                if not hfont or not text:
-                    continue
-                if hfont != current:
-                    prev = _gdi32.SelectObject(hdc, hfont)
-                    if first_font is None:
-                        first_font = prev
-                    current = hfont
-                _gdi32.SetTextColor(hdc, colour[0] | (colour[1] << 8) | (colour[2] << 16))
-                rect.left, rect.top, rect.right, rect.bottom = int(left), int(top), int(right), int(bottom)
-                if clip is None:
-                    _user32.DrawTextW(hdc, text, -1, ctypes.byref(rect), flags)
-                else:
-                    saved = _gdi32.SaveDC(hdc)
-                    _gdi32.IntersectClipRect(hdc, *clip)
-                    _user32.DrawTextW(hdc, text, -1, ctypes.byref(rect), flags)
-                    _gdi32.RestoreDC(hdc, saved)
-            if first_font is not None:
-                _gdi32.SelectObject(hdc, first_font)
-        finally:
-            g.ReleaseHdc(hp)
+        draw_texts(g, self._res.hfonts, texts)
 
     def _draw_shimmer(self, g: Any, now: float, text: str, x: int, y: int, w: int, h: int, text_w: int) -> None:
         """The busy text with a light sweeping across it (the demo's background-clip

@@ -36,6 +36,7 @@ flit/
     ├── plugin_loader.py             # External .py / .json slash plugins: discovery, SHA-256 trust, runs via plugin_runner
     ├── plugin_runner.py             # Child-process entry that loads ONE plugin and prints JSON (python -I)
     ├── screen_capture.py            # Capture hotkey (Alt+Q): the picker over all monitors (a dimmed copy of the screen), the words marked in the box, its handles and panel, the picture's encoding
+    ├── capture_look.py              # The picker's panel, hint and size tag drawn with the toolbar's fonts, colours, corners and shadow
     ├── capture_motion.py            # Timings of the capture picker's motion (pure functions)
     ├── capture_marks.py             # What the user draws on the boxed picture (box, arrow, pen, text, mosaic): undo / redo and drawing
     ├── screen_text.py               # Windows' own OCR (Windows.Media.Ocr through reflection), on this machine; picks the reading of the right language
@@ -124,7 +125,7 @@ Runtime locations: program `%LOCALAPPDATA%\Programs\Flit\app` (with its `.venv`)
 - Python 3.12 runs from the `uv`-managed `app\.venv` of the installed copy; dependencies are pinned in `app/requirements.txt`.
 - Always run bytecode syntax check (from `app\`) before finishing:
   ```powershell
-  python -m py_compile launcher.py brand.py install_support.py app.py storage.py hotkey.py agy_bridge.py engines.py model_store.py tts_engine.py selection_tooltip.py plugin_loader.py plugin_runner.py history.py window_switcher.py inline_text.py tool_policy.py job_guard.py notices.py screen_capture.py capture_motion.py capture_marks.py screen_text.py speech_player.py
+  python -m py_compile launcher.py brand.py install_support.py app.py storage.py hotkey.py agy_bridge.py engines.py model_store.py tts_engine.py selection_tooltip.py plugin_loader.py plugin_runner.py history.py window_switcher.py inline_text.py tool_policy.py job_guard.py notices.py screen_capture.py capture_look.py capture_motion.py capture_marks.py screen_text.py speech_player.py
   ```
 - Run the unit tests from the repo root (`conftest.py` points every test at its own temp data dir; no pywebview needed):
   ```powershell
@@ -184,7 +185,8 @@ Run `install.ps1` and `deploy-local.ps1` from the user's real terminal: an agent
   - The words are read while the user drags: one reading at a time, always of the newest box, with a `24px` margin so a word the edge cuts is read whole. `boxed_words` is the one place that says which words count (more than half inside, not under mosaic); the marks on the picture, the panel's text, 朗讀 and 複製文字 all use it, so what is marked is what is used.
   - Pixels go to .NET through `Marshal.Copy` (`_as_net_bytes`), never `Array[Byte](raw)`: that converts byte by byte holding the GIL and froze Flit for seconds on a large box. A box over `OCR_UPSCALE_AREA` is read at its own size.
   - Three surfaces: `_bright` (the screen, never drawn on; the words are read from it), `_shown` (with the marks; what is handed over) and `_dim`. A pen line is drawn into `_shown` piece by piece; undo copies `_bright` back and draws the rest again. Word marks and handles are painted on the window only, never into the picture.
-  - Motion state is as of the last frame: `_paint` takes the dimming's radius from `_swept` and the window light from `_glide_shown`, never from the clock. A paint that computed its own newer place left rings and edges of the old one on the screen. After changing it, compare the screen with a full repaint once the pump has stopped: no pixel may differ.
+  - Motion state is as of the last frame: `_paint` takes the window light from `_glide_shown`, never from the clock. A paint that computed its own newer place left edges of the old one on the screen. Antialiased shapes painted over the picture use `PixelOffsetMode.Half` and stay inside the rect that is invalidated for them. After changing it, compare the screen with a full repaint once the pump has stopped: no pixel may differ.
+  - The picker fades with the form's `Opacity`: the compositor blends it and nothing is painted. `capture_look.Card` is drawn on an opaque surface (GDI text) and composed with its corners and shadow only while it springs in (7 ms); at rest only its inside is copied, so draw nothing in its corners. Fonts, colours, text and shadow come from `selection_tooltip` (`LABEL_FONTS`, `palette_rgb`, `draw_texts`, `_Afterimage._draw_shadow`): change them there, for both.
   - While the picker is open at full motion WinForms keeps one screen-sized double buffer (`_keep_paint_buffer`; it otherwise makes one per paint, 10 ms at 4K); closing frees it. `is_open` is False while the picker is leaving, and opening again then takes the old one down first.
   - `hotkey.visible_window_rects` (what a click can box) reads places and class names only: never a title, never logged.
   - The picker's window has no input method (`ImmAssociateContext`), so the tools' letter keys work with a Chinese one on; the text tool is a real `TextBox`, which keeps it. The save dialog is owned by a point at the box, with `_modal` set so losing the focus to it does not close the picker.

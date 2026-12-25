@@ -77,6 +77,34 @@ def test_panel_stays_on_the_monitor_and_off_the_box(work: sc.Rect, scale: float)
         assert not (covers and room), (box, x, y)
 
 
+@pytest.mark.parametrize("scale", [0.7, 1.0, 1.25, 1.5, 2.25])
+def test_the_panel_is_as_wide_as_the_result_card_and_its_buttons_fit(scale: float) -> None:
+    from selection_tooltip import RESULT_W_DIP
+
+    assert sc.PANEL_W == RESULT_W_DIP
+    picker = sc.RegionPicker(lambda: None)
+    picker._scale = scale
+    # Noto Sans TC: a CJK character is as wide as the font size.
+    picker._use_look = lambda: type("L", (), {"measure": lambda _s, text: (round(len(text) * 13 * scale), 0)})()
+    picker._lay_out_panel()
+    rects = [r for r, _name in picker._buttons]
+    edge = round(10 * scale)
+    for r in rects:
+        assert r[0] >= edge and r[2] <= round(sc.PANEL_W * scale) - edge and r[3] <= round(sc.PANEL_H * scale)
+    for a, b in itertools.combinations(rects, 2):
+        assert a[2] <= b[0] or b[2] <= a[0] or a[3] <= b[1] or b[3] <= a[1], (a, b)
+
+
+def test_size_and_colours_show_only_with_a_tool_they_change() -> None:
+    picker = sc.RegionPicker(lambda: None)
+    shown = {}
+    for tool in ("", "rect", "arrow", "pen", "text", "mosaic"):
+        picker._tool = tool
+        shown[tool] = picker._offered("size") and picker._offered(cm.COLOURS[0])
+        assert picker._offered("undo") and picker._offered("translate")
+    assert shown == {"": False, "rect": True, "arrow": True, "pen": True, "text": True, "mosaic": False}
+
+
 def test_undo_and_redo() -> None:
     marks = cm.Marks()
     a = cm.Mark("rect", "#EF4444", 4, [(0, 0), (50, 50)])
