@@ -20,7 +20,7 @@
 
 ## 操作示範 Demo
 
-https://github.com/user-attachments/assets/4a30573d-3ac1-4abd-b832-938b8323cebf
+https://github.com/user-attachments/assets/de7f8c15-8b6b-405f-ab5e-96a54279fd03
 
 <p align="center"><sub>1 分鐘介紹影片，有中文旁白與配樂，請開聲音觀看。不方便開聲音可以看<a href="docs/demo.webp">無聲動畫版</a>。</sub></p>
 
