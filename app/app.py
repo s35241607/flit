@@ -42,6 +42,7 @@ from inline_text import clean_result, preview_result
 from hotkey import (
     DpiFollower,
     MultiHotkeyManager,
+    NoSelection,
     ShowSignalListener,
     SingleInstanceLock,
     activate_window,
@@ -2246,7 +2247,7 @@ class FlitApp:
         # Ctrl+C runs, before the tooltip takes focus.
         probe: dict[str, Any] = {"state": "unknown", "rect": None}
         caret = has_win32_caret(anchor_hwnd)
-        no_selection = threading.Event()
+        no_selection = NoSelection()
 
         def _probe() -> None:
             t0 = time.perf_counter()
@@ -2254,6 +2255,7 @@ class FlitApp:
             probe["ms"] = (time.perf_counter() - t0) * 1000
             # Lets the capture stop waiting for a Ctrl+C that will never copy anything.
             if probe.get("state") == "edit-no-selection":
+                no_selection.probe_s = time.perf_counter() - t0
                 no_selection.set()
 
         probe_thread = threading.Thread(target=_probe, daemon=True, name="SelectionProbe")
@@ -2279,7 +2281,7 @@ class FlitApp:
                 rect = probe.get("rect")
                 if rect and not anchor.get("caret") and probe.get("state") != "edit-no-selection":
                     try:
-                        at = get_selection_anchor(self._prev_hwnd, text_rect=rect)
+                        at = get_selection_anchor(anchor_hwnd, text_rect=rect)
                     except Exception:
                         at = anchor
                 self.selection_tooltip.show_reading(at, skin_id=skin, ui_zoom=zoom)

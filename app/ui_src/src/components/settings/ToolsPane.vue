@@ -127,7 +127,7 @@ watch(
           @click="toolsSubTab = 'builtin'"
         >
           <span>內建斜線工具</span>
-          <span class="subtab-count">{{ LOCAL_SLASH_COMMANDS.filter((t) => isToolEnabled(t.cmd)).length }} / {{ LOCAL_SLASH_COMMANDS.length }}</span>
+          <span class="subtab-count" :style="{ minWidth: `calc(${String(LOCAL_SLASH_COMMANDS.length).length * 2 + 3}ch + 12px)` }">{{ LOCAL_SLASH_COMMANDS.filter((t) => isToolEnabled(t.cmd)).length }} / {{ LOCAL_SLASH_COMMANDS.length }}</span>
         </button>
         <button
           type="button"

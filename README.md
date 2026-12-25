@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>隨叫隨到，用完即走：Windows 上的 AI 懸浮小窗</strong><br/>
-  一個熱鍵喚出 ・ 反白即翻譯 ・ 打字切換視窗 ・ 接上你已有的 Antigravity、Claude、Codex
+  一個熱鍵喚出 ・ 反白即翻譯 ・ 打字切換視窗 ・ 上網查、動手做 ・ 接上你已有的 Antigravity、Claude、Codex
 </p>
 
 <p align="center">
@@ -22,11 +22,11 @@
 
 https://github.com/user-attachments/assets/4a30573d-3ac1-4abd-b832-938b8323cebf
 
-<p align="center"><sub>52 秒介紹影片，有中文旁白與配樂，請開聲音觀看。不方便開聲音可以看<a href="docs/demo.webp">無聲動畫版</a>。</sub></p>
+<p align="center"><sub>1 分鐘介紹影片，有中文旁白與配樂，請開聲音觀看。不方便開聲音可以看<a href="docs/demo.webp">無聲動畫版</a>。</sub></p>
 
 <p align="center"><sub>影片原始碼：<a href="docs/video/intro.html">docs/video/intro.html</a>（HTML 動態排版；<code>build_audio.py</code> 產生旁白與配樂，<code>render.py</code> 輸出 1080p / 60fps 的 MP4 與無聲動畫）</sub></p>
 
-> 按 **`Alt + Space`** 喚出小窗直接提問；在任何軟體反白文字按 **`Alt + E`**，一鍵翻譯或潤飾：**輸入框裡原地替換，網頁和訊息則直接顯示結果**。按 **`Alt + W`** 打幾個字就切到要找的視窗。輸入 **`/`** 開啟指令面板，快捷網址與 15 種離線工具不耗任何額度。用完按 **`Esc`**，視窗立刻收起。
+> 按 **`Alt + Space`** 喚出小窗直接提問；在任何軟體反白文字按 **`Alt + E`**，一鍵翻譯或潤飾：**輸入框裡原地替換，網頁和訊息則直接顯示結果**。按 **`Alt + W`** 打幾個字就切到要找的視窗。輸入 **`/`** 開啟指令面板，快捷網址與 15 種離線工具不耗任何額度。用 Claude 時，還能**上網搜尋並附上來源**，或在你同意後**動手處理電腦裡的檔案**。用完按 **`Esc`**，視窗立刻收起。
 
 Flit 原名 **Antigravity Quick Chat**，以前是 Antigravity 的外掛；現在是獨立的桌面程式，不需要開著 Antigravity，也能改用 Claude Code、Codex 或 API 金鑰。從舊版升級時，安裝程式會自動搬移設定與紀錄（見[從 Antigravity Quick Chat 升級](#從-antigravity-quick-chat-升級)）。
 
@@ -36,32 +36,42 @@ Flit 原名 **Antigravity Quick Chat**，以前是 Antigravity 的外掛；現�
 
 - **全域熱鍵**：`Alt + Space` 喚出 / 隱藏、`Alt + E` 反白動作、`Alt + W` 切換視窗，三個都能在設定裡重新錄製；切換視窗也可以在輸入框打 `/w`。多螢幕時小窗會出現在**滑鼠所在的螢幕**。
 - **反白浮動動作列（`Alt + E`）**：
-  - 在游標或文字框旁彈出迷你工具列，按 **`1` ~ `9`** 或點擊執行；內建**翻譯**（中文翻英文、其他語言翻成繁體中文）、中文潤飾、商務英文潤飾、整理重點、解釋 / 除錯，也可以「自訂…」臨時下指令。
-  - **自動判斷選取位置**：在可編輯的輸入框內**原地替換**原文；選取的是網頁、文件或聊天訊息等唯讀文字時，結果顯示在**浮動結果卡片**，可一鍵複製或貼上，不會誤貼到別處。
-  - 沒有框選文字時，自動擷取游標到輸入框開頭的內容。動作可在設定中新增、**拖曳排序**（對應數字鍵）與刪除，並各自指定「原地替換」或「在主視窗顯示」。
+  - 在游標或文字框旁彈出迷你工具列，按 **`Enter`**（或再按一次 `Alt + E`）執行第一個動作，按 **`1` ~ `9`** 或點擊執行其他動作；內建**翻譯**（中文翻英文、其他語言翻成繁體中文）、中文潤飾、商務英文潤飾、整理重點、解釋 / 除錯，也可以「自訂…」臨時下指令。
+  - **自動判斷選取位置**：在可編輯的輸入框內**原地替換**原文；選取的是網頁、文件或聊天訊息等唯讀文字時，結果邊產生邊顯示在**浮動結果卡片**，可以複製、貼回、重新生成、換動作、對照原文，或在主視窗繼續問，不會誤貼到別處。工具列擋到內容時可以拖開。
+  - 在輸入框裡沒有框選文字時，自動擷取游標到輸入框開頭的內容；其他地方沒選到文字，會提示你改用剪貼簿的文字，或打開主視窗。動作可在設定中新增、**拖曳排序**（對應數字鍵）與刪除，並各自指定「原地替換」或「在主視窗顯示」。
   - 三種觸發模式：**浮動工具列**（預設）、**視窗內動作列**，或**直接自動翻譯**。
 - **打字切換視窗（`Alt + W`）**：列出所有開著的視窗，用標題、程式名稱、字首縮寫或中文搜尋。`Enter` 切換、`Ctrl + Enter` 切過去並**貼上最新回覆**、`Shift + Enter` 把視窗**拉到目前的螢幕**、`Alt + 1` ~ `9` 直選。視窗標題只留在記憶體裡，不寫入磁碟；使用統計只記程式名稱。
-- **接上你已有的 AI（5 種引擎）**：在模型選單切換分頁即可換引擎，`Ctrl + Shift + E` 調整思考強度。
+- **接上你已有的 AI（5 種引擎）**：在模型選單（`Ctrl + M`）切換分頁即可換引擎，`Ctrl + Shift + E` 調整思考強度；換引擎或模型後，對話會接著原本的內容繼續。模型清單直接向各引擎查詢，新模型推出不必等 Flit 更新。
 
   | 引擎 | 需要什麼 |
   | :--- | :--- |
-  | **Antigravity** | `agy` CLI 並登入過一次；頂部即時顯示 5 小時與每週額度 |
-  | **Claude**（Claude Code） | `claude` CLI 並登入（只開放 Read 工具讀取附件） |
+  | **Antigravity** | `agy` CLI 並登入過一次；模型選單顯示 5 小時與每週額度 |
+  | **Claude**（Claude Code） | `claude` CLI 並登入；模型選單同樣顯示額度。預設只開放 Read 工具，**網路搜尋**與**操作電腦**要逐分頁開啟 |
   | **Codex** | `codex` CLI 或 Codex App 並登入（唯讀沙箱） |
   | **Claude API** / **Gemini API** | 在「設定 → 熱鍵與效能」填入 Anthropic / Gemini API Key（以 Windows DPAPI 加密保存） |
 
+- **網路搜尋（Claude Code 專用，`Ctrl + Shift + S`）**：在分頁上開啟後，Claude 會自己上網查，回覆中列出搜尋過程和可點開的來源。搜尋字詞由模型撰寫並送到搜尋服務，所以預設關閉。需要 Claude Code 2.1.259 以上。
+- **操作電腦（Claude Code 專用，`Ctrl + Shift + D`）**：選一個工作資料夾，Claude 就能讀寫檔案、執行 PowerShell 指令。
+  - 修改檔案、執行指令或讀取資料夾外的檔案前，會先顯示**審核卡**，列出實際的指令或修改內容；按 `Ctrl + Shift + Y` 允許、`Ctrl + Shift + N` 拒絕，5 分鐘沒回應就自動拒絕。可以勾選「這次對話不再詢問」。讀取工作資料夾裡的檔案，以及少數無害的指令，不會詢問。
+  - 存取密碼與金鑰等高風險動作會直接擋下，按停止或結束 Flit 會關閉它啟動的所有程式。
+  - **這不是沙箱**：你允許的指令擁有與你相同的權限，請看清楚再按。需要 Claude Code 2.1.337 以上的原生版（`claude.exe`，npm 版不支援）。
 - **`/` 指令面板：快捷網址＋離線工具**：
   - **快捷網址**：`/g 關鍵字`、`/gh`、`/jira 123` 直接開啟搜尋或內部系統，支援 `{q}` / `{raw}` 網址樣板與正規表示式自動偵測（例如貼上單號就建議開啟）。
   - **15 種零額度離線工具**：`/calc`、`/ts`、`/jwt`、`/json`（美化並轉 TypeScript）、`/b64`、`/b64d`、`/url`、`/urld`、`/case`、`/color`、`/uuid`、`/hash`、`/uni`、`/pass`、`/count`，全部在本機運算、不發出網路請求；貼上 JWT / JSON 會自動辨識。
   - **擴充外掛**：在設定中以 GUI 建立 Prompt / 文字片段指令，或把 `.py` / `.json` 外掛放進外掛資料夾。Python 外掛要你按下「信任」才會執行，檔案一改就要重新信任。
-- **翻譯卡片＋自然語音朗讀**：查單字時每個譯詞各自一列，可 **🔊 朗讀**、**`0.75x` 慢速**與單獨複製；整段翻譯把譯文和補充說明分開，`Ctrl + Shift + V` 直接貼回剛才的視窗。
-- **對話紀錄**：標題列「歷史」可搜尋、瀏覽過去的對話，按「繼續對話」就能接著問（空白分頁也會提供「繼續上次對話」），或匯出成 Markdown 檔；只存在本機，保留期間可設定，總量上限 100 MB，也可以完全關閉。
-- **備份設定**：設定 → 一般 可以匯出、匯入設定檔（不含 API 金鑰與外掛信任）。
-- **角色分頁（Presets）**：內建**翻譯**、**閒聊**、**程式快問**，`Ctrl + 1` ~ `9` 秒切；每個分頁可設定自己的 System Prompt、圖示與模型。
+- **翻譯卡片＋自然語音朗讀**：查單字時每個譯詞各自一列，可 **🔊 朗讀**、**`0.75x` 慢速**與單獨複製；整段翻譯把譯文和補充說明分開，`Ctrl + Shift + V` 直接貼回剛才的視窗；你輸入的原文也能朗讀。
+- **好用的回覆**：
+  - **引用追問**：選取回覆裡的一段文字，按 `Ctrl + Shift + Q` 針對它繼續問。
+  - **表格**：點表頭排序、拖曳調整欄位順序與寬度，6 列以上可以篩選；有數字欄位時能直接畫成**長條圖或折線圖**，並可複製到 Excel、複製成 Markdown 或存成 CSV。
+  - **程式碼**：語法高亮、行號、長內容摺疊，一鍵複製或存檔。
+- **完成通知**：Flit 不在前景時，回覆好了、失敗或等待你允許，會在螢幕右下角提示，點一下就打開；沒看過的回覆會在左側分頁圖示標上小點。可以在設定中關閉。
+- **對話紀錄（`Ctrl + H`）**：側欄依日期列出過去的對話，可以搜尋，點一下就切換過去接著問（空白分頁也會提供「繼續上次對話」），或匯出成 Markdown 檔；只存在本機，保留期間可設定，總量上限 100 MB，也可以完全關閉。
+- **備份設定**：「設定 → 熱鍵與效能」可以匯出、匯入設定檔（不含 API 金鑰、外掛信任與操作電腦的授權）。
+- **角色分頁（Presets）**：左側列內建**翻譯**、**閒聊**、**程式快問**，`Ctrl + 1` ~ `9` 秒切；每個分頁可設定自己的 System Prompt、圖示、模型，以及是否開啟網路搜尋與操作電腦。
 - **18 套暗色與亮色風格**：午夜藍調、夜櫻微醺、賽博龐克、抹茶靜謐、焦糖拿鐵、深海極光、純黑極簡、復古終端、酒紅絲絨、春櫻粉白、北歐純白、奶霜燕麥、晴空薄荷、薰衣草霧、日落暖橘、紙本墨韻、高對比、莫蘭迪。點擊即時預覽，並同步 Windows 11 圓角與邊框顏色。
-- **毛玻璃背景與動畫等級**：Windows 11 22H2 以上可開啟毛玻璃背景；動畫可選「完整」「精簡」「關閉」，並遵循 Windows 的「動畫效果」設定。
-- **介面縮放 70%–150%**：`Ctrl + +` / `-` / `0` 或 `Ctrl + 滾輪`，視窗大小可選擇等比跟著縮放。
-- **`Ctrl + V` 貼上截圖提問**：貼上報錯截圖或圖片直接問。
+- **毛玻璃背景與動畫等級**：Windows 11 22H2 以上可開啟毛玻璃背景；動畫可選「完整」「精簡」「關閉」，並遵循 Windows 的「動畫效果」設定；電腦跟不上時會自動改用較省資源的動畫。
+- **介面縮放 70%–150%**：`Ctrl + +` / `-` / `0` 或 `Ctrl + 滾輪`，視窗大小可選擇等比跟著縮放；多螢幕縮放比例不同時也維持清晰。
+- **貼上截圖提問**：`Ctrl + V` 貼上報錯截圖，或把圖片拖進視窗直接問。
 - **輕巧、安靜**：不開任何本機 Port，前端打包成單一 HTML 嵌入 Windows 內建的 WebView2；待機 CPU 近乎 0%，隱藏時自動降低 WebView2 記憶體用量；閒置的引擎程序會自動回收，再次喚出時預先啟動。意外結束時會自動重新啟動。
 - **企業網路友善**：語音朗讀自動套用 `HTTPS_PROXY` / `HTTP_PROXY`，並信任 Windows 根憑證。
 
@@ -73,25 +83,31 @@ Flit 原名 **Antigravity Quick Chat**，以前是 Antigravity 的外掛；現�
 | :---: | :---: |
 | <img src="docs/screenshot-selection-toolbar.png" alt="Selection Action Toolbar" width="420" /> | <img src="docs/screenshot-selection-result.png" alt="Selection Result Card" width="420" /> |
 
-| 單字翻譯卡片（夜櫻微醺） | 整段翻譯＋朗讀與貼回原視窗（春櫻粉白） |
+| 單字翻譯卡片與對話紀錄側欄（夜櫻微醺） | 整段翻譯＋朗讀與貼回原視窗（春櫻粉白） |
 | :---: | :---: |
 | <img src="docs/screenshot-translate-word.png" alt="Word Translation Card" width="420" /> | <img src="docs/screenshot-translate-sentence.png" alt="Sentence Translation Card" width="420" /> |
+
+| 網路搜尋：列出過程與來源（午夜藍調） | 操作電腦：執行前的審核卡（酒紅絲絨） |
+| :---: | :---: |
+| <img src="docs/screenshot-web-search.png" alt="Web Search with Sources" width="420" /> | <img src="docs/screenshot-approval.png" alt="Computer Access Approval Card" width="420" /> |
 
 | `/` 指令面板：快捷網址＋離線工具（抹茶靜謐） | `/json` 本機零額度轉換卡片（焦糖拿鐵） |
 | :---: | :---: |
 | <img src="docs/screenshot-slash-palette.png" alt="Slash Command Palette" width="420" /> | <img src="docs/screenshot-local-tool.png" alt="Local JSON Tool Card" width="420" /> |
 
-| 程式快問＋語法高亮（賽博龐克） | Antigravity 額度即時監控（深海極光） |
+| 程式快問＋語法高亮（賽博龐克） | 模型選單與剩餘額度（深海極光） |
 | :---: | :---: |
 | <img src="docs/screenshot-cyberpunk-code.png" alt="Cyberpunk Code Q&A" width="420" /> | <img src="docs/screenshot-quota.png" alt="Model Quota Popover" width="420" /> |
 
-| 反白動作設定：拖曳排序與執行方式（北歐純白） | 介面縮放與風格即時預覽（午夜藍調） |
+| 反白動作設定：拖曳排序與執行方式（薰衣草霧） | 介面縮放與風格即時預覽（午夜藍調） |
 | :---: | :---: |
 | <img src="docs/screenshot-selection-actions.png" alt="Selection Action Settings" width="420" /> | <img src="docs/screenshot-themes.png" alt="Appearance and Themes" width="420" /> |
 
-| 熱鍵錄製與視窗行為設定（奶霜燕麥） |
-| :---: |
-| <img src="docs/screenshot-settings.png" alt="Hotkey Recorder and Settings" width="420" /> |
+| 表格直接畫成圖表（北歐純白） | 熱鍵錄製與視窗行為設定（奶霜燕麥） |
+| :---: | :---: |
+| <img src="docs/screenshot-table-chart.png" alt="Reply Table as a Chart" width="420" /> | <img src="docs/screenshot-settings.png" alt="Hotkey Recorder and Settings" width="420" /> |
+
+<sub>截圖中的對話、額度與檔案皆為示範內容。</sub>
 
 ---
 
@@ -161,7 +177,7 @@ powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\Programs\Flit\uninst
 | 快捷鍵 | 功能 |
 | :--- | :--- |
 | `Alt + Space` | 喚出 / 隱藏 Flit |
-| `Alt + E` | 對反白文字（或游標前的內容）喚出動作列；動作列裡按 `1` ~ `9` 執行、`Esc` 關閉或取消 |
+| `Alt + E` | 對反白文字（或游標前的內容）喚出動作列；動作列裡按 `Enter` 或再按一次 `Alt + E` 執行第一個動作、`1` ~ `9` 執行指定動作、`Esc` 關閉或取消 |
 | `Alt + W` | 打字切換視窗 |
 
 **切換視窗清單**
@@ -183,7 +199,17 @@ powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\Programs\Flit\uninst
 | `Ctrl + Shift + V` | 把最新回覆貼回剛才的視窗 |
 | `Ctrl + Shift + R` | 朗讀 / 停止朗讀最新回覆 |
 | `Ctrl + L` 或 `/clear` | 清空目前分頁的對話 |
+| `Ctrl + H` | 開關對話紀錄 |
+| `Alt + ←` / `→` | 移動表格欄位（表頭聚焦時） |
 | `/export` | 把目前分頁的對話存成 Markdown 檔 |
+
+**網路搜尋與操作電腦（Claude Code）**
+
+| 快捷鍵 | 功能 |
+| :--- | :--- |
+| `Ctrl + Shift + S` | 開關目前分頁的網路搜尋 |
+| `Ctrl + Shift + D` | 開關目前分頁的操作電腦 |
+| `Ctrl + Shift + Y` / `N` | 允許 / 拒絕審核卡上的動作 |
 
 **分頁與模型**
 
@@ -200,6 +226,7 @@ powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\Programs\Flit\uninst
 | `Enter` / `Shift + Enter` | 送出 / 換行 |
 | `↑` / `↓` | 輸入框空白時叫回之前的提問 |
 | `/` | 開啟指令面板，`Tab` 補完 |
+| `=` | 本機計算機（例：`= 1280 * 1.05`） |
 | `Ctrl + V` | 貼上截圖提問（也可以拖曳圖片進視窗） |
 | `1` ~ `9` | 視窗內動作列模式下，執行對應的反白動作 |
 
@@ -247,13 +274,20 @@ flit/
     ├── launcher.py               # 進入點：單一執行個體、意外結束時自動重新啟動
     ├── app.py                    # pywebview 視窗、系統匣、熱鍵與 JS Bridge
     ├── brand.py                  # 產品名稱、版本與資料夾位置
-    ├── agy_bridge.py             # 引擎程序管理：串流、預熱、閒置回收、額度查詢
+    ├── install_support.py        # 安裝程式的輔助：資料搬移、開機自啟、偵測引擎
+    ├── agy_bridge.py             # 引擎程序管理：串流、預熱、閒置回收、額度與審核
     ├── engines.py                # Claude Code / Claude API / Codex / Gemini API
+    ├── model_store.py            # 各引擎最近一次回報的模型清單
+    ├── tool_policy.py            # 操作電腦：擋下的動作、風險標示與審核卡內容
+    ├── job_guard.py              # 操作電腦：用 Windows Job Object 管住它啟動的程式
     ├── hotkey.py                 # Win32 全域熱鍵、反白取字、多螢幕定位、開機自啟
     ├── selection_tooltip.py      # 原生 WinForms 反白浮動動作列
+    ├── inline_text.py            # 動作列結果的文字整理
+    ├── notices.py                # 完成通知的判斷
     ├── window_switcher.py        # Alt+W 視窗清單、圖示快取與切換
     ├── history.py                # 本機對話紀錄與搜尋
     ├── plugin_loader.py          # .py / .json 擴充外掛（信任後在子程序執行）
+    ├── plugin_runner.py          # 在子程序中執行單一外掛
     ├── tts_engine.py             # Microsoft Edge 神經網路語音與 Proxy 支援
     ├── storage.py                # 設定保存與舊版資料搬移
     ├── ui/index.html             # 預先編譯的單檔前端
@@ -269,7 +303,8 @@ flit/
 完整說明見 [SECURITY.md](SECURITY.md)。重點：
 
 - **不開本機 Port**：介面直接嵌入 WebView2，沒有任何 HTTP 伺服器。
-- **引擎以唯讀方式執行**：Antigravity 使用 `--mode plan`，Claude Code 只開放 Read 工具，Codex 使用唯讀沙箱；反白的網頁文字就算夾帶指令，也無法讓 AI 修改你的檔案。
+- **引擎預設以唯讀方式執行**：Antigravity 使用 `--mode plan`，Claude Code 只開放 Read 工具，Codex 使用唯讀沙箱；反白的網頁文字就算夾帶指令，也無法讓 AI 修改你的檔案。
+- **網路搜尋與操作電腦預設關閉**，要你逐分頁開啟，而且不會用在 `Alt + E` 的動作列。操作電腦在修改檔案、執行指令前會先問你，但 Windows 上沒有沙箱：你允許的指令擁有與你相同的權限，審核卡是主要的防線。
 - **API Key 以 Windows DPAPI 加密**保存在本機，不會傳進網頁介面，也不會寫入記錄檔。
 - **資料留在本機**：對話紀錄只存在 `%LOCALAPPDATA%\Flit`；切換視窗看到的標題不寫入磁碟。
 - **外部 Python 外掛**要你明確信任才會執行，並在獨立的子程序中執行。信任後它擁有與你相同的權限，請只信任你看過的程式碼。

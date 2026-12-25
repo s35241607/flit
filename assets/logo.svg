@@ -14,33 +14,24 @@
       <stop offset="0" stop-color="#f064b4" stop-opacity="0.62"/>
       <stop offset="1" stop-color="#f064b4" stop-opacity="0"/>
     </radialGradient>
-    <linearGradient id="bubble" x1="0" y1="0" x2="0" y2="1">
+    <linearGradient id="panel" x1="0" y1="0" x2="0" y2="1">
       <stop offset="0" stop-color="#ffffff"/>
-      <stop offset="1" stop-color="#e4e8ff"/>
+      <stop offset="1" stop-color="#eceffe"/>
     </linearGradient>
-    <linearGradient id="trail" x1="1" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#ffffff" stop-opacity="0.9"/>
-      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#86a9ff"/>
+      <stop offset="0.5" stop-color="#b98cff"/>
+      <stop offset="1" stop-color="#f683c6"/>
     </linearGradient>
-    <linearGradient id="spark" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#4f7dff"/>
-      <stop offset="1" stop-color="#a855f7"/>
-    </linearGradient>
-    <filter id="shadow" x="-30%" y="-30%" width="160%" height="160%">
-      <feDropShadow dx="0" dy="6" stdDeviation="8" flood-color="#090b1f" flood-opacity="0.45"/>
-    </filter>
   </defs>
   <rect x="16" y="16" width="224" height="224" rx="58" fill="url(#tile)"/>
   <rect x="16" y="16" width="224" height="224" rx="58" fill="url(#glowBlue)"/>
   <rect x="16" y="16" width="224" height="224" rx="58" fill="url(#glowPink)"/>
   <rect x="17.5" y="17.5" width="221" height="221" rx="56.5" fill="none" stroke="#ffffff" stroke-opacity="0.16" stroke-width="3"/>
-  <!-- a speed streak: the bubble flits in from the lower left -->
-  <path d="M38 164 L80 124" stroke="url(#trail)" stroke-width="8" stroke-linecap="round" opacity="0.6"/>
-  <!-- bubble whose tail sweeps back like a motion trail -->
-  <path filter="url(#shadow)" fill="url(#bubble)"
-        d="M138 62 H158 A42 42 0 0 1 200 104 V112 A42 42 0 0 1 158 154 H134
-           C110 154 86 170 62 200 C76 174 92 154 96 126 V104 A42 42 0 0 1 138 62 Z"/>
-  <!-- the AI spark -->
-  <path fill="url(#spark)" d="M148 80 C150.5 97 155 101.5 172 104 C155 106.5 150.5 111 148 128 C145.5 111 141 106.5 124 104 C141 101.5 145.5 97 148 80 Z"/>
-  <path fill="#f472b6" d="M180 70 C181 76.5 182.5 78 189 79 C182.5 80 181 81.5 180 88 C179 81.5 177.5 80 171 79 C177.5 78 179 76.5 180 70 Z"/>
+  <!-- Flit's window layout as an F: the rail, the title bar -->
+  <path fill="url(#panel)"
+        d="M74 58 H92 A12 12 0 0 1 104 70 V186 A12 12 0 0 1 92 198 H74 A12 12 0 0 1 62 186 V70 A12 12 0 0 1 74 58 Z
+           M126 58 H184 A12 12 0 0 1 196 70 V88 A12 12 0 0 1 184 100 H126 A12 12 0 0 1 114 88 V70 A12 12 0 0 1 126 58 Z"/>
+  <!-- and the content, lit -->
+  <rect x="114" y="110" width="60" height="40" rx="12" fill="url(#accent)"/>
 </svg>

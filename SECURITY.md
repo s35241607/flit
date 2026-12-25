@@ -15,6 +15,7 @@
    - Flit does not inspect another program's memory, extract cookies or tokens, or call undocumented endpoints. Every engine process is started without a console window and never through a shell.
 
 3. **Markdown XSS Hardening**
+   - Rendered replies also pass a tag / attribute allowlist before they reach the page.
    - Raw HTML blocks and inline HTML returned inside LLM responses are escaped (`html` and `image` renderers hardened in `src/utils/markdown.ts`), preventing untrusted translated text from executing JavaScript inside the WebView2 bridge.
    - Only `http:` and `https:` links are permitted, and link labels are rendered through the same escaping renderer.
    - Clicking a link never navigates the WebView: it goes through the host's `open_url`, which accepts only `http(s)` and opens the system browser.
@@ -34,9 +35,10 @@
 
 5. **Selected Text Is Untrusted Input**
    - Text you select on a web page can contain instructions aimed at the model. The agy CLI runs in
-     `--mode plan`, which denies shell commands; Claude Code is limited to the Read tool and Codex to a
-     read-only sandbox.
-   - Read-only is not "sees nothing": Claude Code can read any file your account can. For text from an
+     `--mode plan`, which denies shell commands; Claude Code is limited to the Read tool unless you turn on
+     one of the options in 5b, and Codex to a read-only sandbox.
+   - Read-only is not "sees nothing": Claude Code from 2.1.259 on keeps reads inside its scratch folder,
+     but an older version can read any file your account can. For text from an
      untrusted page, prefer another engine, and do not open unfamiliar links in a reply.
 
 5a. **Clipboard**
@@ -46,6 +48,22 @@
      target window refused) carry `ExcludeClipboardContentFromMonitorProcessing`,
      `CanIncludeInClipboardHistory = 0` and `CanUploadToCloudClipboard = 0`: they stay out of clipboard
      history (Win+V), the cloud clipboard and clipboard managers. The 複製 buttons are an ordinary copy.
+
+5b. **Web Search and Computer Access (Claude Code only, off by default)**
+   - Both are turned on per preset, by you, and never apply to the Alt+E toolbar.
+   - Web search: the model writes the queries and they go to the search service. It is told to keep your own
+     text and personal details out of them, but that is an instruction, not a guarantee. Results are
+     untrusted input. The log keeps the number of searches, never a query.
+   - Computer access lets Claude read, write and run PowerShell commands, starting in a work folder that you
+     pick in the native folder dialog. Reads inside that folder and a few harmless commands run without
+     asking; file changes, other commands and reads outside the folder show an approval card with the call's
+     own text. Only a click or Ctrl+Shift+Y allows it, and a card without an answer is declined after 5 minutes.
+     "Don't ask again" covers the current conversation only and is kept in memory.
+   - Some categories (credential stores, Flit's own files, network shares and others) are always blocked.
+     These rules are tripwires, not a boundary: **there is no sandbox**. A command you allow runs with your
+     full user rights, can change anything you can, and can reach the network. Your approval is the main defence.
+   - Every process of such a session runs in a Windows Job Object and ends with it (stop, clear, idle
+     timeout or quitting Flit).
 
 6. **External Plugins**
    - Python plugins in the `plugins` folder run in a separate `python -I` process with a timeout, and only

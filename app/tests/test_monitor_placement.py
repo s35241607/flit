@@ -410,3 +410,107 @@ def test_anchor_reports_the_point_its_monitor_was_chosen_by(monkeypatch: pytest.
     _anchor_at(monkeypatch, (500, 1084))
     anchor = hotkey.get_selection_anchor(0)
     assert (anchor["monX"], anchor["monY"]) == (500, 1084)
+
+
+# --- toolbar placement on any screen -----------------------------------------------------
+LEFT_FHD, MAIN_4K = 2, 1  # a 1920x1080 screen left of a 3840x2160 one at 150%
+AREAS = {MAIN_4K: (0, 0, 3840, 2088), LEFT_FHD: (-1920, 300, 0, 1332)}
+
+
+def _two_screens(
+    monkeypatch: pytest.MonkeyPatch, window: tuple[int, int, int, int], cursor: tuple[int, int]
+) -> None:
+    """A foreground window without a caret, and the cursor anywhere."""
+    def get_cursor_pos(ref: object) -> int:
+        ref._obj.x, ref._obj.y = cursor  # type: ignore[attr-defined]
+        return 1
+
+    def get_window_rect(_h: object, ref: object) -> int:
+        r = ref._obj  # type: ignore[attr-defined]
+        r.left, r.top, r.right, r.bottom = window
+        return 1
+
+    def monitor_info(hmon: int, ref: object) -> int:
+        for rc in (ref._obj.rcMonitor, ref._obj.rcWork):  # type: ignore[attr-defined]
+            rc.left, rc.top, rc.right, rc.bottom = AREAS[int(hmon)]
+        return 1
+
+    monkeypatch.setattr(hotkey.user32, "GetCursorPos", get_cursor_pos)
+    monkeypatch.setattr(hotkey.user32, "GetWindowRect", get_window_rect)
+    monkeypatch.setattr(hotkey.user32, "IsWindow", lambda h: 1)
+    monkeypatch.setattr(hotkey.user32, "GetWindowThreadProcessId", lambda h, p: 1)
+    monkeypatch.setattr(hotkey.user32, "GetGUIThreadInfo", lambda tid, ref: 0)
+    monkeypatch.setattr(hotkey.user32, "MonitorFromPoint", lambda pt, flags: MAIN_4K if pt.x >= 0 else LEFT_FHD)
+    monkeypatch.setattr(
+        hotkey.user32, "MonitorFromWindow", lambda h, flags: MAIN_4K if window[0] + window[2] >= 0 else LEFT_FHD
+    )
+    monkeypatch.setattr(hotkey.user32, "GetMonitorInfoW", monitor_info)
+    monkeypatch.setattr(hotkey, "get_monitor_dpi", lambda hmon: 144 if hmon == MAIN_4K else 96)
+    monkeypatch.setattr(hotkey, "_taskbar_rects", lambda: [])
+
+
+def test_the_mouse_on_another_screen_does_not_take_the_toolbar_there(monkeypatch: pytest.MonkeyPatch) -> None:
+    _two_screens(monkeypatch, (1000, 300, 2000, 1200), cursor=(-900, 700))
+    anchor = hotkey.get_selection_anchor(5)
+    assert (anchor["x"], anchor["top"], anchor["dpi"], anchor["workLeft"]) == (1500, 600, 144, 0)
+    assert anchor["caret"] == 0  # a UIA rect may still do better
+
+
+def test_the_mouse_over_the_window_is_still_the_hint(monkeypatch: pytest.MonkeyPatch) -> None:
+    _two_screens(monkeypatch, (1000, 300, 2000, 1200), cursor=(1700, 900))
+    anchor = hotkey.get_selection_anchor(5)
+    assert (anchor["x"], anchor["top"]) == (1700, 890)
+
+
+def test_a_minimized_window_leaves_the_cursor(monkeypatch: pytest.MonkeyPatch) -> None:
+    _two_screens(monkeypatch, (-32000, -32000, -31840, -31972), cursor=(-900, 700))
+    assert hotkey.get_selection_anchor(5)["x"] == -900
+
+
+def test_a_selection_past_the_window_counts_for_what_shows(monkeypatch: pytest.MonkeyPatch) -> None:
+    _two_screens(monkeypatch, (1000, 300, 2000, 1200), cursor=(-900, 700))
+    anchor = hotkey.get_selection_anchor(5, text_rect=(1100, -5000, 1900, 9000))
+    assert (anchor["x"], anchor["top"], anchor["bottom"], anchor["caret"]) == (1500, 280, 1220, 1)
+    assert anchor["workLeft"] == 0  # the window's screen, not the mouse's
+    # Wholly outside (scrolled away): the window itself.
+    anchor = hotkey.get_selection_anchor(5, text_rect=(1100, 5000, 1900, 5030))
+    assert (anchor["x"], anchor["caret"]) == (1500, 0)
+
+
+def _placed(anchor: dict[str, int], mode: str = "actions", card_above: bool | None = None):
+    tip = object.__new__(selection_tooltip.FloatingSelectionTooltip)
+    tip._anchor, tip._mode, tip._card_above = anchor, mode, card_above
+    tip._dragging, tip._user_pos, tip._user_work, tip._above = False, None, None, True
+    tip._dpi_scale = anchor["dpi"] / 96
+    return tip
+
+
+@pytest.mark.parametrize("area", [
+    (0, 0, 1366, 720), (0, 0, 3840, 2088), (-1920, 300, 0, 1332), (-200, -1080, 1720, -48), (2560, -400, 3640, 1472),
+])
+@pytest.mark.parametrize("dpi", [96, 144, 192])
+@pytest.mark.parametrize("size", [(500, 42), (480, 300)])
+def test_the_toolbar_stays_on_its_screen_and_off_the_selection(
+    area: tuple[int, int, int, int], dpi: int, size: tuple[int, int]
+) -> None:
+    left, top, right, bottom = area
+    w, h = (v * dpi // 96 for v in size)
+    for x in (left, (left + right) // 2, right):
+        for y in (top, top + 60, (top + bottom) // 2, bottom - 30):
+            tip = _placed({
+                "x": x, "top": y, "bottom": y + 30, "dpi": dpi,
+                "workLeft": left, "workTop": top, "workRight": right, "workBottom": bottom,
+            })
+            px, py, above = tip._place(w, h)
+            assert left <= px and px + w <= right and top <= py and py + h <= bottom
+            if max(tip._rooms()) >= h:
+                assert py + h <= y if above else py >= y + 30
+
+
+def test_a_growing_card_keeps_its_side() -> None:
+    """Mid-screen on a small screen: it was above until too tall, then jumped below."""
+    anchor = {"x": 600, "top": 330, "bottom": 350, "dpi": 96,
+              "workLeft": 0, "workTop": 0, "workRight": 1366, "workBottom": 720}
+    tip = _placed(anchor, "result", card_above=True)
+    assert [tip._place(400, h)[2] for h in (150, 300, 340)] == [True, True, True]
+    assert _placed(anchor)._place(400, 340)[2] is False  # a fresh view picks the side it fits

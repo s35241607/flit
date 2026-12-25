@@ -49,6 +49,38 @@ describe('one way of doing each thing', () => {
     expect(hits(/offsetWidth \?/g, withoutComments)).toHaveLength(1)
   })
 
+  // DESIGN.md "Steady Width": pressing something never makes it wider or pushes its neighbours.
+  it('keeps the width of a label that changes when pressed', () => {
+    // Text swapped in a label (`? '已複製' : '複製'`) of different lengths needs label-w3 / w4.
+    const swaps = Object.entries(sources).flatMap(([file, text]) =>
+      [...text.matchAll(/<span([^>]*)>\{\{[^}]*\? '([^']*)' : '([^']*)' \}\}<\/span>/g)]
+        .filter(([, , a, b]) => a.length !== b.length)
+        .filter(([, attrs]) => !/label-w[34]|key-w/.test(attrs))
+        .map((m) => `${file}: ${m[0]}`)
+    )
+    // Captions of a field or a row, not a control's own label.
+    expect(swaps.filter((s) => !/Prompt 內容模板|執行所屬分頁|'Python'/.test(s))).toEqual([])
+    expect(hits(/act-label">(已)?複製/g, withoutComments)).toEqual([])
+  })
+
+  it('keeps the room of a scrollbar that can appear', () => {
+    // Otherwise the text beside it wraps anew the moment it does. Left out: popups and
+    // help whose content is fixed while they are up, and a strip whose bar is hidden.
+    const FIXED = /preset-strip|skin-menu|tpl-dropdown|(ComputerAccessIntro|ShortcutsHelp|CustomSelect)\.vue/
+    const scrollers = Object.entries(sources).flatMap(([file, text]) =>
+      [...styleOf(file, text).matchAll(/([^{}]*)\{([^{}]*overflow-y: *auto;[^{}]*)\}/g)]
+        .filter(([, , body]) => !body.includes('scrollbar-gutter: stable'))
+        .map(([, selector]) => `${file} ${selector.trim().split('\n').pop()}`)
+    )
+    expect(scrollers.filter((s) => !FIXED.test(s))).toEqual([])
+  })
+
+  it('does not animate width-changing properties on hover or press', () => {
+    // A size only moves where something opens; a control never does under the pointer.
+    const sized = /(?<![\w-])[^{}]*:(?:hover|active)[^{}]*\{[^}]*(?<![\w-])(?:padding|width|font-weight|font-size|letter-spacing|border-width|gap):[^}]*\}/g
+    expect(hits(sized, styleOf, PREVIEW)).toEqual([])
+  })
+
   it('words things one way', () => {
     expect(hits(/／|思考程度|釘選|外部外掛|[\u4e00-\u9fff：]\.\.\./g, withoutComments)).toEqual([])
     // Keys in a hint are written "Ctrl + Shift + C".

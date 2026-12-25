@@ -28,8 +28,8 @@ FFMPEG = imageio_ffmpeg.get_ffmpeg_exe()
 
 # Minimum length of each scene (the animation needs this long) — see intro.html.
 # 0 intro, 1 problem, 2 Alt+Space, 3 Alt+E toolbar (web page → chat box), 4 / palette,
-# 5 Alt+W window switcher, 6 themes, 7 feature cards, 8 outro.
-BASE = [2.9, 3.4, 5.1, 9.2, 4.4, 4.6, 4.4, 3.4, 3.9]
+# 5 Alt+W window switcher, 6 web search → computer access, 7 themes, 8 feature cards, 9 outro.
+BASE = [2.9, 3.4, 5.1, 9.2, 4.4, 4.6, 7.9, 4.4, 3.4, 3.9]
 THEMES = 18
 
 
@@ -38,8 +38,9 @@ def theme_step(scene_len: float) -> float:
     return min(0.23, max(0.15, (scene_len - 1.1) / THEMES))
 
 # Default cue offsets (seconds into their scene) for lines placed with offset None:
-# s2b = the "現在，只要一個熱鍵" title card, s4b = the in-place replace half of scene 3.
-CUE_DEFAULTS = {"s2b": 2.5, "s4b": 5.4}
+# s2b = the "現在，只要一個熱鍵" title card, s4b = the in-place replace half of scene 3,
+# s7b = the computer access half of scene 6.
+CUE_DEFAULTS = {"s2b": 2.5, "s4b": 5.4, "s7b": 3.7}
 
 # (scene index, offset within scene or None = follow the previous line on a cue, text, cue)
 LINES = [
@@ -51,9 +52,11 @@ LINES = [
     (3, None, "如果是在輸入框裡，就直接原地替換。", "s4b"),
     (4, 0.3, "輸入斜線，快捷網址和十五種離線工具隨手可用，不耗任何額度。", None),
     (5, 0.3, "按 Alt 加 W，打幾個字，就切到你要的視窗。", None),
-    (6, 0.3, "十八套暗色與亮色風格，即點即換。", None),
-    (7, 0.25, "接上你已有的 Antigravity、Claude 或 Codex，待機幾乎不吃 CPU。", None),
-    (8, 1.0, "Flit。隨叫隨到，用完即走。", None),
+    (6, 0.3, "開啟網路搜尋，回答會附上來源。", None),
+    (6, None, "也能幫你整理電腦裡的檔案，動手前先徵求你同意。", "s7b"),
+    (7, 0.3, "十八套暗色與亮色風格，即點即換。", None),
+    (8, 0.25, "接上你已有的 Antigravity、Claude 或 Codex，待機幾乎不吃 CPU。", None),
+    (9, 1.0, "Flit。隨叫隨到，用完即走。", None),
 ]
 
 
@@ -94,8 +97,8 @@ def plan(clips: list[np.ndarray]):
             cues[cue] = off - 0.05
         placements.append((sc, off, clip))
         tail = 1.4 if sc == len(BASE) - 1 else 0.55
-        # part B of scene 3 needs ~3.3s of animation after its cue
-        need = cues["s4b"] + 3.4 if cue == "s4b" else 0
+        # the second half of scenes 3 and 6 needs this much animation after its cue
+        need = cues[cue] + {"s4b": 3.4, "s7b": 4.2}.get(cue, 0) if cue else 0
         scenes[sc] = max(scenes[sc], off + dur + tail, need)
     scenes = [round(s, 3) for s in scenes]
     starts = np.concatenate([[0], np.cumsum(scenes)[:-1]])
@@ -258,7 +261,7 @@ def sfx_chime() -> np.ndarray:
 
 def effects(total: float, st, cue, scenes) -> np.ndarray:
     buf = np.zeros(int(total * SR))
-    s1, s2, s3, s4, s5, s6, s7, s8, s9 = st
+    s1, s2, s3, s4, s5, s6, s7, s8, s9, s10 = st
     add(buf, sfx_chime(), s1 + 0.15, 0.35)
     for i in range(4):  # strike-throughs
         add(buf, sfx_tick(), s2 + cue["s2b"] - 0.9 + i * 0.1, 0.18)
@@ -301,16 +304,23 @@ def effects(total: float, st, cue, scenes) -> np.ndarray:
     add(buf, sfx_tick(), s6 + 1.83, 0.14); add(buf, sfx_tick(), s6 + 1.96, 0.14)
     add(buf, sfx_click(), s6 + 2.7, 0.5)
     add(buf, sfx_whoosh(0.5), s6 + 2.9, 0.2); add(buf, sfx_blip(5), s6 + 3.15, 0.25)
-    # scene 7: themes, scene 8: feature cards, scene 9: outro
-    add(buf, sfx_whoosh(0.5), s7, 0.18)
-    step = theme_step(scenes[6])
+    # scene 7, part A: question → search → sources → answer
+    add(buf, sfx_whoosh(0.5), s7, 0.18); add(buf, sfx_pop(), s7 + 0.45, 0.2)
+    add(buf, sfx_tick(), s7 + 0.85, 0.2); add(buf, sfx_blip(2), s7 + 1.6, 0.2); add(buf, sfx_blip(4), s7 + 2.1, 0.2)
+    # part B: approval card → allow → done
+    b7 = s7 + cue["s7b"]
+    add(buf, sfx_whoosh(0.5), b7 - 0.2, 0.18); add(buf, sfx_pop(), b7 + 0.85, 0.3)
+    add(buf, sfx_click(), b7 + 2.42, 0.5); add(buf, sfx_chime(), b7 + 2.65, 0.28)
+    # scene 8: themes, scene 9: feature cards, scene 10: outro
+    add(buf, sfx_whoosh(0.5), s8, 0.18)
+    step = theme_step(scenes[7])
     for i in range(1, THEMES):
-        add(buf, sfx_tick(), s7 + 0.55 + i * step, 0.11)
+        add(buf, sfx_tick(), s8 + 0.55 + i * step, 0.11)
     for i in range(4):
-        add(buf, sfx_blip(i), s8 + 0.38 + i * 0.13, 0.16)
-    add(buf, sfx_click(), s9 + 0.45, 0.5)
-    add(buf, sfx_whoosh(0.5), s9 + 0.5, 0.2)
-    add(buf, sfx_chime(), s9 + 1.0, 0.4)
+        add(buf, sfx_blip(i), s9 + 0.38 + i * 0.13, 0.16)
+    add(buf, sfx_click(), s10 + 0.45, 0.5)
+    add(buf, sfx_whoosh(0.5), s10 + 0.5, 0.2)
+    add(buf, sfx_chime(), s10 + 1.0, 0.4)
     return buf
 
 
@@ -331,7 +341,7 @@ def main() -> None:
     for sc, off, clip in placements:
         add(voice, clip / (np.max(np.abs(clip)) + 1e-9), starts[sc] + off, 0.8)
 
-    mus = music(total, drums_from=starts[2], drums_to=starts[8] + 0.3)
+    mus = music(total, drums_from=starts[2], drums_to=starts[9] + 0.3)
     mus /= np.max(np.abs(mus)) + 1e-9
     # duck the music under the narration
     active = (np.abs(voice) > 0.02).astype(np.float32)

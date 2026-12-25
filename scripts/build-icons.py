@@ -9,7 +9,7 @@ Outputs:
     assets/logo.svg      README logo (a copy of flit-mark.svg)
 
 Sizes up to SMALL_MAX come from flit-mark-small.svg, which is drawn for small pixel grids
-(no glows, a bigger bubble); larger ones from flit-mark.svg. The SVGs are rasterised by
+(no glows, heavier panels); larger ones from flit-mark.svg. The SVGs are rasterised by
 Edge (the browser that ships with Windows), so what you see in a browser is what ships.
 --preview writes a contact sheet (every size on dark and light, small ones magnified).
 """

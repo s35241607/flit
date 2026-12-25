@@ -627,14 +627,27 @@ def _wait_modifiers_released(max_wait_s: float = 0.18) -> bool:
         time.sleep(0.01)
 
 
+class NoSelection(threading.Event):
+    """Set by the UIA probe that found the focused edit box empty of selection."""
+
+    probe_s: float = 0.0  # how long that probe took: a slow one means a busy app or PC
+
+
 def _send_ctrl_c_and_read(
     timeout_s: float = 0.22,
     give_up: threading.Event | None = None,
     min_wait_s: float = 0.15,
+    seq_before: int | None = None,
 ) -> str:
     """Send Ctrl+C and wait up to `timeout_s` for the clipboard to change. When
-    `give_up` is set (UIA saw no selection), stop waiting once `min_wait_s` has passed."""
-    seq_before = int(user32.GetClipboardSequenceNumber())
+    `give_up` is set (UIA saw no selection), stop waiting once `min_wait_s` has passed,
+    or three times what the probe took: an app that answers slowly also copies slowly.
+
+    A change without text does not end the wait: the sequence number already moves when
+    the other program empties the clipboard, before its text is there. `seq_before` is
+    the number from before an earlier Ctrl+C, whose copy then still counts."""
+    if seq_before is None:
+        seq_before = int(user32.GetClipboardSequenceNumber())
     scan_ctrl = int(user32.MapVirtualKeyW(VK_CONTROL, 0))
     scan_c = int(user32.MapVirtualKeyW(ord("C"), 0))
     user32.keybd_event(VK_CONTROL, scan_ctrl, 0, 0)
@@ -651,8 +664,11 @@ def _send_ctrl_c_and_read(
             text = get_clipboard_text()
             if text and text.strip():
                 return text.strip()
-            return ""
-        if give_up is not None and give_up.is_set() and time.monotonic() - start >= min_wait_s:
+        if (
+            give_up is not None
+            and give_up.is_set()
+            and time.monotonic() - start >= max(min_wait_s, 3 * getattr(give_up, "probe_s", 0.0))
+        ):
             log.info("selection copy: stopped waiting after %.0fms (UIA: no selection)",
                      (time.monotonic() - start) * 1000)
             return ""
@@ -731,13 +747,25 @@ def capture_selected_text(
     # so a longer ceiling costs nothing for fast apps — and timing out too early makes
     # the fallback auto-select the (empty) input box instead. Only when UIA already says
     # the focused box holds no selection do we stop at ~0.15 s.
-    captured = _send_ctrl_c_and_read(timeout_s=0.35, give_up=no_selection)
+    seq_start = int(user32.GetClipboardSequenceNumber())
+    captured = _send_ctrl_c_and_read(timeout_s=0.35, give_up=no_selection, seq_before=seq_start)
     auto_selected = False
-
-    if not captured and may_select_to_start is not None and not may_select_to_start():
-        return "", False
-
+    allowed = True
     if not captured:
+        allowed = may_select_to_start is None or may_select_to_start()
+        # A copy that landed since (asking may wait for the probe) is the user's own
+        # selection: take it before anything here changes what is selected.
+        if int(user32.GetClipboardSequenceNumber()) != seq_start:
+            captured = (get_clipboard_text() or "").strip()
+
+    if not captured and not allowed:
+        # Read-only content: nothing else can be tried on it, and copying again does no
+        # harm. A busy app misses the first Ctrl+C or serves it late (the log had up to
+        # five presses in a row that copied nothing).
+        captured = _send_ctrl_c_and_read(timeout_s=0.5, seq_before=seq_start)
+        if captured:
+            log.info("selection copy: got it on the second Ctrl+C")
+    elif not captured:
         # 1. Select from caret to the very start of the input box (Ctrl+Shift+Home)
         _send_select_to_start(include_ctrl=True)
         time.sleep(0.04)
@@ -1564,6 +1592,26 @@ def caret_scale(hwnd: int) -> float:
     return mon / own if own > 0 and mon > 0 else 1.0
 
 
+def _intersect(a: Rect, b: Rect) -> Rect | None:
+    """The part two rects share; None when they do not meet."""
+    left, top, right, bottom = max(a[0], b[0]), max(a[1], b[1]), min(a[2], b[2]), min(a[3], b[3])
+    return (left, top, right, bottom) if right >= left and bottom > top else None
+
+
+def _anchor_in_window(hwnd: int, win: Rect, cursor: tuple[int, int]) -> tuple[int, int, int] | None:
+    """(x, top, bottom) for a selection nobody can locate while the cursor is not over its
+    window (text selected with the keyboard, the mouse left on another screen): the upper
+    part of what the window shows on its own monitor. None: the cursor is over it."""
+    if win[0] <= cursor[0] < win[2] and win[1] <= cursor[1] < win[3]:
+        return None
+    hmon = int(user32.MonitorFromWindow(wintypes.HWND(hwnd), MONITOR_DEFAULTTONEAREST) or 0)
+    seen = _intersect(win, _monitor_work_area(hmon)) if hmon else None
+    if seen is None or seen[2] - seen[0] < 40:  # minimized, or off every screen
+        return None
+    top = seen[1] + (seen[3] - seen[1]) // 3
+    return (seen[0] + seen[2]) // 2, top, top + 1
+
+
 def get_selection_anchor(
     fg_hwnd: int = 0,
     text_rect: tuple[int, int, int, int] | None = None,
@@ -1643,16 +1691,31 @@ def get_selection_anchor(
             # 3. UI Automation selection / caret rect (virtualized-caret apps).
             if not used_caret and text_rect:
                 l, t, r, b = (int(v) for v in text_rect)
-                in_win = not has_win_rect or (
-                    win_rect.left - 20 <= l <= win_rect.right + 20
-                    and win_rect.top - 20 <= t <= win_rect.bottom + 20
-                    and b <= win_rect.bottom + 20
-                )
-                if r >= l and b > t and in_win:
+                if has_win_rect:
+                    # Only what shows of it: a selection scrolled past the window's edges
+                    # (select all in a long page) used to be dropped for the cursor, which
+                    # may be on another screen.
+                    seen = _intersect(
+                        (l, t, r, b),
+                        (win_rect.left - 20, win_rect.top - 20, win_rect.right + 20, win_rect.bottom + 20),
+                    )
+                    l, t, r, b = seen or (0, 0, -1, 0)
+                if r >= l and b > t:
                     anchor_x = int((l + r) // 2)
                     anchor_top = t
                     anchor_bottom = b
                     used_caret = True
+
+            # 4. Nothing located it and the cursor is elsewhere: the window itself.
+            if not used_caret and not moved_anchor and has_win_rect:
+                spot = _anchor_in_window(
+                    fg_hwnd,
+                    (win_rect.left, win_rect.top, win_rect.right, win_rect.bottom),
+                    (int(cur_pt.x), int(cur_pt.y)),
+                )
+                if spot:
+                    anchor_x, anchor_top, anchor_bottom = spot
+                    moved_anchor = True
         except Exception:
             pass
 
@@ -1810,7 +1873,8 @@ def _uia_focus_probe() -> tuple[str, tuple[int, int, int, int] | None]:
         # No text geometry: fall back to the focused box itself when it is a
         # reasonably small control (not a whole document / web view).
         box = _uia_rect_tuple(el.GetCurrentPropertyValue(AutomationElement.BoundingRectangleProperty))
-        if box and (box[3] - box[1]) <= 240:
+        # 240 px at 100%; get_monitor_dpi: the box is in physical pixels.
+        if box and (box[3] - box[1]) <= 240 * get_monitor_dpi(_monitor_from_point((box[0], box[1]))) / 96:
             rect = box
 
     if not editable:

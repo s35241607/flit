@@ -58,7 +58,7 @@ function handleCopy(idx: number, val: string) {
           >
             <Check v-if="copiedIdx === idx" :size="12" />
             <Copy v-else :size="12" />
-            <span>{{ copiedIdx === idx ? '已複製' : '複製' }}</span>
+            <span class="label-w3">{{ copiedIdx === idx ? '已複製' : '複製' }}</span>
           </button>
         </div>
 
@@ -218,6 +218,7 @@ function handleCopy(idx: number, val: string) {
   overflow-x: auto;
   max-height: 240px;
   overflow-y: auto;
+  scrollbar-gutter: stable;
   white-space: pre;
   user-select: text;
 }

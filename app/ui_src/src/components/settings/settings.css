@@ -110,6 +110,10 @@
 }
 
 .qc-settings .nav-count {
+  /* Room for two digits: 10 to 9 moves nothing beside it. */
+  box-sizing: border-box;
+  min-width: 23px;
+  text-align: center;
   margin-left: auto;
   font-family: var(--font-mono);
   font-size: 10px;
@@ -154,6 +158,7 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  scrollbar-gutter: stable;
   padding: 14px 16px 18px;
   display: flex;
   flex-direction: column;
@@ -1083,6 +1088,10 @@
 }
 
 .qc-settings .subtab-count {
+  /* Room for two digits: 10 to 9 moves nothing beside it. */
+  box-sizing: border-box;
+  min-width: 23px;
+  text-align: center;
   font-family: var(--font-mono);
   font-size: 10px;
   padding: 1px 5px;

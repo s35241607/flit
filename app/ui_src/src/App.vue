@@ -3147,7 +3147,7 @@ onUnmounted(() => {
             <span v-if="item.title" class="slash-title">{{ item.title }}</span>
             <span class="slash-desc">{{ item.subtitle }}</span>
           </div>
-          <span class="kbd">{{ idx === slashActiveIdx ? '↵' : 'Tab' }}</span>
+          <span class="kbd key-w">{{ idx === slashActiveIdx ? '↵' : 'Tab' }}</span>
         </button>
       </div>
 
@@ -3394,14 +3394,15 @@ onUnmounted(() => {
     <!-- Bottom Action Bar -->
     <footer class="action-bar">
       <div class="bar-left">
+        <!-- The status last: its wording changes, and nothing after it moves. -->
+        <span class="hotkey-readout">
+          <span v-for="part in hotkeyParts" :key="part" class="kbd">{{ part }}</span>
+        </span>
         <span
           class="status-dot"
           :class="{ busy: isStreaming || warmStateByPreset[activePreset.id] === 'warming' }"
         />
         <span class="bar-label">{{ statusLabel }}</span>
-        <span class="hotkey-readout">
-          <span v-for="part in hotkeyParts" :key="part" class="kbd">{{ part }}</span>
-        </span>
       </div>
 
       <div class="bar-right">
@@ -4124,6 +4125,7 @@ html[data-motion='full'] .submit-btn:active:not(:disabled) {
   z-index: 1;
   flex: 1;
   overflow-y: auto;
+  scrollbar-gutter: stable;
   padding: 16px 14px 8px;
   min-height: 0;
   /* Edge fade (main.css .qc-edge-fade) at the top only: the sticky 回到最新 button
@@ -4326,6 +4328,7 @@ html[data-motion='full'] .qc-slide-up {
   right: 14px;
   max-height: 270px;
   overflow-y: auto;
+  scrollbar-gutter: stable;
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -5025,6 +5028,7 @@ html[data-motion='full'] .composer-sheen::after {
   max-height: 136px;
   color: var(--text-primary);
   overflow-y: auto;
+  scrollbar-gutter: stable;
 }
 
 .composer-box textarea::placeholder {

@@ -18,9 +18,11 @@ from hotkey import (
     SWP_SHOWWINDOW,
     apply_window_chrome,
     begin_caption_drag,
+    clear_autohide_taskbars,
     force_foreground,
     get_cursor_point,
     get_foreground_info,
+    get_monitor_dpi,
     get_window_monitor_rects,
 )
 
@@ -31,6 +33,9 @@ _user32 = ctypes.WinDLL("user32", use_last_error=True)
 _gdi32 = ctypes.WinDLL("gdi32", use_last_error=True)
 _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
 _msimg32 = ctypes.WinDLL("msimg32", use_last_error=True)
+_uxtheme = ctypes.WinDLL("uxtheme")
+_uxtheme.SetWindowTheme.argtypes = [wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR]
+_uxtheme.SetWindowTheme.restype = ctypes.c_long
 try:
     _dwmapi: Any = ctypes.WinDLL("dwmapi")
     _dwmapi.DwmFlush.argtypes = []
@@ -336,6 +341,7 @@ MORPH_S = 0.42
 EASE_IN = (0.42, 0.0, 1.0, 1.0)
 EASE_OUT = (0.0, 0.0, 0.58, 1.0)
 FADE_S = 0.15  # window fade-in
+RESULT_W_DIP = 480.0  # the result card: one width, so nothing on it moves sideways
 POP_SCALE = 0.9  # the window starts at this size...
 POP_RISE_DIP = 8.0  # ...this far toward the selection...
 POP_ORIGIN_DIP = 10.0  # ...scaling around a point this far beyond its edge, at the selection
@@ -822,6 +828,35 @@ def next_ink_runs(
     out = [(s, min(e, p), at) for s, e, at in runs if now - at < settle and s < p]
     if len(new) > p:
         out.append((p, len(new), now))
+    return out
+
+
+def fold_rects(
+    rects: list[tuple[Any, Any, Any, Any, dict[str, Any]]],
+    dx: int, dy: int, room: int, orig_y: int, gap: int, body_gap: int,
+) -> list[tuple[Any, Any, Any, Any, dict[str, Any]]]:
+    """The result card while 原文 slides open or shut: its panel takes `room` px (its gap
+    included) under the header, the answer moves down by that much, the buttons keep to
+    the window's edges. Nothing changes its width."""
+    out: list[tuple[Any, Any, Any, Any, dict[str, Any]]] = []
+    footer = min((y + dy for _x, y, _w, _h, it in rects if it.get("ay") == "b"), default=None)
+    for x, y, w, h, it in rects:
+        if it["kind"] == "orig_body":
+            continue
+        ax = it.get("ax")
+        if ax == "r":
+            x += dx
+        elif ax == "s":
+            w = max(0, w + dx)
+        if it["kind"] == "body":
+            if room > gap:
+                out.append((x, orig_y, w, room - gap, {"kind": "orig_body", "label": "", "clickable": False}))
+            y = orig_y + max(0, room)
+            if footer is not None:
+                h = max(0, footer - body_gap - y)
+        elif it.get("ay") == "b":
+            y += dy
+        out.append((x, y, w, h, it))
     return out
 
 
@@ -1836,6 +1871,9 @@ class FloatingSelectionTooltip:
         self._target_rect: tuple[int, int, int, int] = (0, 0, 1, 1)
         self._win_rect: tuple[int, int, int, int] = (0, 0, 0, 0)
         self._above: bool = True
+        # The side of the selection a result card opened on (True: above). It keeps it
+        # while the answer grows; None: no card yet.
+        self._card_above: bool | None = None
         self._view: tuple[Any, ...] | None = None
         # Motion state (all on _now()); None / 0.0 means "not running".
         self._motion: str = "full"
@@ -1843,6 +1881,9 @@ class FloatingSelectionTooltip:
         self._geo: list[SpringValue] | None = None
         self._geo_active: bool = False
         self._xfade: dict[str, Any] | None = None
+        # 原文 opening or closing: the room its panel takes (it slides, nothing is scaled
+        # or faded) and, while it closes, the panel's place in the layout it left.
+        self._fold: dict[str, Any] | None = None
         self._fade_t0: float = 0.0
         self._chips_t0: float = 0.0
         self._chip_count: int = 0
@@ -2291,12 +2332,16 @@ class FloatingSelectionTooltip:
                 form.Opacity = max(0.0, min(1.0, cubic_bezier(*EASE_OUT, e)))
         xf = self._xfade
         if xf is not None:
-            done = now - xf["t0"] >= xf["dur"]
+            if xf.get("fold"):
+                done = not self._geo_active and (self._fold is None or self._fold["room"].settled(now))
+            else:
+                done = now - xf["t0"] >= xf["dur"]
             if xf.get("hold") is not None and (xf.get("empty") or done):
                 self._apply_rect(xf["hold"])  # the old view has gone (reduced motion)
                 xf["hold"] = None
             if done:
                 self._xfade = None
+                self._fold = None
         if self._chips_t0 and now - self._chips_t0 >= chips_duration(self._chip_count):
             self._chips_t0 = 0.0
         if self._press is not None and now - self._press["t0"] >= PRESS_S:
@@ -2768,10 +2813,34 @@ class FloatingSelectionTooltip:
         x, y, w, h = self._real_rect()
         self._win_rect = (x, y, w, h)
         rects = get_window_monitor_rects(hwnd)
-        self._user_work = rects[1] if rects else None
+        self._user_work = clear_autohide_taskbars(*rects) if rects else None
         self._user_pos = (x, y)
         self._target_rect = (x, y, w, h)
         log.info("tooltip moved by the user")
+        self._follow_monitor_dpi(get_monitor_dpi(int(_user32.MonitorFromWindow(wintypes.HWND(hwnd), 2) or 0)))
+
+    def _follow_monitor_dpi(self, dpi: int) -> None:
+        """Dragged onto a monitor of another scale: lay the current view out again at that
+        scale (WinForms here ignores WM_DPICHANGED, so it stayed too big or too small)."""
+        dpi = max(96, int(dpi))
+        if dpi == self._dpi:
+            return
+        self._anchor["dpi"] = dpi
+        if self._user_work:
+            for key, value in zip(("workLeft", "workTop", "workRight", "workBottom"), self._user_work):
+                self._anchor[key] = int(value)
+        self._dpi_scale *= dpi / self._dpi
+        self._dpi = dpi
+        if self._mode == "actions":
+            self._show_on_ui_thread(self._text, self._last_actions, self._anchor, self._skin_id, self._ui_zoom)
+        elif self._mode == "result":
+            self._show_result_on_ui_thread(
+                self._status_text, self._result_text, self._streaming, self._result_elapsed, pending=self._pending
+            )
+        else:
+            started = self._busy_started
+            self._show_status_on_ui_thread(self._mode, self._status_text)
+            self._busy_started = started
 
     def _real_rect(self) -> tuple[int, int, int, int]:
         """Where the window really is (the move loop moves it behind our back)."""
@@ -2952,6 +3021,7 @@ class FloatingSelectionTooltip:
         self._press = None
         self._pop = None
         self._xfade = None
+        self._fold = None
         self._geo_active = False
         self._fade_t0 = 0.0
         self._chips_t0 = 0.0
@@ -3242,11 +3312,19 @@ class FloatingSelectionTooltip:
         return self._box_font
 
     @staticmethod
-    def _edit_margins(box: Any) -> None:
-        """No inner margins: the text sits exactly where a snapshot of the card draws it
+    def _theme_scrollbar(box: Any, ground: str) -> None:
+        """The system scrollbar in dark on a dark skin (it was a white strip on the card).
+        Set again on every layout: changing ScrollBars creates a new control."""
+        r, g, b = (int(ground[i:i + 2], 16) for i in (1, 3, 5))
+        dark = 0.299 * r + 0.587 * g + 0.114 * b < 128
+        _uxtheme.SetWindowTheme(int(box.Handle.ToInt64()), "DarkMode_Explorer" if dark else "Explorer", None)
+
+    @staticmethod
+    def _edit_margins(box: Any, right: int = 0) -> None:
+        """No inner margins but the free room of a scrollbar (`right`): the text sits exactly where a snapshot of the card draws it
         (the margins come back whenever the edit control is re-created)."""
         try:
-            _user32.SendMessageW(int(box.Handle.ToInt64()), EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, 0)
+            _user32.SendMessageW(int(box.Handle.ToInt64()), EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, int(right) << 16)
         except Exception:
             pass
 
@@ -3268,6 +3346,11 @@ class FloatingSelectionTooltip:
             w, h = self._client_size()
         lw, lh = self._layout_size
         dx, dy = w - lw, h - lh
+        if self._fold is not None:
+            return fold_rects(
+                self._rects, dx, dy, int(round(self._fold["room"].value(_now()))),
+                self._fold["y"], self._fold["gap"], self._fold["body_gap"],
+            )
         if not dx and not dy:
             return list(self._rects)
         out = []
@@ -3309,15 +3392,29 @@ class FloatingSelectionTooltip:
         ax = int(self._anchor.get("x", work_left + (work_right - work_left) // 2))
         atop = int(self._anchor.get("top", work_top + 120))
         abottom = int(self._anchor.get("bottom", atop + 24))
-        margin = sc(10)
+        above = self._side_above(total_h)
+        if self._mode == "result" and self._card_above is not None:
+            above = self._card_above
 
         pos_x = ax - total_w // 2
         pos_x = max(work_left + sc(8), min(pos_x, work_right - total_w - sc(8)))
-        pos_y = atop - total_h - margin
-        if pos_y < work_top + sc(8):
-            pos_y = abottom + margin
+        pos_y = atop - total_h - sc(10) if above else abottom + sc(10)
         pos_y = max(work_top + sc(8), min(pos_y, work_bottom - total_h - sc(8)))
-        return int(pos_x), int(pos_y), pos_y < atop
+        return int(pos_x), int(pos_y), above
+
+    def _rooms(self) -> tuple[int, int]:
+        """The height free above and below the selection, inside the work area."""
+        a, sc = self._anchor, self._sc
+        work_top = int(a.get("workTop", 0))
+        atop = int(a.get("top", work_top + 120))
+        abottom = int(a.get("bottom", atop + 24))
+        edge = sc(10) + sc(8)
+        return atop - work_top - edge, int(a.get("workBottom", 1080)) - abottom - edge
+
+    def _side_above(self, height: int) -> bool:
+        """Above the selection when `height` fits there, else below, else the roomier side."""
+        above, below = self._rooms()
+        return above >= height or (below < height and above >= below)
 
     @staticmethod
     def _rect_from_float(x: float, y: float, w: float, h: float) -> tuple[int, int, int, int]:
@@ -3434,6 +3531,7 @@ class FloatingSelectionTooltip:
         view: tuple[Any, ...] | None = None,
         snapshot: tuple[_Surface, int, int] | None = None,
         old_progress: bool = False,
+        fold: dict[str, Any] | None = None,
     ) -> None:
         """Put the laid-out view on screen: pop in (not shown yet), morph (another
         view), glide (same view, new size or place), or just place it (motion off)."""
@@ -3446,6 +3544,17 @@ class FloatingSelectionTooltip:
         x, y, above = self._place(int(total_w), int(total_h))
         target = (x, y, int(total_w), int(total_h))
         now = _now()
+        if view != self._view or not was_shown:
+            if fold is not None and was_shown and self._pop is None:
+                if self._fold is None:
+                    self._fold = {"room": SpringValue(float(fold["from"]), MORPH, now)}
+                self._fold["room"].set_target(float(fold["to"]), now)
+                self._fold.update(y=fold["y"], gap=fold["gap"], body_gap=fold["body_gap"])
+            else:
+                self._fold = None
+        elif self._fold is not None and fold is not None:  # words came while it slides
+            self._fold["room"].set_target(float(fold["to"]), now)
+            self._fold.update(y=fold["y"], gap=fold["gap"], body_gap=fold["body_gap"])
         self._layout_size = (int(total_w), int(total_h))
         self._target_rect = target
         self._above = above
@@ -3479,7 +3588,10 @@ class FloatingSelectionTooltip:
                 self._pop_to_springs(now)
             if view != self._view:
                 self._view = view
-                if snapshot is not None:
+                if self._fold is not None:
+                    # The card draws its text itself while 原文 slides.
+                    self._xfade = {"t0": now, "fold": True}
+                elif snapshot is not None:
                     surf, sw, sh = snapshot
                     self._xfade = {
                         "t0": now,
@@ -3573,10 +3685,11 @@ class FloatingSelectionTooltip:
                 orig_rect = (rx, ry, rw, rh)
         bp = int(info.get("body_pad", 0))
         op = int(info.get("orig_pad", 0))
+        ext = int(info.get("bar_ext", 0))
         targets: list[tuple[str, Any, tuple[int, int, int, int] | None]] = [
-            ("body", box, (body_rect[0] + bp, body_rect[1] + bp, max(1, body_rect[2] - 2 * bp),
+            ("body", box, (body_rect[0] + bp, body_rect[1] + bp, max(1, body_rect[2] - 2 * bp + ext),
                            max(1, body_rect[3] - 2 * bp)) if body_rect else None),
-            ("orig", orig, (orig_rect[0] + bp, orig_rect[1] + op, max(1, orig_rect[2] - 2 * bp),
+            ("orig", orig, (orig_rect[0] + bp, orig_rect[1] + op, max(1, orig_rect[2] - 2 * bp + ext),
                             max(1, orig_rect[3] - 2 * op)) if orig_rect and info.get("show_orig") else None),
         ]
         for name, b, rect in targets:
@@ -3671,6 +3784,11 @@ class FloatingSelectionTooltip:
             text_w += self._text_w("label", "  88.8s")
         btn_ws = [self._text_w("label", label) + sc(18) for _, label in buttons]
 
+        # A long message is cut (with an ellipsis) before its buttons leave the screen.
+        work_w = int(self._anchor.get("workRight", 1920)) - int(self._anchor.get("workLeft", 0))
+        taken = dot_space + 2 * pad_x + (gap + sum(btn_ws) + btn_gap * (len(btn_ws) - 1) if btn_ws else 0)
+        text_w = max(sc(60), min(text_w, work_w - 2 * sc(8) - taken))
+
         status_w = dot_space + text_w
         self._rects = [(pad_x, pad_y, status_w, btn_h, {"kind": "status", "label": text, "clickable": False})]
         cur_x = pad_x + status_w + gap
@@ -3717,8 +3835,16 @@ class FloatingSelectionTooltip:
         self._refresh_motion()
         self._ensure_form()
         view = ("result", bool(self._orig_expanded))
+        new_card = self._mode != "result" or not self._is_shown()
         same_view = self._is_shown() and self._view == view
-        snapshot = self._snapshot_for(view)  # before anything changes
+        # 原文 opened or closed on a card at rest: it slides (full motion) or is just there;
+        # any other change of view morphs from a picture of the old one.
+        slides = (
+            not new_card and not same_view and self._pop is None
+            and (self._xfade is None or bool(self._xfade.get("fold")))
+        )
+        old_room = next((r[3] for r in self._rects if r[4]["kind"] == "orig_body"), 0) if slides else 0
+        snapshot = None if slides else self._snapshot_for(view)  # before anything changes
         old_progress = self._needs_progress()
         streaming = streaming or pending
         if view != self._view or self._mode != "result":
@@ -3759,8 +3885,9 @@ class FloatingSelectionTooltip:
         btn_h = sc(26)
         body_pad = sc(9)
         orig_pad = sc(6)
-        min_w = sc(340)
-        max_w = min(sc(480), (work_right - work_left) - sc(24))
+        # One width for every card, whatever it says: a width that followed the text
+        # shook the card (and moved it, as it is centred) while an answer came in.
+        card_w = min(sc(RESULT_W_DIP), (work_right - work_left) - sc(24))
         max_body_h = max(sc(80), min(sc(320), int((work_bottom - work_top) * 0.5)))
         max_orig_h = sc(110)
 
@@ -3785,19 +3912,39 @@ class FloatingSelectionTooltip:
         cont_w = ghost_w("在主視窗繼續")
         header_w = pad + title_w + gap + copy_w + btn_gap + paste_w + btn_gap + close_w + pad
         footer_w = pad + retry_w + btn_gap + switch_w + btn_gap + orig_w + gap * 2 + cont_w + pad
-        # Past max_w the rest of a long answer cannot widen the card. Waiting for one,
-        # the card takes the width and lines the selected text would.
-        one_line_w = tw("label", (orig_text if pending else result).replace("\n", " ")[:400], cache=False)
-        total_w = max(min_w, min(max_w, max(header_w, footer_w, one_line_w + 2 * (pad + body_pad))))
-        inner_w = total_w - 2 * (pad + body_pad)
+        total_w = max(header_w, footer_w, card_w)
+        # The text always leaves the scrollbar's room free, so it does not wrap anew when
+        # one appears; the bar itself reaches into the body's padding.
+        vscroll = _vscroll_width(self._dpi)
+        bar_ext = max(0, body_pad - sc(2))
+        inner_w = total_w - 2 * (pad + body_pad) + bar_ext - vscroll
         skeleton: list[float] = []
         line_h = self._text_h("label", "國", inner_w)
         if pending:
+            # As many lines as the selected text would take.
+            one_line_w = tw("label", orig_text.replace("\n", " ")[:400], cache=False)
             skeleton = skeleton_lines(float(one_line_w), float(inner_w))
             text_h = line_h * len(skeleton) + sc(4)
         else:
             text_h = self._text_h("label", result or " ", inner_w) + sc(4)
         orig_h = self._text_h("label", orig_text, inner_w) + sc(4) if show_orig else 0
+
+        # The card grows on one side of the selection, up to the room there, and scrolls
+        # from then on: it used to jump to the other side halfway through an answer, and
+        # with 原文 open it could be taller than a small screen.
+        chrome = 2 * pad + 2 * btn_h + 2 * gap + 2 * body_pad
+        if new_card or self._card_above is None:
+            self._card_above = self._side_above(chrome + sc(140))
+        avail = work_bottom - work_top - 2 * sc(8)
+        if self._user_pos is None:
+            room = self._rooms()[0 if self._card_above else 1]
+            if room >= chrome + sc(80):  # else a selection filling the screen: over it
+                avail = room
+        if show_orig:
+            chrome += 2 * orig_pad + gap
+            max_orig_h = max(line_h, min(max_orig_h, (avail - chrome) // 3))
+            chrome += min(orig_h, max_orig_h)
+        max_body_h = max(line_h, min(max_body_h, avail - chrome))
 
         overflow = text_h > max_body_h
         body_h = min(text_h, max_body_h)
@@ -3872,17 +4019,24 @@ class FloatingSelectionTooltip:
             if recreated:
                 box.ScrollBars = bars  # re-creates the edit control
                 self._box_bounds.pop("body", None)
-            self._edit_margins(box)
+            self._edit_margins(box, 0 if overflow else vscroll)
+            if overflow:
+                self._theme_scrollbar(box, pal["elevated"])
+            self._size_box("body", box, inner_w + vscroll, body_h, recreated)
             box.Text = box_text
         orig = self._orig_box
         if orig is not None and not orig.IsDisposed and show_orig:
             orig.BackColor = Drawing.ColorTranslator.FromHtml(pal["bg"])
             orig.ForeColor = Drawing.ColorTranslator.FromHtml(pal["muted"])
             bars = WF.ScrollBars.Vertical if orig_overflow else none_bars
-            if orig.ScrollBars != bars:
+            orig_new = orig.ScrollBars != bars
+            if orig_new:
                 orig.ScrollBars = bars
                 self._box_bounds.pop("orig", None)
-            self._edit_margins(orig)
+            self._edit_margins(orig, 0 if orig_overflow else vscroll)
+            if orig_overflow:
+                self._theme_scrollbar(orig, pal["bg"])
+            self._size_box("orig", orig, inner_w + vscroll, orig_box_h, orig_new)
             orig.Text = orig_text.replace("\r\n", "\n").replace("\n", "\r\n")
         self._box_info = {
             "body_text": result,
@@ -3892,12 +4046,19 @@ class FloatingSelectionTooltip:
             "show_orig": show_orig,
             "body_pad": body_pad,
             "orig_pad": orig_pad,
-            "vscroll": _vscroll_width(self._dpi),
+            "vscroll": vscroll,
+            "bar_ext": bar_ext,
             "skeleton": skeleton,
             "line_h": line_h,
         }
 
-        self._present(int(total_w), int(total_h), view=view, snapshot=snapshot, old_progress=old_progress)
+        room = orig_box_h + 2 * orig_pad + gap if show_orig else 0
+        fold = None
+        if self._motion == "full" and (slides or self._fold is not None):
+            fold = {"from": old_room + gap if old_room else 0, "to": room, "y": orig_y, "gap": gap, "body_gap": gap}
+        self._present(
+            int(total_w), int(total_h), view=view, snapshot=snapshot, old_progress=old_progress, fold=fold
+        )
         if box is not None and not box.IsDisposed:
             if streaming and overflow:
                 # Follow the answer as it grows.
@@ -3965,7 +4126,7 @@ class FloatingSelectionTooltip:
 
         work_left = int(anchor.get("workLeft", 0))
         work_right = int(anchor.get("workRight", 1920))
-        max_bar_w = max(sc(340), (work_right - work_left) - sc(24))
+        max_bar_w = (work_right - work_left) - sc(24)
 
         pad_x = sc(7)
         pad_y = sc(6)
@@ -3987,6 +4148,7 @@ class FloatingSelectionTooltip:
                 widths.append(lead + text_w + sc(8) + badge_w + sc(6))
             else:
                 widths.append(sc(10) + text_w + sc(10))
+        widths = [min(w, max_bar_w - 2 * pad_x) for w in widths]  # a very long action name
 
         rects: list[tuple[int, int, int, int, dict[str, Any]]] = []
         cur_x = pad_x
@@ -4045,7 +4207,7 @@ class FloatingSelectionTooltip:
             self._draw_view(surf.graphics, lw, lh, now, pressed_pose=pressed_pose, box_text=True)
             surf.flush()
             self._blit(g, surf, lw, lh, 0.0, 0.0, float(w), float(h), smooth=(lw, lh) != (w, h))
-        elif xf is not None:
+        elif xf is not None and not xf.get("fold"):
             g.Clear(self._gcol(res.rgb["bg"]))
             t = now - xf["t0"]
             a_old, a_new = xfade_alphas(t, xf["delay"])
@@ -4250,7 +4412,8 @@ class FloatingSelectionTooltip:
                     shimmer = (main, tx, int(ry), main_box, int(rh), main_w)
                 else:
                     texts.append(("label", main, tx, int(ry), tx + main_box, int(ry + rh),
-                                  c_danger if mode == "error" else c_text, DT_LABEL, None))
+                                  c_danger if mode == "error" else c_text,
+                                  DT_LABEL if mode == "result" else DT_LABEL | DT_END_ELLIPSIS, None))
                 suffix = ""
                 if mode == "busy":
                     suffix = f"{max(0.0, now - self._busy_started):.1f}s"
@@ -4428,17 +4591,16 @@ class FloatingSelectionTooltip:
             bottom = overflow and self._streaming  # the box follows the end
         else:
             text, inset, colour = info.get("orig_text", ""), int(info.get("orig_pad", 0)), rgb["muted"]
-            overflow = bool(info.get("orig_overflow"))
             bottom = False
         if not text:
             return
         x0, y0 = int(rx + bp), int(ry + inset)
-        x1, y1 = int(rx + rw - bp), int(ry + rh - inset)
+        x1, y1 = int(rx + rw - bp) + int(info.get("bar_ext", 0)), int(ry + rh - inset)
         if x1 <= x0 or y1 <= y0:
             return
         if which == "body" and self._ink_runs and self._ink_text_ops(texts, x0, y0, x1, y1, bottom):
             return
-        width = max(1, x1 - x0 - (int(info.get("vscroll", 0)) if overflow else 0))
+        width = max(1, x1 - x0 - int(info.get("vscroll", 0)))
         top = y0
         if bottom:
             key = f"{which}_h"
@@ -4446,6 +4608,11 @@ class FloatingSelectionTooltip:
                 info[key] = self._text_h("label", text, width)
                 info[f"{key}_w"] = width
             top = min(y0, y1 - int(info[key]))
+        lines = self._box_lines(which)
+        if lines is not None:
+            # The box's own line breaks: DrawText breaks before other characters (it keeps
+            # a comma off the start of a line), and the text jumped as the box took over.
+            text, width = lines, 100_000
         texts.append(("label", text, x0, top, x0 + width, top + 1_000_000, colour, DT_BODY, (x0, y0, x1, y1)))
 
     def _ink_step(self, now: float) -> bool:
@@ -4453,6 +4620,37 @@ class FloatingSelectionTooltip:
         if self._ink_runs:
             self._ink_runs = [r for r in self._ink_runs if now - r[2] < INK_S]
         return bool(self._ink_runs) and self._mode == "result"
+
+    def _box_lines(self, which: str) -> str | None:
+        """The text of a result box with a line feed where the box wraps it; None when the
+        box cannot say. Read once a layout: the box keeps one width (`_size_box`)."""
+        info = self._box_info
+        key = f"{which}_lines"
+        if key not in info:
+            info[key] = None
+            box = self._result_box if which == "body" else self._orig_box
+            shown = info.get("show_orig") if which == "orig" else not self._pending
+            if box is not None and not box.IsDisposed and shown:
+                try:
+                    hwnd = int(box.Handle.ToInt64())
+                    count = int(_user32.SendMessageW(hwnd, EM_GETLINECOUNT, 0, 0))
+                    starts = [int(_user32.SendMessageW(hwnd, EM_LINEINDEX, i, 0)) for i in range(count)]
+                    text = str(box.Text)
+                    info[key] = "\n".join(text[a:b].rstrip("\r\n") for a, b in line_ranges(text, starts))
+                except Exception:
+                    log.exception("tooltip line breaks failed")
+        return info[key]
+
+    def _size_box(self, name: str, box: Any, width: int, height: int, anew: bool) -> None:
+        """Give a result box its width before anything is drawn: the pop and the slide
+        draw its text with its line breaks."""
+        width, height = max(1, int(width)), max(1, int(height))
+        if int(box.Width) != width or anew:
+            x, y = int(box.Left), int(box.Top)
+            if anew:  # a re-created control wraps by its margins only once resized
+                box.SetBounds(x, y, width + 1, height)
+            box.SetBounds(x, y, width, height)
+            self._box_bounds.pop(name, None)
 
     def _ink_lines(self) -> list[tuple[int, int]] | None:
         """The result text's lines exactly as the (hidden) result box wraps them."""

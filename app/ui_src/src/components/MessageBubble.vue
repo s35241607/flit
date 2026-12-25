@@ -283,7 +283,9 @@ function tableAction(btn: HTMLButtonElement) {
     return
   }
   emit('copy', act === 'markdown' ? toMarkdownTable(rows) : toTsv(rows))
-  flashCopied(btn, `${CHECK_ICON}<span class="act-label">${act === 'markdown' ? 'MD' : '已複製'}</span>`)
+  flashCopied(btn, act === 'markdown'
+    ? `${CHECK_ICON}<span class="act-label">MD</span>`
+    : `${CHECK_ICON}<span class="act-label label-w3">已複製</span>`)
 }
 
 function handleMarkdownInput(event: Event) {
@@ -438,7 +440,7 @@ function handleMarkdownClick(event: MouseEvent) {
   try {
     const rawCode = decodeURIComponent(encoded)
     emit('copy', rawCode)
-    flashCopied(btn, `${CHECK_ICON}<span class="act-label">已複製</span>`)
+    flashCopied(btn, `${CHECK_ICON}<span class="act-label label-w3">已複製</span>`)
   } catch {
     // ignore
   }
@@ -488,7 +490,7 @@ function handleMarkdownClick(event: MouseEvent) {
           @click="handleSpeak('source', userParts.question)"
         >
           <Loader2 v-if="isLoadingSpeak('source')" :size="12" class="spin" />
-          <Square v-else-if="isSpeaking('source')" :size="10" />
+          <Square v-else-if="isSpeaking('source')" :size="10" class="icon-w12" />
           <Volume2 v-else :size="12" />
         </button>
         <button
@@ -539,7 +541,7 @@ function handleMarkdownClick(event: MouseEvent) {
         >
           <ChevronUp v-if="userExpanded" :size="12" />
           <ChevronDown v-else :size="12" />
-          <span>{{ userExpanded ? '收起' : '展開全文' }}</span>
+          <span class="label-w4">{{ userExpanded ? '收起' : '展開全文' }}</span>
         </button>
       </div>
     </template>
@@ -587,7 +589,7 @@ function handleMarkdownClick(event: MouseEvent) {
               @click="handleSpeak('fallback', fallbackSpeakText)"
             >
               <Loader2 v-if="isLoadingSpeak('fallback')" :size="12" class="spin" />
-              <Square v-else-if="isSpeaking('fallback')" :size="10" />
+              <Square v-else-if="isSpeaking('fallback')" :size="10" class="icon-w12" />
               <Volume2 v-else :size="12" />
               <span>{{ isSpeaking('fallback') ? '停止' : '朗讀' }}</span>
             </button>
@@ -602,7 +604,7 @@ function handleMarkdownClick(event: MouseEvent) {
             >
               <Check v-if="copiedKey === 'all-items'" :size="12" />
               <Copy v-else :size="12" />
-              <span>{{ copiedKey === 'all-items' ? '已複製' : '複製全部' }}</span>
+              <span class="label-w4">{{ copiedKey === 'all-items' ? '已複製' : '複製全部' }}</span>
             </button>
 
             <button
@@ -637,7 +639,7 @@ function handleMarkdownClick(event: MouseEvent) {
             >
               <Check v-if="copiedKey === 'full'" :size="12" />
               <Copy v-else :size="12" />
-              <span>{{ copiedKey === 'full' ? '已複製' : '複製' }}</span>
+              <span class="label-w3">{{ copiedKey === 'full' ? '已複製' : '複製' }}</span>
             </button>
           </div>
         </div>
@@ -678,7 +680,7 @@ function handleMarkdownClick(event: MouseEvent) {
                     @click="handleSpeak('main', parsed.main.text, parsed.main.lang, false)"
                   >
                     <Loader2 v-if="isLoadingSpeak('main')" :size="12" class="spin" />
-                    <Square v-else-if="isSpeaking('main')" :size="10" />
+                    <Square v-else-if="isSpeaking('main')" :size="10" class="icon-w12" />
                     <Volume2 v-else :size="12" />
                     <span>{{ isSpeaking('main') ? '停止' : '朗讀' }}</span>
                   </button>
@@ -716,7 +718,7 @@ function handleMarkdownClick(event: MouseEvent) {
                   >
                     <Check v-if="copiedKey === 'main'" :size="12" />
                     <Copy v-else :size="12" />
-                    <span>{{ copiedKey === 'main' ? '已複製' : '複製' }}</span>
+                    <span class="label-w3">{{ copiedKey === 'main' ? '已複製' : '複製' }}</span>
                   </button>
                 </div>
               </div>
@@ -738,7 +740,7 @@ function handleMarkdownClick(event: MouseEvent) {
                     @click="handleSpeak(`item-${idx}`, item.text, item.lang, false)"
                   >
                     <Loader2 v-if="isLoadingSpeak(`item-${idx}`)" :size="12" class="spin" />
-                    <Square v-else-if="isSpeaking(`item-${idx}`)" :size="10" />
+                    <Square v-else-if="isSpeaking(`item-${idx}`)" :size="10" class="icon-w12" />
                     <Volume2 v-else :size="12" />
                   </button>
 

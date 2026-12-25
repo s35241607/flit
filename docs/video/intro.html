@@ -82,15 +82,19 @@
     font-family: var(--sans);
   }
   .qc::before { content: ''; position: absolute; left: 0; right: 0; top: 0; height: 180px; background: radial-gradient(70% 100% at 50% 0%, var(--acc-soft), transparent 100%); pointer-events: none; }
-  .qc-head { position: relative; display: flex; align-items: center; gap: 4px; height: 50px; padding: 0 12px; border-bottom: 1px solid var(--border); }
-  .tab { display: flex; align-items: center; gap: 7px; padding: 6px 12px; border-radius: 10px; font: 600 14px var(--sans); color: var(--tx2); }
-  .tab.on { background: var(--acc-soft); color: var(--tx1); box-shadow: inset 0 0 0 1px var(--border-strong); }
-  .tab svg { width: 15px; height: 15px; }
-  .tab.on svg { color: var(--acc); }
+  /* current layout: the 46px rail (history, presets, settings), a title bar, the two-row composer */
+  .qc { padding-left: 46px; }
+  .qc svg, .tip svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+  .rail { position: absolute; left: 0; top: 0; bottom: 0; width: 46px; display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 9px 0; background: color-mix(in srgb, var(--bg-root) 95%, #000); border-right: 1px solid var(--border); }
+  .rail span { width: 30px; height: 30px; border-radius: 9px; display: grid; place-items: center; color: var(--tx3); }
+  .rail span.on { background: var(--acc-soft); color: var(--acc); box-shadow: inset 0 0 0 1px var(--border-strong); }
+  .rail .end { margin-top: auto; }
+  .qc-head { position: relative; display: flex; align-items: center; gap: 4px; height: 46px; padding: 0 12px 0 16px; border-bottom: 1px solid var(--border); }
+  .qc-head .ttl { font: 700 14px var(--sans); color: var(--tx1); white-space: nowrap; }
   .sp { flex: 1; }
   .model { display: flex; align-items: center; gap: 8px; padding: 6px 12px; border-radius: 10px; background: var(--bg-surface); border: 1px solid var(--border); font: 600 13px var(--sans); color: var(--tx1); }
   .model i { width: 7px; height: 7px; border-radius: 50%; background: #4ade80; box-shadow: 0 0 8px #4ade80; }
-  .model b { color: #4ade80; font-weight: 700; }
+  .model b { color: #4ade80; font: 700 11px var(--mono); }
   .model .eff { font: 600 11px var(--sans); padding: 1px 6px; border-radius: 5px; background: var(--acc-soft); color: var(--acc); white-space: nowrap; flex-shrink: 0; }
   .hicons { display: flex; gap: 6px; margin-left: 8px; }
   .hicons span { width: 28px; height: 28px; border-radius: 8px; display: grid; place-items: center; color: var(--tx2); }
@@ -113,13 +117,17 @@
   .btn.spk.live svg { color: var(--acc); }
   .ring { position: absolute; inset: -2px; border-radius: 10px; border: 2px solid var(--acc); opacity: 0; }
   .note { margin: 6px 0 0 32px; font: 13.5px var(--sans); color: var(--tx2); }
-  .qc-comp { position: relative; margin: 0 14px; height: 50px; border-radius: 14px; border: 1.5px solid var(--border-strong); background: var(--bg-surface); display: flex; align-items: center; padding: 0 12px 0 16px; gap: 10px; }
-  .qc-comp .ph { color: var(--tx3); font-size: 15px; position: absolute; left: 48px; }
-  .qc-comp .typed { font-size: 16px; font-weight: 600; color: var(--tx1); }
+  .qc-comp { position: relative; margin: 0 14px; height: 82px; border-radius: 14px; border: 1.5px solid var(--border-strong); background: var(--bg-surface); }
+  .qc-comp .in { position: absolute; left: 14px; right: 14px; top: 11px; height: 22px; display: flex; align-items: center; gap: 2px; }
+  .qc-comp .ph { color: var(--tx3); font-size: 15px; position: absolute; left: 6px; white-space: nowrap; }
+  .qc-comp .typed { font-size: 16px; font-weight: 600; color: var(--tx1); white-space: pre; }
   .qc-comp .caret { width: 2px; height: 20px; background: var(--acc); }
-  .qc-comp .send { margin-left: auto; width: 32px; height: 32px; border-radius: 10px; display: grid; place-items: center; background: var(--bg-elevated); color: var(--tx2); }
-  .qc-comp .send.on { background: var(--acc); color: #1b0d17; }
-  .qc-comp svg { width: 16px; height: 16px; }
+  .qc-comp .tools { position: absolute; left: 10px; right: 9px; bottom: 7px; height: 32px; display: flex; align-items: center; gap: 4px; }
+  .qc-comp .tb { height: 28px; min-width: 28px; padding: 0 6px; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; color: var(--tx3); font: 600 12px var(--sans); white-space: nowrap; flex-shrink: 0; }
+  .qc-comp .tb.on { background: var(--acc-soft); color: var(--acc); }
+  .qc-comp .model { margin-left: auto; background: transparent; border-color: transparent; color: var(--tx2); padding: 4px 8px; }
+  .qc-comp .send { width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; border: 1px solid var(--border-strong); background: var(--bg-elevated); color: var(--tx3); flex: none; }
+  .qc-comp .send.on { background: var(--acc); color: var(--bg-root); }
   .qc-foot { display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 16px; margin-top: 10px; border-top: 1px solid var(--border); font: 600 12px var(--sans); color: var(--tx2); }
   .qc-foot i { width: 7px; height: 7px; border-radius: 50%; background: #4ade80; }
   .qc-foot kbd { font: 600 11px var(--mono); padding: 2px 6px; border-radius: 5px; background: var(--kbd); border: 1px solid var(--border); color: var(--tx2); }
@@ -144,21 +152,28 @@
   /* ---------- native floating selection toolbar (sakura-night skin, mirrors selection_tooltip.py) ---------- */
   .tip { position: absolute; background: #1c1420; border: 1px solid #462e50; border-radius: 10px; box-shadow: 0 18px 40px rgba(0,0,0,.45); font: 500 14px var(--sans); color: #faf0f6; white-space: nowrap; }
   .tip-acts { display: flex; align-items: center; gap: 5px; padding: 6px 7px; }
-  .tc { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 10px 0 6px; border-radius: 7px; background: #261b2c; border: 1px solid #462e50; }
-  .tc i { font: 700 11px var(--mono); font-style: normal; width: 18px; height: 18px; border-radius: 5px; display: grid; place-items: center; background: #1c1420; color: #f472b6; }
-  .tc.hot { background: #3a1e33; border-color: #f472b6; color: #f472b6; }
-  .tc.hot i { background: #f472b6; color: #1c1420; }
-  .tc.ghost { background: transparent; border-color: transparent; color: #b597ac; padding: 0 10px; }
-  .tx { width: 26px; height: 30px; display: grid; place-items: center; color: #b597ac; font-size: 16px; }
-  .tip-busy { display: flex; align-items: center; gap: 10px; padding: 6px 10px; }
+  .tc { display: inline-flex; align-items: center; gap: 7px; height: 30px; padding: 0 10px; border-radius: 7px; border: 1px solid #462e50; }
+  .tc svg { color: #bfa3b6; }
+  .tc i { font: 700 12px var(--mono); font-style: normal; color: #f472b6; margin-left: 3px; }
+  .tc.pri { background: #f472b6; border-color: #f472b6; color: #1b0d17; font-weight: 600; padding-right: 6px; }
+  .tc.pri svg { color: #1b0d17; }
+  .tc.pri i { width: 19px; height: 19px; border-radius: 5px; display: grid; place-items: center; background: rgba(27,13,23,.2); color: #1b0d17; margin-left: 1px; }
+  .tc.pri.hot { background: #fda4cf; }
+  .tc.ghost { border-color: transparent; color: #bfa3b6; padding: 0 9px; }
+  .tx { width: 26px; height: 30px; display: grid; place-items: center; color: #bfa3b6; font-size: 17px; }
+  .tip-busy { display: flex; align-items: center; gap: 12px; padding: 5px 9px 5px 13px; overflow: hidden; }
   .tip-busy .dot, .tip-res .dot { width: 7px; height: 7px; border-radius: 50%; background: #f472b6; }
-  .tip-busy .tc { padding: 0 10px; color: #b597ac; }
-  .tip-res { width: 370px; padding: 8px; }
-  .tip-res .hd { display: flex; align-items: center; gap: 6px; height: 30px; }
-  .tip-res .hd .ttl { display: flex; align-items: center; gap: 9px; margin-left: 2px; flex: 1; }
-  .tip-res .hd .tc { padding: 0 12px; }
-  .tip-res .bd { margin-top: 6px; padding: 9px 10px; border-radius: 7px; background: #261b2c; border: 1px solid #462e50; font: 500 15px/1.55 var(--sans); white-space: normal; }
-  .tip-res .bd small { display: block; font-size: 13px; color: #b597ac; margin-top: 2px; }
+  .tip small { font: 13px var(--sans); color: #bfa3b6; }
+  .beam { position: absolute; top: -1px; left: 0; width: 110px; height: 2px; background: linear-gradient(90deg, transparent, #f472b6, transparent); }
+  .tip-res { width: 374px; padding: 7px; overflow: hidden; }
+  .tip-res .hd, .tip-res .ft { display: flex; align-items: center; height: 30px; }
+  .tip-res .hd .ttl { display: flex; align-items: center; gap: 9px; margin-left: 8px; flex: 1; font-weight: 600; }
+  .tip-res .hd .ttl svg { width: 16px; height: 16px; color: #4ade80; }
+  .tip-res .bd { position: relative; height: 62px; margin: 4px 0; padding: 7px 10px; border-radius: 7px; background: #261b2c; border: 1px solid #462e50; font: 500 14.5px/1.6 var(--sans); }
+  .tip-res .skel { position: absolute; left: 10px; top: 16px; width: 120px; height: 9px; border-radius: 5px; background: #4b3853; }
+  .tip-res .ft { color: #bfa3b6; }
+  .tip-res .ft .tc { padding: 0 6px; gap: 5px; font-size: 13.5px; }
+  .tip-res .ft .tc:last-child { margin-left: auto; }
 
   /* ---------- chat app (in-place replace scene) ---------- */
   #chat { width: 700px; border-radius: 16px; overflow: hidden; background: #ffffff; color: #1f2937; box-shadow: 0 40px 90px rgba(0,0,0,.55); }
@@ -176,7 +191,7 @@
   #chat .inp .flash { position: absolute; inset: -2px; border-radius: 13px; border: 2px solid #f472b6; opacity: 0; }
 
   /* ---------- slash command palette scene ---------- */
-  #win3 { width: 640px; }
+  #win3 { width: 660px; }
   #win3 .qc-body { height: 300px; padding: 14px 16px 8px; }
   .pal { border-radius: 12px; background: var(--bg-surface); border: 1px solid var(--border-strong); padding: 6px; box-shadow: 0 16px 36px rgba(0,0,0,.35); }
   .pal .grp { font: 600 11px var(--sans); color: var(--tx3); letter-spacing: .5px; padding: 6px 10px 4px; }
@@ -192,7 +207,7 @@
   .tool .res em { font-style: normal; color: var(--acc); }
 
   /* ---------- window switcher scene (mirrors WindowSwitcherList.vue) ---------- */
-  #win4 { width: 640px; }
+  #win4 { width: 660px; }
   #win4 .qc-body { height: 300px; padding: 14px 16px 10px; display: flex; flex-direction: column; justify-content: flex-end; }
   .ws { border-radius: 12px; background: var(--bg-surface); border: 1px solid var(--border-strong); padding: 6px; box-shadow: 0 16px 36px rgba(0,0,0,.35); }
   .wr { display: flex; align-items: center; gap: 12px; height: 42px; padding: 0 10px; border-radius: 9px; font: 14px var(--sans); color: var(--tx2); overflow: hidden; }
@@ -218,7 +233,7 @@
   #cursor { width: 26px; height: 26px; filter: drop-shadow(0 3px 6px rgba(0,0,0,.45)); }
 
   /* ---------- theme cycler ---------- */
-  #win2 { width: 600px; }
+  #win2 { width: 620px; }
   #win2 .qc-body { height: 236px; }
   .line { height: 10px; border-radius: 5px; background: var(--border-strong); margin: 10px 0 0 30px; }
   .line.acc { background: linear-gradient(90deg, var(--acc), var(--acc2)); }
@@ -241,6 +256,29 @@
   .engs { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
   .engs span { font: 600 12px var(--sans); padding: 3px 8px; border-radius: 7px; background: rgba(148,163,184,.13); color: #cbd5e1; white-space: nowrap; flex-shrink: 0; }
 
+  .more { display: flex; justify-content: center; gap: 10px; }
+  .more span { font: 600 16px var(--sans); padding: 9px 16px; border-radius: 11px; background: rgba(148,163,184,.1); border: 1px solid rgba(148,163,184,.18); color: #cbd5e1; white-space: nowrap; flex-shrink: 0; }
+
+  /* ---------- web search and computer access (mirrors ReplySteps.vue / ApprovalCard.vue) ---------- */
+  #win5, #win6 { --bg-root: #0e1117; --bg-surface: #141923; --bg-elevated: #1b2230; --bg-user: #1c2436; --border: rgba(148,163,184,.11); --border-strong: rgba(148,163,184,.22); --tx1: #eef2f8; --tx2: #9aa7bd; --tx3: #65728a; --acc: #60a5fa; --acc2: #818cf8; --acc-soft: rgba(96,165,250,.16); }
+  .step { display: flex; align-items: center; gap: 9px; margin: 0 0 6px 30px; font: 600 13.5px var(--sans); color: var(--tx2); white-space: nowrap; }
+  .step em { font-style: normal; font-weight: 500; color: var(--tx1); }
+  .step .st { margin-left: auto; font-weight: 500; font-size: 12.5px; color: var(--tx3); }
+  .srcs { margin: 0 0 10px 54px; padding: 5px 12px; border-radius: 9px; border: 1px solid var(--border); background: var(--bg-root); }
+  .srcs div { display: flex; gap: 12px; padding: 4px 0; font: 13px var(--sans); color: var(--tx1); white-space: nowrap; }
+  .srcs small { font: 12px var(--mono); color: var(--tx3); }
+  .say { margin: 0 0 8px 30px; font: 15px/1.75 var(--sans); color: var(--tx1); }
+  .say code { font: 13px var(--mono); padding: 1px 6px; border-radius: 5px; background: var(--bg-elevated); }
+  .say a { color: var(--acc); }
+  .appr { margin: 2px 0 8px 30px; padding: 11px 13px; border-radius: 11px; border: 1.5px solid #fbbf24; background: var(--bg-root); }
+  .appr .h { display: flex; align-items: center; gap: 9px; font: 700 14px var(--sans); }
+  .appr .h svg { color: #fbbf24; }
+  .appr pre { margin: 9px 0; padding: 9px 12px; border-radius: 8px; background: #06080d; font: 13px/1.6 var(--mono); color: #dbe4f3; }
+  .appr .b { display: flex; align-items: center; gap: 8px; font: 12.5px var(--sans); color: var(--tx2); }
+  .appr .box { width: 13px; height: 13px; border-radius: 3px; border: 1.5px solid var(--tx3); }
+  .appr .b button { height: 29px; padding: 0 15px; border-radius: 8px; border: 1px solid var(--border-strong); background: var(--bg-elevated); color: var(--tx1); font: 600 13px var(--sans); }
+  .appr .b button.ok { background: var(--acc); border-color: var(--acc); color: #0b0e14; }
+
   /* ---------- outro ---------- */
   .url-pill { font: 500 18px var(--mono); color: #cbd5e1; padding: 10px 20px; border-radius: 12px; background: rgba(148,163,184,.08); border: 1px solid rgba(148,163,184,.18); white-space: nowrap; transform: translateX(-50%); }
 </style>
@@ -252,6 +290,34 @@
   <div class="blob" id="blobB"></div>
   <div id="grid"></div>
 
+  <svg width="0" height="0" style="position:absolute"><defs>
+    <symbol id="i-lang" viewBox="0 0 24 24"><path d="m5 8 6 6M4 14l6-6 2-3M2 5h12M7 2h1M22 22l-5-10-5 10M14 18h6"/></symbol>
+    <symbol id="i-chat" viewBox="0 0 24 24"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22z"/></symbol>
+    <symbol id="i-term" viewBox="0 0 24 24"><path d="m4 17 6-6-6-6M12 19h8"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></symbol>
+    <symbol id="i-hist" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8M3 3v5h5M12 7v5l4 2"/></symbol>
+    <symbol id="i-gear" viewBox="0 0 24 24"><path d="M12.2 2h-.4a2 2 0 0 0-2 2v.2a2 2 0 0 1-1 1.7l-.4.3a2 2 0 0 1-2 0l-.2-.1a2 2 0 0 0-2.7.7l-.2.4a2 2 0 0 0 .7 2.7l.2.1a2 2 0 0 1 1 1.7v.5a2 2 0 0 1-1 1.8l-.2.1a2 2 0 0 0-.7 2.7l.2.4a2 2 0 0 0 2.7.7l.2-.1a2 2 0 0 1 2 0l.4.3a2 2 0 0 1 1 1.7v.2a2 2 0 0 0 2 2h.4a2 2 0 0 0 2-2v-.2a2 2 0 0 1 1-1.7l.4-.3a2 2 0 0 1 2 0l.2.1a2 2 0 0 0 2.7-.7l.2-.4a2 2 0 0 0-.7-2.7l-.2-.1a2 2 0 0 1-1-1.8v-.5a2 2 0 0 1 1-1.7l.2-.1a2 2 0 0 0 .7-2.7l-.2-.4a2 2 0 0 0-2.7-.7l-.2.1a2 2 0 0 1-2 0l-.4-.3a2 2 0 0 1-1-1.7V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></symbol>
+    <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20M2 12h20"/></symbol>
+    <symbol id="i-pc" viewBox="0 0 24 24"><path d="M20 16V7a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v9M2 19h20"/></symbol>
+    <symbol id="i-up" viewBox="0 0 24 24"><path d="m5 12 7-7 7 7M12 19V5"/></symbol>
+    <symbol id="i-stop" viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor"/></symbol>
+    <symbol id="i-pal" viewBox="0 0 24 24"><path d="M12 2a10 10 0 0 0 0 20c.9 0 1.7-.7 1.7-1.7 0-.4-.2-.8-.4-1.1-.3-.3-.4-.7-.4-1.1a1.6 1.6 0 0 1 1.6-1.7h2A5.6 5.6 0 0 0 22 11.1C22 6.1 17.5 2 12 2"/><path d="M8.5 7.5h0M13.5 6.5h0M17.5 10.5h0M6.5 12.5h0"/></symbol>
+    <symbol id="i-pin" viewBox="0 0 24 24"><path d="M12 17v5M9 10.8a2 2 0 0 1-1.1 1.8l-1.8.9A2 2 0 0 0 5 15.2V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.8a2 2 0 0 0-1.1-1.8l-1.8-.9a2 2 0 0 1-1.1-1.8V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></symbol>
+    <symbol id="i-spk" viewBox="0 0 24 24"><path d="M11 4.7a.7.7 0 0 0-1.2-.5L6.4 7.6A1.4 1.4 0 0 1 5.4 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.4a1.4 1.4 0 0 1 1 .4l3.4 3.4a.7.7 0 0 0 1.2-.5zM16 9a5 5 0 0 1 0 6"/></symbol>
+    <symbol id="i-pen" viewBox="0 0 24 24"><path d="M21 6.8a2.8 2.8 0 0 0-4-4L4 16l-2 6 6-2z"/></symbol>
+    <symbol id="i-doc" viewBox="0 0 24 24"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7zM14 2v6h6"/></symbol>
+    <symbol id="i-code" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m8 10 2 2-2 2M13 15h3"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M4 16a2 2 0 0 1-1-2V5a2 2 0 0 1 2-2h9a2 2 0 0 1 2 1"/></symbol>
+    <symbol id="i-clip" viewBox="0 0 24 24"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/></symbol>
+    <symbol id="i-redo" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-3-6.7L21 8M21 3v5h-5"/></symbol>
+    <symbol id="i-swap" viewBox="0 0 24 24"><path d="M8 3 4 7l4 4M4 7h16M16 21l4-4-4-4M20 17H4"/></symbol>
+    <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="i-open" viewBox="0 0 24 24"><path d="M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></symbol>
+    <symbol id="i-ok" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m8 12 3 3 5-6"/></symbol>
+    <symbol id="i-find" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></symbol>
+  </defs></svg>
+
   <!-- ===== S1 intro ===== -->
   <div class="abs center" id="s1logo" style="width:150px;height:150px;margin:-178px 0 0 -75px">
     <svg viewBox="0 0 256 256" width="150" height="150">
@@ -259,19 +325,16 @@
         <linearGradient id="fmTile" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#2a3478"/><stop offset=".55" stop-color="#191a3d"/><stop offset="1" stop-color="#2a1538"/></linearGradient>
         <radialGradient id="fmBlue" cx=".22" cy=".18" r=".7"><stop offset="0" stop-color="#5b8cff" stop-opacity=".75"/><stop offset="1" stop-color="#5b8cff" stop-opacity="0"/></radialGradient>
         <radialGradient id="fmPink" cx=".86" cy=".9" r=".62"><stop offset="0" stop-color="#f064b4" stop-opacity=".62"/><stop offset="1" stop-color="#f064b4" stop-opacity="0"/></radialGradient>
-        <linearGradient id="fmBubble" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff"/><stop offset="1" stop-color="#e4e8ff"/></linearGradient>
-        <linearGradient id="fmTrail" x1="1" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".9"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient>
-        <linearGradient id="fmSpark" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#4f7dff"/><stop offset="1" stop-color="#a855f7"/></linearGradient>
-        <filter id="fmShadow" x="-30%" y="-30%" width="160%" height="160%"><feDropShadow dx="0" dy="6" stdDeviation="8" flood-color="#090b1f" flood-opacity=".45"/></filter>
+        <linearGradient id="fmPanel" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff"/><stop offset="1" stop-color="#eceffe"/></linearGradient>
+        <linearGradient id="fmAccent" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#86a9ff"/><stop offset=".5" stop-color="#b98cff"/><stop offset="1" stop-color="#f683c6"/></linearGradient>
       </defs>
       <rect x="16" y="16" width="224" height="224" rx="58" fill="url(#fmTile)"/>
       <rect x="16" y="16" width="224" height="224" rx="58" fill="url(#fmBlue)"/>
       <rect x="16" y="16" width="224" height="224" rx="58" fill="url(#fmPink)"/>
       <rect x="17.5" y="17.5" width="221" height="221" rx="56.5" fill="none" stroke="#fff" stroke-opacity=".16" stroke-width="3"/>
-      <path id="trail1" d="M38 164 L80 124" stroke="url(#fmTrail)" stroke-width="8" stroke-linecap="round" opacity=".6"/>
-      <path filter="url(#fmShadow)" fill="url(#fmBubble)" d="M138 62 H158 A42 42 0 0 1 200 104 V112 A42 42 0 0 1 158 154 H134 C110 154 86 170 62 200 C76 174 92 154 96 126 V104 A42 42 0 0 1 138 62 Z"/>
-      <path id="star1" fill="url(#fmSpark)" d="M148 80 C150.5 97 155 101.5 172 104 C155 106.5 150.5 111 148 128 C145.5 111 141 106.5 124 104 C141 101.5 145.5 97 148 80 Z"/>
-      <path id="star2" fill="#f472b6" d="M180 70 C181 76.5 182.5 78 189 79 C182.5 80 181 81.5 180 88 C179 81.5 177.5 80 171 79 C177.5 78 179 76.5 180 70 Z"/>
+      <rect id="lgRail" x="62" y="58" width="42" height="140" rx="12" fill="url(#fmPanel)"/>
+      <rect id="lgTitle" x="114" y="58" width="82" height="42" rx="12" fill="url(#fmPanel)"/>
+      <rect id="lgBody" x="114" y="110" width="60" height="40" rx="12" fill="url(#fmAccent)"/>
     </svg>
   </div>
   <div class="abs h-hero" id="s1title" style="left:0;right:0;top:372px;text-align:center">
@@ -294,19 +357,9 @@
     <div class="kc" id="k1a">Alt</div><span class="plus">+</span><div class="kc wide" id="k1b">Space</div>
   </div>
 
-  <div class="qc" id="win1" style="left:260px;top:48px">
-    <div class="qc-head">
-      <div class="tab on"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 8 6 6M4 14l6-6 2-3M2 5h12M7 2h1M22 22l-5-10-5 10M14 18h6"/></svg>翻譯</div>
-      <div class="tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22z"/></svg>閒聊</div>
-      <div class="tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m4 17 6-6-6-6M12 19h8"/></svg>程式快問</div>
-      <div class="sp"></div>
-      <div class="model"><i></i>G4 Hydrogen <span class="eff">Low</span></div>
-      <div class="hicons">
-        <span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="13.5" cy="6.5" r=".5"/><circle cx="17.5" cy="10.5" r=".5"/><circle cx="8.5" cy="7.5" r=".5"/><circle cx="6.5" cy="12.5" r=".5"/><path d="M12 2a10 10 0 0 0 0 20c.9 0 1.7-.7 1.7-1.7 0-.4-.2-.8-.4-1.1-.3-.3-.4-.7-.4-1.1a1.6 1.6 0 0 1 1.6-1.7h2A5.6 5.6 0 0 0 22 11.1C22 6.1 17.5 2 12 2"/></svg></span>
-        <span class="on"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5M9 10.8a2 2 0 0 1-1.1 1.8l-1.8.9A2 2 0 0 0 5 15.2V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.8a2 2 0 0 0-1.1-1.8l-1.8-.9a2 2 0 0 1-1.1-1.8V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg></span>
-        <span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12.2 2h-.4a2 2 0 0 0-2 2v.2a2 2 0 0 1-1 1.7l-.4.3a2 2 0 0 1-2 0l-.2-.1a2 2 0 0 0-2.7.7l-.2.4a2 2 0 0 0 .7 2.7l.2.1a2 2 0 0 1 1 1.7v.5a2 2 0 0 1-1 1.8l-.2.1a2 2 0 0 0-.7 2.7l.2.4a2 2 0 0 0 2.7.7l.2-.1a2 2 0 0 1 2 0l.4.3a2 2 0 0 1 1 1.7v.2a2 2 0 0 0 2 2h.4a2 2 0 0 0 2-2v-.2a2 2 0 0 1 1-1.7l.4-.3a2 2 0 0 1 2 0l.2.1a2 2 0 0 0 2.7-.7l.2-.4a2 2 0 0 0-.7-2.7l-.2-.1a2 2 0 0 1-1-1.8v-.5a2 2 0 0 1 1-1.7l.2-.1a2 2 0 0 0 .7-2.7l-.2-.4a2 2 0 0 0-2.7-.7l-.2.1a2 2 0 0 1-2 0l-.4-.3a2 2 0 0 1-1-1.7V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg></span>
-      </div>
-    </div>
+  <div class="qc" id="win1" style="left:260px;top:30px">
+    <div class="rail"><span><svg><use href="#i-hist"/></svg></span><span class="on"><svg><use href="#i-lang"/></svg></span><span><svg><use href="#i-chat"/></svg></span><span><svg><use href="#i-term"/></svg></span><span><svg><use href="#i-plus"/></svg></span><span class="end"><svg><use href="#i-gear"/></svg></span></div>
+    <div class="qc-head"><span class="ttl" id="w1ttl">翻譯</span><div class="sp"></div><div class="hicons"><span><svg><use href="#i-pal"/></svg></span><span class="on"><svg><use href="#i-pin"/></svg></span><span><svg><use href="#i-x"/></svg></span></div></div>
     <div class="qc-body">
       <div class="ubub" id="w1u">傲慢</div>
       <div class="acard" id="w1a">
@@ -318,10 +371,8 @@
       </div>
     </div>
     <div class="qc-comp" id="w1comp">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color:var(--tx3)"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21"/></svg>
-      <span class="typed" id="w1typed"></span><span class="caret" id="w1caret"></span>
-      <span class="ph" id="w1ph">在「翻譯」提問，輸入 / 開啟快捷網址與擴充工具…</span>
-      <span class="send" id="w1send"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 7-7 7 7M12 19V5"/></svg></span>
+      <div class="in"><span class="typed" id="w1typed"></span><span class="caret" id="w1caret"></span><span class="ph" id="w1ph">問「翻譯」任何事，/ 叫出工具</span></div>
+      <div class="tools"><span class="tb"><svg><use href="#i-plus"/></svg></span><div class="model"><i></i>Gemini Flash <span class="eff">Low</span><b>72%</b></div><span class="send" id="w1send"><svg><use href="#i-up"/></svg></span></div>
     </div>
     <div class="qc-foot"><i></i>Flit <kbd>Alt</kbd><kbd>Space</kbd><span class="r">複製 <kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>C</kbd> | 朗讀 <kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>R</kbd> | 隱藏 <kbd>Esc</kbd> | 快捷鍵 <kbd>F1</kbd></span></div>
   </div>
@@ -346,26 +397,24 @@
   <div class="abs keys sm" id="k2" style="left:0;top:0">
     <div class="kc">Alt</div><span class="plus">+</span><div class="kc">E</div>
   </div>
-  <!-- the native floating toolbar: actions → busy → result (read-only text) -->
+  <!-- the native floating toolbar: actions → busy pill (in place) or result card with placeholder lines (read-only text) -->
   <div class="tip tip-acts" id="tipA">
-    <span class="tc" id="tipA1"><i>1</i>翻譯</span><span class="tc"><i>2</i>中文潤飾</span><span class="tc"><i>3</i>商務英文潤飾</span><span class="tc"><i>4</i>整理重點</span><span class="tc"><i>5</i>解釋 / 除錯</span><span class="tc ghost">自訂…</span><span class="tx">×</span>
+    <span class="tc pri" id="tipA1"><svg><use href="#i-lang"/></svg>翻譯<i>↵</i></span><span class="tc"><svg><use href="#i-pen"/></svg>中文潤飾<i>2</i></span><span class="tc"><svg><use href="#i-pen"/></svg>商務英文潤飾<i>3</i></span><span class="tc"><svg><use href="#i-doc"/></svg>整理重點<i>4</i></span><span class="tc"><svg><use href="#i-code"/></svg>解釋 / 除錯<i>5</i></span><span class="tc ghost">自訂…</span><span class="tx">×</span>
   </div>
-  <div class="tip tip-busy" id="tipBusy"><b class="dot"></b><span>正在執行「翻譯」<span id="busyDots">.</span></span><span class="tc">取消 Esc</span></div>
+  <div class="tip tip-busy" id="tipBusy"><i class="beam" id="beam1"></i><b class="dot"></b><span>正在執行「翻譯」</span><small id="busySec">0.1s</small><span class="tc">取消 Esc</span></div>
   <div class="tip tip-res" id="tipRes">
-    <div class="hd"><span class="ttl"><b class="dot"></b>翻譯</span><span class="tc">複製</span><span class="tc">貼上</span><span class="tx">×</span></div>
-    <div class="bd">意外的美好發現、機緣巧合<small>常指在不經意間遇見好事。</small></div>
+    <i class="beam" id="beam2"></i>
+    <div class="hd"><span class="ttl"><b class="dot" id="resDot"></b><span id="resOk" style="display:grid"><svg><use href="#i-ok"/></svg></span>翻譯<small id="resSec">思考中…</small></span><span class="tc ghost"><svg><use href="#i-copy"/></svg>複製</span><span class="tc ghost"><svg><use href="#i-clip"/></svg>貼回</span><span class="tx">×</span></div>
+    <div class="bd"><i class="skel" id="resSkel"></i><div id="resTxt">意外的美好發現、機緣巧合<br>常指在不經意間遇見好事。</div></div>
+    <div class="ft"><span class="tc ghost"><svg><use href="#i-redo"/></svg>重新生成</span><span class="tc ghost"><svg><use href="#i-swap"/></svg>換動作</span><span class="tc ghost"><svg><use href="#i-down"/></svg>原文</span><span class="tc ghost"><svg><use href="#i-open"/></svg>在主視窗繼續</span></div>
   </div>
   <svg class="abs" id="cursor" viewBox="0 0 24 24" style="left:0;top:0"><path d="M4 2.5v17.2l4.6-4.3 3 6.6 3-1.4-3-6.4h6.3z" fill="#fff" stroke="#111" stroke-width="1.4" stroke-linejoin="round"/></svg>
   <div class="abs cap" id="cap2" style="left:640px;top:648px"><span class="num">2</span><span class="t">任何軟體反白按 Alt+E <em id="cap2b">・ 網頁文字直接顯示結果</em></span></div>
 
   <!-- ===== S5 slash command palette ===== -->
-  <div class="qc" id="win3" style="left:320px;top:40px">
-    <div class="qc-head">
-      <div class="tab on"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m4 17 6-6-6-6M12 19h8"/></svg>程式快問</div>
-      <div class="tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 8 6 6M4 14l6-6 2-3M2 5h12M7 2h1M22 22l-5-10-5 10M14 18h6"/></svg>翻譯</div>
-      <div class="sp"></div>
-      <div class="model"><i></i>G4 Hydrogen <span class="eff">Low</span></div>
-    </div>
+  <div class="qc" id="win3" style="left:310px;top:40px">
+    <div class="rail"><span><svg><use href="#i-hist"/></svg></span><span><svg><use href="#i-lang"/></svg></span><span><svg><use href="#i-chat"/></svg></span><span class="on"><svg><use href="#i-term"/></svg></span><span><svg><use href="#i-plus"/></svg></span><span class="end"><svg><use href="#i-gear"/></svg></span></div>
+    <div class="qc-head"><span class="ttl">程式快問</span><div class="sp"></div><div class="hicons"><span><svg><use href="#i-pal"/></svg></span><span class="on"><svg><use href="#i-pin"/></svg></span><span><svg><use href="#i-x"/></svg></span></div></div>
     <div class="qc-body">
       <div class="pal" id="pal">
         <div class="grp">快捷網址</div>
@@ -384,9 +433,8 @@
       </div>
     </div>
     <div class="qc-comp">
-      <span class="typed" id="w3typed"></span><span class="caret" id="w3caret"></span>
-      <span class="ph" id="w3ph" style="left:16px">輸入 / 開啟快捷網址與擴充工具…</span>
-      <span class="send" id="w3send"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 7-7 7 7M12 19V5"/></svg></span>
+      <div class="in"><span class="typed" id="w3typed"></span><span class="caret" id="w3caret"></span><span class="ph" id="w3ph">問「程式快問」任何事，/ 叫出工具</span></div>
+      <div class="tools"><span class="tb"><svg><use href="#i-plus"/></svg></span><div class="model"><i></i>Gemini Flash <span class="eff">Low</span><b>72%</b></div><span class="send" id="w3send"><svg><use href="#i-up"/></svg></span></div>
     </div>
     <div style="height:14px"></div>
   </div>
@@ -412,13 +460,9 @@
     </div>
     <i id="appfocus"></i>
   </div>
-  <div class="qc" id="win4" style="left:320px;top:40px">
-    <div class="qc-head">
-      <div class="tab on"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22z"/></svg>閒聊</div>
-      <div class="tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 8 6 6M4 14l6-6 2-3M2 5h12M7 2h1M22 22l-5-10-5 10M14 18h6"/></svg>翻譯</div>
-      <div class="sp"></div>
-      <div class="model"><i></i>Claude Sonnet <span class="eff">Claude</span></div>
-    </div>
+  <div class="qc" id="win4" style="left:310px;top:40px">
+    <div class="rail"><span><svg><use href="#i-hist"/></svg></span><span><svg><use href="#i-lang"/></svg></span><span class="on"><svg><use href="#i-chat"/></svg></span><span><svg><use href="#i-term"/></svg></span><span><svg><use href="#i-plus"/></svg></span><span class="end"><svg><use href="#i-gear"/></svg></span></div>
+    <div class="qc-head"><span class="ttl">閒聊</span><div class="sp"></div><div class="hicons"><span><svg><use href="#i-pal"/></svg></span><span class="on"><svg><use href="#i-pin"/></svg></span><span><svg><use href="#i-x"/></svg></span></div></div>
     <div class="qc-body">
       <div class="ws" id="ws">
         <div class="wr" id="wr0"><span class="ic" style="background:linear-gradient(135deg,#60a5fa,#2563eb)">&lt;/&gt;</span><span class="tt">README.md — flit — Visual Studio <mark class="m" id="wsHit"></mark><span id="wsRest">Code</span></span><span class="ex" id="wsExe">Code</span><kbd>1</kbd></div>
@@ -430,29 +474,70 @@
       </div>
     </div>
     <div class="qc-comp">
-      <span class="typed" id="w4typed"></span><span class="caret" id="w4caret"></span>
-      <span class="send" id="w4send"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 7-7 7 7M12 19V5"/></svg></span>
+      <div class="in"><span class="typed" id="w4typed"></span><span class="caret" id="w4caret"></span></div>
+      <div class="tools"><span class="tb"><svg><use href="#i-plus"/></svg></span><div class="model"><i></i>Gemini Flash <span class="eff">Low</span><b>72%</b></div><span class="send" id="w4send"><svg><use href="#i-up"/></svg></span></div>
     </div>
     <div style="height:14px"></div>
   </div>
   <div class="abs keys sm" id="k5" style="left:0;top:0"><div class="kc wide">Enter</div></div>
   <div class="abs cap" id="cap5" style="left:640px;top:648px"><span class="num">4</span><span class="t">Alt+W 打字切換視窗 <em>・ 標題、程式名稱都找得到</em></span></div>
 
-  <!-- ===== S7 themes ===== -->
+  <!-- ===== S7 web search, then computer access with an approval card ===== -->
+  <div class="qc" id="win5" style="left:260px;top:36px">
+    <div class="rail"><span><svg><use href="#i-hist"/></svg></span><span><svg><use href="#i-lang"/></svg></span><span class="on"><svg><use href="#i-chat"/></svg></span><span><svg><use href="#i-term"/></svg></span><span><svg><use href="#i-plus"/></svg></span><span class="end"><svg><use href="#i-gear"/></svg></span></div>
+    <div class="qc-head"><span class="ttl">毛玻璃效果需要哪個 Windows 版本？</span><div class="sp"></div><div class="hicons"><span><svg><use href="#i-pal"/></svg></span><span class="on"><svg><use href="#i-pin"/></svg></span><span><svg><use href="#i-x"/></svg></span></div></div>
+    <div class="qc-body">
+      <div class="ubub" id="w5u">毛玻璃效果需要哪個 Windows 版本？</div>
+      <div class="acard" id="w5a">
+        <div class="ahead"><span class="ai"><svg><use href="#i-chat"/></svg></span>閒聊</div>
+        <div class="step" id="w5s"><svg><use href="#i-globe"/></svg><span>搜尋網路</span><em>Windows 11 acrylic backdrop minimum build</em><span class="st" id="w5st">搜尋中…</span></div>
+        <div class="srcs" id="w5r"><div><small>learn.microsoft.com</small>DWM_SYSTEMBACKDROP_TYPE (dwmapi.h)</div><div><small>learn.microsoft.com</small>Apply Mica in Win32 desktop apps</div></div>
+        <div class="say" id="w5t">需要 <b>Windows 11 22H2（組建 22621）</b>以上。<br>來源：<a>DWM_SYSTEMBACKDROP_TYPE - Microsoft Learn</a></div>
+      </div>
+    </div>
+    <div class="qc-comp">
+      <div class="in"><span class="ph">問「閒聊」任何事，/ 叫出工具</span></div>
+      <div class="tools"><span class="tb"><svg><use href="#i-plus"/></svg></span><span class="tb on"><svg><use href="#i-globe"/></svg></span><span class="tb"><svg><use href="#i-pc"/></svg></span><div class="model"><i></i>Claude · Sonnet <span class="eff">Low</span><b>64%</b></div><span class="send"><svg><use href="#i-up"/></svg></span></div>
+    </div>
+    <div style="height:14px"></div>
+  </div>
+  <div class="qc" id="win6" style="left:260px;top:36px">
+    <div class="rail"><span><svg><use href="#i-hist"/></svg></span><span><svg><use href="#i-lang"/></svg></span><span><svg><use href="#i-chat"/></svg></span><span class="on"><svg><use href="#i-term"/></svg></span><span><svg><use href="#i-plus"/></svg></span><span class="end"><svg><use href="#i-gear"/></svg></span></div>
+    <div class="qc-head"><span class="ttl">把這個資料夾的 CSV 合併成一份</span><div class="sp"></div><div class="hicons"><span><svg><use href="#i-pal"/></svg></span><span class="on"><svg><use href="#i-pin"/></svg></span><span><svg><use href="#i-x"/></svg></span></div></div>
+    <div class="qc-body">
+      <div class="ubub" id="w6u">把這個資料夾的 CSV 合併成一份</div>
+      <div class="acard" id="w6a">
+        <div class="ahead"><span class="ai"><svg><use href="#i-term"/></svg></span>程式快問</div>
+        <div class="step" id="w6s"><svg><use href="#i-find"/></svg><span>尋找檔案</span><em>*.csv</em><span class="st">3 份</span></div>
+        <div class="appr" id="w6c">
+          <div class="h"><svg><use href="#i-code"/></svg>要執行這個指令嗎？</div>
+          <pre>Get-ChildItem *.csv | ForEach-Object { Import-Csv $_ } |
+  Export-Csv total.csv -NoTypeInformation</pre>
+          <div class="b"><i class="box"></i>這次對話不再詢問這個指令<div class="sp"></div><button>拒絕</button><button class="ok" id="w6ok">允許</button></div>
+        </div>
+        <div class="step" id="w6d"><svg><use href="#i-code"/></svg><span>執行指令</span><em>Get-ChildItem *.csv | …</em><span class="st" style="color:#4ade80">完成</span></div>
+        <div class="say" id="w6t">合併好了：三份 CSV 已寫入 <code>total.csv</code>。</div>
+      </div>
+    </div>
+    <div class="qc-comp">
+      <div class="in"><span class="ph">問「程式快問」任何事，/ 叫出工具</span></div>
+      <div class="tools"><span class="tb"><svg><use href="#i-plus"/></svg></span><span class="tb"><svg><use href="#i-globe"/></svg></span><span class="tb on"><svg><use href="#i-pc"/></svg>report <svg><use href="#i-down"/></svg></span><div class="model"><i></i>Claude · Sonnet <span class="eff">Low</span><b>64%</b></div><span class="send"><svg><use href="#i-up"/></svg></span></div>
+    </div>
+    <div style="height:14px"></div>
+  </div>
+  <svg class="abs" id="cursor2" viewBox="0 0 24 24" style="left:0;top:0;width:26px;height:26px"><path d="M4 2.5v17.2l4.6-4.3 3 6.6 3-1.4-3-6.4h6.3z" fill="#fff" stroke="#111" stroke-width="1.4" stroke-linejoin="round"/></svg>
+  <div class="abs cap" id="cap6" style="left:640px;top:648px"><span class="num">5</span><span class="t"><span id="cap6a"></span> <em>・ 用 Claude，逐分頁開啟</em></span></div>
+
+  <!-- ===== S8 themes ===== -->
   <div class="abs" id="tname" style="right:760px;top:330px;width:420px">
     <div class="n" id="tn">午夜藍調</div>
     <div class="s" id="ts">沉穩冷冽・極簡深色</div>
     <div class="swatches" id="sw"></div>
     <div id="tcount">01 / 18</div>
   </div>
-  <div class="qc" id="win2" style="left:580px;top:150px">
-    <div class="qc-head">
-      <div class="tab on"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 8 6 6M4 14l6-6 2-3M2 5h12M7 2h1M22 22l-5-10-5 10M14 18h6"/></svg>翻譯</div>
-      <div class="tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22z"/></svg>閒聊</div>
-      <div class="tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m4 17 6-6-6-6M12 19h8"/></svg>程式快問</div>
-      <div class="sp"></div>
-      <div class="model"><i></i>G4 Hydrogen <span class="eff">Low</span></div>
-    </div>
+  <div class="qc" id="win2" style="left:580px;top:130px">
+    <div class="rail"><span><svg><use href="#i-hist"/></svg></span><span class="on"><svg><use href="#i-lang"/></svg></span><span><svg><use href="#i-chat"/></svg></span><span><svg><use href="#i-term"/></svg></span><span><svg><use href="#i-plus"/></svg></span><span class="end"><svg><use href="#i-gear"/></svg></span></div>
+    <div class="qc-head"><span class="ttl">serendipity</span><div class="sp"></div><div class="hicons"><span><svg><use href="#i-pal"/></svg></span><span class="on"><svg><use href="#i-pin"/></svg></span><span><svg><use href="#i-x"/></svg></span></div></div>
     <div class="qc-body">
       <div class="ubub">serendipity</div>
       <div class="acard">
@@ -462,19 +547,24 @@
         <div class="line" style="width:70%"></div>
       </div>
     </div>
-    <div class="qc-comp"><span class="ph" style="left:16px">在「翻譯」快速提問…</span><span class="send"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 7-7 7 7M12 19V5"/></svg></span></div>
+    <div class="qc-comp">
+      <div class="in"><span class="ph">問「翻譯」任何事，/ 叫出工具</span></div>
+      <div class="tools"><span class="tb"><svg><use href="#i-plus"/></svg></span><div class="model"><i></i>Gemini Flash <span class="eff">Low</span><b>72%</b></div><span class="send"><svg><use href="#i-up"/></svg></span></div>
+    </div>
     <div style="height:14px"></div>
   </div>
-  <div class="abs cap" id="cap3" style="left:640px;top:648px"><span class="num">5</span><span class="t">18 套暗色與亮色風格 <em>・ 點擊即時預覽，可開毛玻璃</em></span></div>
+  <div class="abs cap" id="cap3" style="left:640px;top:648px"><span class="num">6</span><span class="t">18 套暗色與亮色風格 <em>・ 點擊即時預覽，可開毛玻璃</em></span></div>
 
-  <!-- ===== S6 features ===== -->
-  <div class="abs h-lg" id="s6h" style="left:0;right:0;top:120px;text-align:center">輕巧、安靜，<span class="grad">接上你已有的 AI</span></div>
-  <div class="abs fcard" id="f1" style="left:62px;top:262px"><div class="big grad" id="f1n">5</div><div class="lbl">種 AI 引擎</div><div class="engs"><span>Antigravity</span><span>Claude Code</span><span>Codex</span><span>API 金鑰</span></div></div>
-  <div class="abs fcard" id="f2" style="left:352px;top:262px"><div class="big" id="f2n" style="color:#93c5fd">≈0%</div><div class="lbl">待機 CPU</div><div class="sub">閒置自動回收背景程序</div></div>
-  <div class="abs fcard" id="f3" style="left:642px;top:262px"><div class="big" id="f3n" style="color:#4ade80">0</div><div class="lbl">本機 Port</div><div class="sub">不開任何伺服器</div></div>
-  <div class="abs fcard" id="f4" style="left:932px;top:262px"><div class="wave" id="wave"></div><div class="lbl">神經網路語音</div><div class="sub">單字自動發音・0.75x 慢速</div></div>
+  <!-- ===== S9 features ===== -->
+  <div class="abs h-lg" id="s6h" style="left:0;right:0;top:104px;text-align:center">輕巧、安靜，<span class="grad">接上你已有的 AI</span></div>
+  <div class="abs fcard" id="f1" style="left:62px;top:232px"><div class="big grad" id="f1n">5</div><div class="lbl">種 AI 引擎</div><div class="engs"><span>Antigravity</span><span>Claude Code</span><span>Codex</span><span>API 金鑰</span></div></div>
+  <div class="abs fcard" id="f2" style="left:352px;top:232px"><div class="big" id="f2n" style="color:#93c5fd">≈0%</div><div class="lbl">待機 CPU</div><div class="sub">閒置自動回收背景程序</div></div>
+  <div class="abs fcard" id="f3" style="left:642px;top:232px"><div class="big" id="f3n" style="color:#4ade80">0</div><div class="lbl">本機 Port</div><div class="sub">不開任何伺服器</div></div>
+  <div class="abs fcard" id="f4" style="left:932px;top:232px"><div class="wave" id="wave"></div><div class="lbl">神經網路語音</div><div class="sub">單字自動發音・0.75x 慢速</div></div>
 
-  <!-- ===== S7 outro ===== -->
+  <div class="abs more" id="s6m" style="left:0;right:0;top:500px"><span>引用追問</span><span>表格與圖表</span><span>貼圖提問</span><span>完成通知</span><span>對話紀錄</span><span>自訂外掛</span></div>
+
+  <!-- ===== S10 outro ===== -->
   <div class="abs center keys" id="k3"><div class="kc" id="k3a">Esc</div></div>
   <div class="abs center" id="s7logo" style="width:120px;height:120px;margin:-196px 0 0 -60px">
     <svg viewBox="0 0 256 256" width="120" height="120">
@@ -482,10 +572,9 @@
       <rect x="16" y="16" width="224" height="224" rx="58" fill="url(#fmBlue)"/>
       <rect x="16" y="16" width="224" height="224" rx="58" fill="url(#fmPink)"/>
       <rect x="17.5" y="17.5" width="221" height="221" rx="56.5" fill="none" stroke="#fff" stroke-opacity=".16" stroke-width="3"/>
-      <path d="M38 164 L80 124" stroke="url(#fmTrail)" stroke-width="8" stroke-linecap="round" opacity=".6"/>
-      <path filter="url(#fmShadow)" fill="url(#fmBubble)" d="M138 62 H158 A42 42 0 0 1 200 104 V112 A42 42 0 0 1 158 154 H134 C110 154 86 170 62 200 C76 174 92 154 96 126 V104 A42 42 0 0 1 138 62 Z"/>
-      <path fill="url(#fmSpark)" d="M148 80 C150.5 97 155 101.5 172 104 C155 106.5 150.5 111 148 128 C145.5 111 141 106.5 124 104 C141 101.5 145.5 97 148 80 Z"/>
-      <path fill="#f472b6" d="M180 70 C181 76.5 182.5 78 189 79 C182.5 80 181 81.5 180 88 C179 81.5 177.5 80 171 79 C177.5 78 179 76.5 180 70 Z"/>
+      <rect x="62" y="58" width="42" height="140" rx="12" fill="url(#fmPanel)"/>
+      <rect x="114" y="58" width="82" height="42" rx="12" fill="url(#fmPanel)"/>
+      <rect x="114" y="110" width="60" height="40" rx="12" fill="url(#fmAccent)"/>
     </svg>
   </div>
   <div class="abs h-hero" id="s7t" style="left:0;right:0;top:318px;text-align:center;font-size:88px"><span class="grad">Flit</span></div>
@@ -575,18 +664,21 @@ THEMES.forEach(th => { const d = document.createElement('span'); d.style.backgro
 const wave = $('wave'); const BARS = 18;
 for (let i = 0; i < BARS; i++) wave.appendChild(document.createElement('i'));
 
-/* measure the word to highlight (layout is static) */
-let selRect = null;
+/* measure the word to highlight and the allow button (layout is static) */
+let selRect = null, OK_AT = [0, 0];
 function measure() {
   const st = $('stage').getBoundingClientRect();
   const r = $('selw').getBoundingClientRect();
+  let x = $('w6ok').offsetWidth / 2, y = $('w6ok').offsetHeight / 2;
+  for (let e = $('w6ok'); e && e.id !== 'stage'; e = e.offsetParent) { x += e.offsetLeft + e.clientLeft; y += e.offsetTop + e.clientTop; }
+  OK_AT = [x - 2, y];
   selRect = { x: r.left - st.left, y: r.top - st.top, w: r.width, h: r.height };
 }
 
 /* ============ timeline (seconds) ============ */
 // Scene lengths and cue offsets. build_audio.py rewrites timeline.js so the
 // scenes stretch to fit the narration; these defaults apply without it.
-const TL = Object.assign({ scenes: [2.9, 3.4, 5.1, 9.2, 4.4, 4.6, 4.4, 3.4, 3.9], cues: { s2b: 2.5, s4b: 5.4 } }, window.TIMELINE || {});
+const TL = Object.assign({ scenes: [2.9, 3.4, 5.1, 9.2, 4.4, 4.6, 7.9, 4.4, 3.4, 3.9], cues: { s2b: 2.5, s4b: 5.4, s7b: 3.7 } }, window.TIMELINE || {});
 // Seconds each skin shows in the theme scene; build_audio.py uses the same formula for its ticks.
 const themeStep = len => clamp((len - 1.1) / 18, .15, .23);
 const CUE = TL.cues;
@@ -608,12 +700,12 @@ function render(t) {
     const pl = spring(prog(t, a + .1, 1.0));
     const out = eIn(prog(t, b - .4, .4));
     set($('s1logo'), { o: clamp(pl * 3) * (1 - out), s: lerp(.4, 1, pl) * (1 - out * .15), x: (1 - pl) * -70, y: (1 - pl) * 50 - out * 30, r: (1 - pl) * -12, blur: out * 10 });
-    const st = eOut(prog(t, a + .35, 1.4));
-    $('star1').style.transformOrigin = '148px 104px'; $('star1').style.transform = `rotate(${(st * 90).toFixed(1)}deg)`;
-    const tw = Math.sin(Math.PI * prog(t, a + .9, .6));
-    $('star2').style.transformOrigin = '180px 79px'; $('star2').style.transform = `scale(${(1 + tw * .45).toFixed(3)})`;
-    const tr = eOut(prog(t, a + .15, .7));
-    $('trail1').style.strokeDasharray = '58'; $('trail1').style.strokeDashoffset = ((1 - tr) * 58).toFixed(1);
+    // the mark's panels slide into place: rail, title bar, content
+    [['lgRail', 0, 60], ['lgTitle', 60, 0], ['lgBody', 0, 50]].forEach(([id, dx, dy], i) => {
+      const p = eOut5(prog(t, a + .4 + i * .16, .7));
+      $(id).style.transform = `translate(${((1 - p) * dx).toFixed(2)}px, ${((1 - p) * dy).toFixed(2)}px)`;
+      $(id).style.opacity = p.toFixed(3);
+    });
     const words = $('s1title').querySelectorAll('.word');
     words.forEach((w, i) => rise(w, t, a + .55 + i * .12, b - .4, { dy: 40 }));
     $('s1title').style.visibility = t < b ? 'visible' : 'hidden';
@@ -655,6 +747,7 @@ function render(t) {
     $('w1typed').textContent = sent ? '' : word.slice(0, n);
     $('w1ph').style.opacity = (!sent && n === 0) ? 1 : (sent ? 1 : 0);
     $('w1caret').style.opacity = (Math.floor(t * 2.2) % 2 === 0 || (t > a + 1.6 && t < a + 2.45)) ? 1 : 0;
+    $('w1ttl').textContent = sent ? '傲慢' : '翻譯';
     $('w1send').classList.toggle('on', n > 0 && !sent);
     const pressSend = prog(t, a + 2.3, .2); $('w1send').style.transform = `scale(${(1 - Math.sin(Math.PI * pressSend) * .15).toFixed(3)})`;
     // bubble + card
@@ -714,12 +807,19 @@ function render(t) {
     const ai = spring(prog(t, t0, .6)), ao = eIn(prog(t, tPick + .12, .18));
     place($('tipA'), clamp(ai * 2) * (1 - ao), (1 - ai) * 12, lerp(.92, 1, ai));
     $('tipA1').classList.toggle('hot', t >= tPick - .15);
-    const bi = eOut(prog(t, tPick + .26, .2)), bo = eIn(prog(t, tDone, .18));
+    // B replaces in place: a busy pill. A is read-only text: the result card itself, with a placeholder line first.
+    const sec = Math.max(.1, t - tPick - .2).toFixed(1) + 's', beam = x => `translateX(${x.toFixed(1)}px)`;
+    const bi = inB ? eOut(prog(t, tPick + .26, .2)) : 0, bo = eIn(prog(t, tDone, .18));
     place($('tipBusy'), bi * (1 - bo), 0, 1);
-    $('busyDots').textContent = '.'.repeat(1 + Math.floor(Math.max(0, t - tPick) / .34) % 3);
-    const ri = spring(prog(t, a + 2.65 + 1.35, .7)), ro = eIn(prog(t, c - .45, .35));
+    $('busySec').textContent = sec; $('beam1').style.transform = beam(((t * 260) % 380) - 110);
+    const ri = spring(prog(t, tPick + .22, .6)), ro = eIn(prog(t, c - .45, .35)), got = eOut(prog(t, tDone, .3));
     if (!inB) place($('tipRes'), clamp(ri * 2) * (1 - ro), (1 - ri) * 14, lerp(.94, 1, ri));
     else set($('tipRes'), { o: 0 });
+    const has = t >= tDone;
+    $('beam2').style.transform = beam(((t * 420) % 500) - 110); $('beam2').style.opacity = (1 - got).toFixed(3);
+    $('resDot').style.display = has ? 'none' : 'block'; $('resOk').style.display = has ? 'grid' : 'none';
+    $('resSec').textContent = has ? '1.2s' : '思考中…';
+    $('resSkel').style.opacity = ((1 - got) * (.65 + .35 * Math.sin(t * 7))).toFixed(3); $('resTxt').style.opacity = got.toFixed(3);
 
     // part B: chat app, Ctrl+A selection, replaced in place
     const ci = eOut5(prog(t, c - .1, .6)), co = eInOut(prog(t, b - .4, .4));
@@ -810,14 +910,40 @@ function render(t) {
     $('wsRest').textContent = 'Code'.slice(n);
     // Enter
     const ke = spring(prog(t, a + 2.3, .5)) * (1 - eIn(prog(t, tSwitch, .25)));
-    set($('k5'), { o: clamp(ke * 2), s: lerp(.6, 1, ke), x: 846, y: 470 });
+    set($('k5'), { o: clamp(ke * 2), s: lerp(.6, 1, ke), x: 850, y: 500 });
     press($('k5').querySelector('.kc'), t, a + 2.7);
     rise($('cap5'), t, a + .5, b - .4, { base: 'translateX(-50%)' });
   }
 
-  /* ---- S7: theme cycler ---- */
+  /* ---- S7: web search → computer access (cue s7b) ---- */
   {
-    const [a, b] = T.s7;
+    const [a, b] = T.s7, c = a + CUE.s7b, inB = t >= c - .1;
+    const wi = spring(prog(t, a + .05, .85)), wo = eInOut(prog(t, c - .4, .35));
+    set($('win5'), { o: clamp(wi * 2.5) * (1 - wo), y: (1 - wi) * 60, x: -wo * 60, s: lerp(.9, 1, wi), blur: wo * 10 });
+    const pop = (id, at) => { const p = eOut5(prog(t, at, .5)); set($(id), { o: p, y: (1 - p) * 14 }); };
+    pop('w5u', a + .45); pop('w5a', a + .7); pop('w5s', a + .8);
+    const found = t >= a + 1.6;
+    $('w5st').textContent = found ? '2 筆結果' : '搜尋中…';
+    pop('w5r', a + 1.6); pop('w5t', a + 2.1);
+    // part B
+    const ci = spring(prog(t, c - .1, .85)), co = eInOut(prog(t, b - .4, .4));
+    set($('win6'), { o: clamp(ci * 2.5) * (1 - co), x: (1 - ci) * 70, y: co * 40, s: lerp(1, .92, co), blur: co * 10 });
+    pop('w6u', c + .2); pop('w6a', c + .4); pop('w6s', c + .5);
+    const tOk = c + 2.45, ran = t >= tOk + .2;
+    pop('w6c', c + .85); $('w6c').style.display = ran ? 'none' : 'block';
+    ['w6d', 'w6t'].forEach((id, i) => { pop(id, tOk + .2 + i * .25); $(id).style.display = ran ? '' : 'none'; });
+    const hover = t >= tOk - .3, dn = Math.sin(Math.PI * prog(t, tOk - .06, .2));
+    $('w6ok').style.transform = `scale(${(1 - dn * .08).toFixed(3)})`;
+    $('w6ok').style.boxShadow = hover ? '0 0 0 4px rgba(96,165,250,.28)' : 'none';
+    const cm = eInOut(prog(t, c + 1.35, .85));
+    set($('cursor2'), { o: vis(t, c + 1.25, tOk + .35, .3, .3), x: lerp(1130, OK_AT[0], cm), y: lerp(640, OK_AT[1], cm) });
+    $('cap6a').textContent = inB ? '操作電腦，動手前先問你' : '網路搜尋，回答附上來源';
+    rise($('cap6'), t, a + .4, b - .4, { base: 'translateX(-50%)' });
+  }
+
+  /* ---- S8: theme cycler ---- */
+  {
+    const [a, b] = T.s8;
     const wi = spring(prog(t, a + .05, .85)), wo = eInOut(prog(t, b - .4, .4));
     const step = themeStep(b - a), start = a + .55;
     const idx = clamp(Math.floor((t - start) / step), 0, THEMES.length - 1);
@@ -841,14 +967,15 @@ function render(t) {
     rise($('cap3'), t, a + .5, b - .4, { base: 'translateX(-50%)' });
   }
 
-  /* ---- S8: feature cards ---- */
+  /* ---- S9: feature cards ---- */
   {
-    const [a, b] = T.s8;
+    const [a, b] = T.s9;
     rise($('s6h'), t, a + .05, b - .4, { dy: 30 });
     ['f1', 'f2', 'f3', 'f4'].forEach((id, i) => {
       const p = spring(prog(t, a + .35 + i * .13, .8)), o = eInOut(prog(t, b - .45, .4));
       set($(id), { o: clamp(p * 2) * (1 - o), y: (1 - p) * 60 + o * 30, s: lerp(.9, 1, p), blur: o * 10 });
     });
+    rise($('s6m'), t, a + 1.1, b - .4, { dy: 24 });
     const m = eOut(prog(t, a + .6, .9));
     $('f1n').textContent = String(Math.round(m * 5));
     const f2 = eOut(prog(t, a + .8, 1.0));
@@ -859,9 +986,9 @@ function render(t) {
     });
   }
 
-  /* ---- S9: Esc → outro ---- */
+  /* ---- S10: Esc → outro ---- */
   {
-    const [a] = T.s9;
+    const [a] = T.s10;
     const kin = spring(prog(t, a, .5)), kout = eIn(prog(t, a + .8, .3));
     set($('k3'), { o: clamp(kin * 2) * (1 - kout), s: lerp(.6, 1, kin) * lerp(1, .4, kout), base: 'translate(-50%,-50%)' });
     press($('k3a'), t, a + .45);

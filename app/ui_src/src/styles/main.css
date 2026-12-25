@@ -2758,6 +2758,30 @@ html[data-motion='full'] .md-chart.entering :is(.md-bar-value, .md-line-end, .md
   border-color: transparent;
 }
 
+/* A label that changes under the pointer (複製 to 已複製) keeps the width of its longest
+   wording: its neighbours never move (DESIGN.md "Steady Width"). One em is one CJK
+   character. */
+.label-w3 {
+  min-width: 3em;
+  text-align: left;
+}
+
+.label-w4 {
+  min-width: 4em;
+  text-align: left;
+}
+
+/* A keycap whose key changes with the highlight (↵ or Tab). */
+.kbd.key-w {
+  min-width: 30px;
+  text-align: center;
+}
+
+/* The 10px stop square in the place of a 12px icon. */
+.icon-w12 {
+  margin: 0 1px;
+}
+
 .act-btn.copied,
 .act-btn.copied:hover {
   background: color-mix(in srgb, var(--success) 12%, transparent);

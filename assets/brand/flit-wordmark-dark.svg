@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 210 136" width="210" height="136">
+  <title>Flit</title>
+  <path fill="none" stroke="#eef2f8" stroke-width="16"
+        d="M60 24 H54 A22 22 0 0 0 32 46 V120 M12 62 H58 M90 18 V120 M126 62 V120
+           M167.2 32 V98 A22 22 0 0 0 189.2 120 H197.2 M149.2 62 H195.2"/>
+  <rect x="117" y="24" width="18" height="18" rx="5" fill="#9b5cff"/>
+</svg>

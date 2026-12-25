@@ -370,6 +370,7 @@ function handleListKeys(e: KeyboardEvent) {
   position: relative;
   isolation: isolate;
   overflow-y: auto;
+  scrollbar-gutter: stable;
   min-height: 0;
   flex: 1;
   margin: 0 -4px;

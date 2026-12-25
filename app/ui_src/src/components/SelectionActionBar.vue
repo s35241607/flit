@@ -75,7 +75,7 @@ const hoverChip = (e: MouseEvent) => placeGlide(e.currentTarget as HTMLElement)
           class="sel-toggle-btn"
           @click="expanded = !expanded"
         >
-          <span>{{ expanded ? '收合' : '展開原文' }}</span>
+          <span class="label-w4">{{ expanded ? '收合' : '展開原文' }}</span>
           <ChevronUp v-if="expanded" :size="12" />
           <ChevronDown v-else :size="12" />
         </button>
@@ -217,6 +217,7 @@ const hoverChip = (e: MouseEvent) => placeGlide(e.currentTarget as HTMLElement)
 .sel-preview.expanded {
   max-height: 140px;
   overflow-y: auto;
+  scrollbar-gutter: stable;
 }
 
 /* Heights that stay `auto` below the cap, so the box can grow and shrink smoothly. */

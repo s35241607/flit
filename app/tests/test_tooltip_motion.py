@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import inspect
 import math
 import re
 from pathlib import Path
@@ -444,3 +445,40 @@ def test_a_moved_toolbar_stays_inside_the_work_area():
     assert st.clamp_to_work(900, 790, 300, 120, work, 8) == (692, 672)
     assert st.clamp_to_work(-50, -50, 300, 120, work, 8) == (8, 8)
 
+
+
+def _card(orig: bool) -> list:
+    """A 480-wide result card at 100%; 原文 takes 60 px and a 6 px gap."""
+    room = 66 if orig else 0
+    rects = [
+        (8, 8, 300, 26, {"kind": "status", "ax": "s"}),
+        (440, 8, 26, 26, {"kind": "close", "ax": "r"}),
+        (8, 40 + room, 464, 100, {"kind": "body", "ax": "s", "ay": "s"}),
+        (8, 146 + room, 90, 26, {"kind": "retry", "ay": "b"}),
+    ]
+    if orig:
+        rects.insert(2, (8, 40, 464, 60, {"kind": "orig_body", "ax": "s"}))
+    return rects
+
+
+@pytest.mark.parametrize("opening", [True, False])
+def test_the_original_text_slides_without_moving_anything_sideways(opening):
+    """The whole card used to shrink to 97% and grow back when 原文 was pressed."""
+    rects = _card(opening)
+    full = 66 if opening else 0
+    for room in range(0, 67, 6):
+        dy = room - full  # the window's height follows the same spring
+        out = {it["kind"]: (x, y, w, h) for x, y, w, h, it in st.fold_rects(rects, 0, dy, room, 40, 6, 6)}
+        assert out["status"] == (8, 8, 300, 26) and out["close"] == (440, 8, 26, 26)
+        assert out["body"] == (8, 40 + room, 464, 100)  # moves down, keeps its size
+        assert out["retry"] == (8, 146 + room, 90, 26)
+        assert out.get("orig_body") == ((8, 40, 464, room - 6) if room > 6 else None)
+
+
+def test_the_result_card_has_one_width():
+    """Its width never comes from the answer: it followed the words as they came."""
+    source = inspect.getsource(st.FloatingSelectionTooltip._show_result_on_ui_thread)
+    width = next(line for line in source.splitlines() if line.strip().startswith("total_w ="))
+    assert width.split("=", 1)[1].strip() == "max(header_w, footer_w, card_w)"
+    lines = [line for line in source.splitlines() if "header_w =" in line or "footer_w =" in line]
+    assert len(lines) == 2 and not any("result" in line or "text" in line for line in lines)
