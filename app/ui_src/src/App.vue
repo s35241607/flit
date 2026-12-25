@@ -69,6 +69,7 @@ import {
   revealStep,
   takeChars,
 } from './utils/motion'
+import { typesInField } from './utils/dom'
 import { detectSoftwareRendering, graphicsCap, markSlowFrames } from './utils/gpu'
 import { FramePacer } from './utils/framePacing'
 import { conversationToMarkdown, exportFileName, type ExportTurn } from './utils/conversationMarkdown'
@@ -2424,11 +2425,34 @@ function handleGlobalKeydown(e: KeyboardEvent) {
     return
   }
 
+  // Ctrl + (+) / (=) / (-) / (0) -> UI Zoom controls
+  if (e.ctrlKey && !e.altKey) {
+    if (e.key === '+' || e.key === '=' || e.code === 'Equal' || e.code === 'NumpadAdd') {
+      e.preventDefault()
+      if (!showSettings.value) adjustZoom(10)
+      return
+    }
+    if (e.key === '-' || e.key === '_' || e.code === 'Minus' || e.code === 'NumpadSubtract') {
+      e.preventDefault()
+      if (!showSettings.value) adjustZoom(-10)
+      return
+    }
+    if (!e.shiftKey && (e.key === '0' || e.code === 'Digit0' || e.code === 'Numpad0')) {
+      e.preventDefault()
+      if (!showSettings.value) resetZoom()
+      return
+    }
+  }
+
+  // The rest acts on the chat: nothing while something covers it, or Ctrl + L typed in
+  // Settings empties a conversation nobody sees, and Ctrl + Shift + Y allows a hidden card.
+  if (showSettings.value || showShortcuts.value || showComputerIntro.value || previewImageSrc.value) return
+
   // Number keys 1-9 execute Selection Action immediately when composer is empty
   if (
     pendingSelection.value &&
-    !showSettings.value &&
     !inputText.value &&
+    !typesInField(e.target, textareaRef.value) &&
     !e.ctrlKey &&
     !e.altKey &&
     !e.metaKey &&
@@ -2451,7 +2475,6 @@ function handleGlobalKeydown(e: KeyboardEvent) {
     e.shiftKey &&
     !e.altKey &&
     !e.metaKey &&
-    !showSettings.value &&
     (e.key.toLowerCase() === 'y' || e.key.toLowerCase() === 'n')
   ) {
     const oldest = oldestApproval(currentMessages.value)
@@ -2481,7 +2504,7 @@ function handleGlobalKeydown(e: KeyboardEvent) {
   }
 
   // Ctrl + Shift + Q -> Quote the text selected in a reply (the 引用追問 button)
-  if (e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey && e.code === 'KeyQ' && !showSettings.value) {
+  if (e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey && e.code === 'KeyQ') {
     e.preventDefault()
     const found = chatScrollRef.value && selectedReplyText(chatScrollRef.value)
     if (found) {
@@ -2515,9 +2538,7 @@ function handleGlobalKeydown(e: KeyboardEvent) {
     e.shiftKey &&
     !e.altKey &&
     !e.metaKey &&
-    (e.code === 'KeyS' || e.code === 'KeyD') &&
-    !showSettings.value &&
-    !previewImageSrc.value
+    (e.code === 'KeyS' || e.code === 'KeyD')
   ) {
     e.preventDefault()
     if (e.repeat) return
@@ -2538,9 +2559,7 @@ function handleGlobalKeydown(e: KeyboardEvent) {
     e.shiftKey &&
     !e.altKey &&
     !e.metaKey &&
-    e.key.toLowerCase() === 'e' &&
-    !showSettings.value &&
-    !previewImageSrc.value
+    e.key.toLowerCase() === 'e'
   ) {
     e.preventDefault()
     cycleModelEffort()
@@ -2553,33 +2572,12 @@ function handleGlobalKeydown(e: KeyboardEvent) {
     !e.shiftKey &&
     !e.altKey &&
     !e.metaKey &&
-    e.key.toLowerCase() === 'm' &&
-    !showSettings.value &&
-    !previewImageSrc.value
+    e.key.toLowerCase() === 'm'
   ) {
     e.preventDefault()
     showSkinMenu.value = false
     modelSelectRef.value?.toggle()
     return
-  }
-
-  // Ctrl + (+) / (=) / (-) / (0) -> UI Zoom controls
-  if (e.ctrlKey && !e.altKey) {
-    if (e.key === '+' || e.key === '=' || e.code === 'Equal' || e.code === 'NumpadAdd') {
-      e.preventDefault()
-      if (!showSettings.value) adjustZoom(10)
-      return
-    }
-    if (e.key === '-' || e.key === '_' || e.code === 'Minus' || e.code === 'NumpadSubtract') {
-      e.preventDefault()
-      if (!showSettings.value) adjustZoom(-10)
-      return
-    }
-    if (!e.shiftKey && (e.key === '0' || e.code === 'Digit0' || e.code === 'Numpad0')) {
-      e.preventDefault()
-      if (!showSettings.value) resetZoom()
-      return
-    }
   }
 
   if (e.ctrlKey && !e.altKey && !e.shiftKey) {
@@ -2595,7 +2593,7 @@ function handleGlobalKeydown(e: KeyboardEvent) {
       handleClear()
       return
     }
-    if (e.key.toLowerCase() === 'h' && !showSettings.value) {
+    if (e.key.toLowerCase() === 'h') {
       e.preventDefault()
       toggleHistory()
     }

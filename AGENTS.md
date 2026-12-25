@@ -82,7 +82,7 @@ flit/
         └── src/utils/
             ├── localTools.ts        # Safe math parser & 15 offline format/encoding/crypto tools
             ├── motion.ts            # resolveMotion(), streaming reveal pacing, ink runs, ambience per theme, rolling digits
-            ├── dom.ts              # fullMotion(), zoomOf()
+            ├── dom.ts              # fullMotion(), zoomOf(), typesInField()
             ├── gpu.ts               # graphicsCap: WebView2 without the GPU, or slow frames (full motion then runs as reduced)
             ├── framePacing.ts       # Frame intervals while a reply streams at full motion; slow-frames verdict
             ├── sendFlight.ts        # Send flight: composer text origin, planned arrivals, the flying copy of a new bubble
@@ -104,7 +104,7 @@ flit/
             ├── quota.ts             # Quota group lookup / tone helpers
             ├── translationParser.ts # [MAIN]/[ITEM]/[ALT] structured translation parser
             ├── tts.ts               # Speech in the page: plays Python synthesize_speech part by part, two fetched ahead
-            └── __tests__/           # vitest: localTools, translationParser, webShortcuts, webSearch, toolCalls, replySteps, replyTable, replyChart, codeBlock, unread, outputComponents, tooltip, conversationMarkdown, modelFamilies, quotaRefresh, quote, tts, markdown XSS, motion, windowMatch, gpu, framePacing, consistency (DESIGN.md rules checked on the source)
+            └── __tests__/           # vitest: localTools, translationParser, webShortcuts, webSearch, toolCalls, replySteps, replyTable, replyChart, codeBlock, unread, outputComponents, dom, tooltip, conversationMarkdown, modelFamilies, quotaRefresh, quote, tts, markdown XSS, motion, windowMatch, gpu, framePacing, consistency (DESIGN.md rules checked on the source)
 ```
 
 Runtime locations: program `%LOCALAPPDATA%\Programs\Flit\app` (with its `.venv`), data `%LOCALAPPDATA%\Flit` (`settings.json`, `history\`, `plugins\`, `webview\` (WebView2's profile, kept for its GPU shader cache), `flit.log`, `launcher.log`, `crash.log`).

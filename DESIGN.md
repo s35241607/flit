@@ -246,6 +246,7 @@ How to check: at full motion, press each control and sample `getBoundingClientRe
 ### Keyboard & Layered Escape Hierarchy
 - `Esc` dismisses strictly one layer at a time:
   1. Image Lightbox → 2. Overlay or Popover (the 操作電腦 explanation, shortcut help, theme menu, history) → 3. Settings Modal → 4. Window Switcher (back to the chat, draft restored) → 5. In-Window Selection Bar → 6. Pending Quote → 7. Hide Window (full screen exits first).
+- While Settings, the shortcut help, the 操作電腦 explanation or the lightbox covers the chat, only `Esc`, `F1`, `F11` and zoom work (in Settings only `Esc` and `F11`): a key never clears, sends, switches or allows something that cannot be seen. `1–9` typed in a field other than the composer belong to that field.
 - Core shortcuts must remain consistent across views:
   - `Alt+Space`: Toggle window
   - `Alt+E`: Trigger selection action (floating tooltip / in-window bar / direct translate)

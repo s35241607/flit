@@ -56,6 +56,7 @@ const groups = computed<{ title: string; note?: string; rows: Row[] }[]>(() => [
             { keys: [['C'], ['['], [']']], label: '標註的顏色、變小、變大' },
             { keys: [['Delete']], label: '刪除點選的標註' },
             { keys: [['H']], label: '遮住找到的個資' },
+            { keys: [['方向鍵']], label: '微調框的位置（加 Shift 調大小），或移動點選的標註' },
             { keys: [['Ctrl', 'Z'], ['Ctrl', 'Y']], label: '復原 / 重做' },
             { keys: [['Ctrl', 'C'], ['Ctrl', 'S']], label: '複製 / 儲存圖片' },
           ],
