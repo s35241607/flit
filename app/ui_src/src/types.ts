@@ -645,7 +645,7 @@ export interface HostActionPayload {
     | 'openPreset'
   /** askAboutPicture: a ready question to send with the picture, '' to wait for the user's */
   text?: string
-  /** askAboutPicture: the boxed part of the screen */
+  /** askAboutPicture, continueSelectionResult: the boxed part of the screen */
   dataUrl?: string
   /** openPreset: a completion notice was clicked */
   presetId?: string

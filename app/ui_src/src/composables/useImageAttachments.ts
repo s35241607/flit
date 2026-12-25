@@ -170,7 +170,6 @@ export function useImageAttachments(opts: {
     reader.readAsDataURL(file)
   }
 
-  /** A picture the host sends (a boxed part of the screen). False when it was not added. */
   /** A picture from the host (a boxed part of the screen) as an attachment. */
   function pictureAttachment(dataUrl: string, name: string): ImageAttachment | null {
     const found = /^data:image\/(png|jpeg);base64,/.exec(dataUrl)
@@ -184,6 +183,7 @@ export function useImageAttachments(opts: {
     }
   }
 
+  /** The same, put with the files waiting to be sent. False when it was not added. */
   function addPicture(dataUrl: string, name: string): boolean {
     const picture = pictureAttachment(dataUrl, name)
     if (!picture) return false

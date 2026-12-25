@@ -2024,7 +2024,9 @@ function handleHostAction(payload: HostActionPayload) {
   if (payload.type === 'continueSelectionResult') {
     // From the floating result card: carry the original text + result into a chat
     // preset so the user can ask a follow-up about it.
-    const text = (payload.text || '').trim()
+    // An answer about a picture brings the picture, which says more than the text read in it.
+    const withPicture = !!payload.dataUrl && addPicture(payload.dataUrl, '畫面截圖')
+    const text = withPicture ? '' : (payload.text || '').trim()
     const result = (payload.result || '').trim()
     const chatPreset =
       settings.value.presets.find((p) => p.id === 'casual') ||
@@ -2037,7 +2039,7 @@ function handleHostAction(payload: HostActionPayload) {
     ]
       .filter(Boolean)
       .join('\n\n')
-    showToast('已帶入原文與結果，輸入追問後送出')
+    showToast(withPicture ? '已帶入截圖與結果，輸入追問後送出' : '已帶入原文與結果，輸入追問後送出')
     focusInput()
     return
   }

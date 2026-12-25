@@ -2,7 +2,7 @@
 
 ## Security Model
 
-**Flit** (formerly Antigravity Quick Chat) is a local-first Windows desktop utility. It talks to AI engines only through their official, documented interfaces and keeps your data on this machine:
+**Flit** (formerly Antigravity Quick Chat) is a local-first Windows desktop utility. It talks to AI engines only through their official, documented interfaces and stores your data on this machine only:
 
 1. **Zero Listening Network Ports**
    - The UI is bundled into a single static HTML file (`app/ui/index.html`) and loaded directly inside Windows Edge WebView2 via `pywebview`.
@@ -12,7 +12,10 @@
    - Antigravity: the `agy` CLI's headless streaming mode (`agy --input-format stream-json --output-format stream-json`) and `agy usage --json`.
    - Claude Code: `claude -p` with stream-json; Codex: `codex exec --json --ephemeral`.
    - Claude API and Gemini API: the official HTTPS APIs with your own key.
-   - Flit does not inspect another program's memory, extract cookies or tokens, or call undocumented endpoints. Every engine process is started without a console window and never through a shell.
+   - Flit does not inspect another program's memory, extract cookies or tokens, or call undocumented endpoints of an AI engine. Every engine process is started without a console window and never through a shell.
+   - Speech is the exception: 朗讀 sends the text to the online voices of Microsoft Edge through the open-source
+     `edge-tts` package. It needs no account, but it is not an interface Microsoft documents for other programs, so
+     it can stop working. When it fails in the main window, Windows' or WebView2's own voice reads instead.
 
 3. **Markdown XSS Hardening**
    - Rendered replies also pass a tag / attribute allowlist before they reach the page.
@@ -108,15 +111,16 @@
      sent anywhere. 朗讀 sends the text to Microsoft's speech service, like every other 朗讀 button.
    - 翻譯 sends the boxed picture to the engine of your 翻譯 preset. Under 提問, 解釋畫面, 整理成表格 and 抓重點
      send it at once to the engine of your chat preset (閒聊); 自己輸入 attaches it to a new question, which is
-     sent when you press Enter. Check that the box holds nothing you do not want to share.
+     sent when you press Enter. 在主視窗繼續 after 解釋畫面 or 抓重點 attaches it to your next question too, where
+     you can remove it. Check that the box holds nothing you do not want to share.
    - Text in the picture is untrusted: what is answered in the card runs in the same read-only session as selected
      text. 整理成表格 and your own question run in the chat preset, with web search or 操作電腦 if you turned them
      on there.
 
 10. **Temporary Data Hygiene**
    - Attachments and boxed pictures an engine reads from files are saved to a local scratch folder. For Codex
-     they are deleted when its answer is complete; otherwise with the engine's process: after a 翻譯 of a boxed
-     picture, on `/clear`, a model change, an idle timeout or shutdown. What a crash leaves behind is deleted
+     they are deleted when its answer is complete; otherwise with the engine's process: after an answer about a
+     boxed picture in the card, on `/clear`, a model change, an idle timeout or shutdown. What a crash leaves behind is deleted
      once it is over a day old.
    - Temporary `agy` CLI sessions are automatically cleaned with `agy conversations clean --yes <id>` when cleared or reclaimed after idle timeout.
 

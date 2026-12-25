@@ -11,7 +11,7 @@ import threading
 import time
 import urllib.parse
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import pystray
 import webview
@@ -359,6 +359,9 @@ class ScreenPart:
         self.picture = picture
         self.text = text or ""
         self.no_ocr = False
+        # The answer on the card is the model's about the picture (解釋畫面, 抓重點): a
+        # follow-up question in the main window needs the picture too.
+        self.explained = False
         self.ready = threading.Event()
         if text is not None:  # the picker has read it
             self.ready.set()
@@ -378,7 +381,7 @@ class ScreenPart:
 
 def _copy_picture(picture: Any) -> tuple[bool, str]:
     png, dib = picture_for_clipboard(picture)
-    return (True, "已複製圖片") if set_clipboard_image(png, dib) else (False, "剪貼簿被其他程式占用，請再試一次")
+    return (True, "已複製圖片") if set_clipboard_image(png, dib) else (False, "剪貼簿被其他程式佔用，請再試一次")
 
 
 def _save_picture(picture: Any, path: Path) -> tuple[bool, str]:
@@ -2119,19 +2122,23 @@ class FlitApp:
         )
         self.selection_tooltip.show_toast(message, kind="warn", duration=2.4)
 
-    def _on_tooltip_continue(self, text: str, result: str, action_name: str) -> None:
+    def _on_tooltip_continue(self, text: str, result: str, action_name: str) -> Callable[[], None]:
         """Result card -> main window: carry the original text and the result over
-        so the user can ask a follow-up question."""
+        so the user can ask a follow-up question. The toolbar hides, which lets the
+        boxed picture go (_on_tooltip_hidden), and then calls what this returns."""
+        part = self._capture if self._capture is not None and self._capture.explained else None
         self._auto_selected_text = False
         if self._inline_cancel is not None:
             self._on_tooltip_cancel_busy()
 
         def _run() -> None:
             self._suppress_blur(2.5)
+            url = encode_image(part.picture) if part is not None else ""
             self.show_window(record_previous=False, anchor_point=self._selection_anchor_pt)
             self._emit_action_to_js(
                 {
                     "type": "continueSelectionResult",
+                    "dataUrl": url,
                     "text": text,
                     "result": result,
                     "actionName": action_name,
@@ -2139,7 +2146,7 @@ class FlitApp:
                 }
             )
 
-        threading.Thread(target=_run, daemon=True, name="TooltipContinue").start()
+        return lambda: threading.Thread(target=_run, daemon=True, name="TooltipContinue").start()
 
     def _on_tooltip_cancel_busy(self) -> None:
         if self._inline_cancel is not None:
@@ -2410,6 +2417,7 @@ class FlitApp:
             return
         if self._inline_cancel is not None:
             self._on_tooltip_cancel_busy()
+        part.explained = action_id in CAPTURE_CARD_PROMPTS
         if action_id == "__cap_translate__" or action_id in CAPTURE_CARD_PROMPTS:
             self._answer_in_card(part, action_id)
         elif action_id in ("__cap_ask__", "__cap_table__"):

@@ -1853,7 +1853,7 @@ class FloatingSelectionTooltip:
         on_copy_result: Callable[[str], None] | None = None,
         on_paste_result: Callable[[str], None] | None = None,
         should_ignore_blur: Callable[[int, int], bool] | None = None,
-        on_continue_result: Callable[[str, str, str], None] | None = None,
+        on_continue_result: Callable[[str, str, str], Callable[[], None]] | None = None,
         get_motion: Callable[[], str] | None = None,
         on_speak: Callable[[str, str], None] | None = None,
         on_stop_speech: Callable[[], None] | None = None,
@@ -1881,7 +1881,8 @@ class FloatingSelectionTooltip:
         self._on_cancel_busy = on_cancel_busy
         self._on_copy_result = on_copy_result
         self._on_paste_result = on_paste_result
-        # (original text, result, action name) -> open the main window to follow up.
+        # (original text, result, action name) -> what opens the main window to follow up,
+        # called once the toolbar is gone.
         self._on_continue_result = on_continue_result
         self._result_text: str = ""
         self._orig_box: Any = None
@@ -3118,9 +3119,10 @@ class FloatingSelectionTooltip:
         if kind == "continue":
             self._cancel_if_streaming()
             result, title = self._result_text, self._status_text
+            follow_up = self._on_continue_result(text, result, title) if self._on_continue_result else None
             self._hide_on_ui_thread(restore_prev=False)
-            if self._on_continue_result:
-                self._on_continue_result(text, result, title)
+            if follow_up:
+                follow_up()
             return
         if kind == "cancel":
             if self._on_cancel_busy:
