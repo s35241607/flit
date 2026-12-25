@@ -69,7 +69,7 @@ from hotkey import (
     set_clipboard_text,
     visible_window_rects,
 )
-from screen_text import OcrUnavailable, count_words, lines_text, read_lines
+from screen_text import OcrUnavailable, count_words, free_memory, lines_text, read_lines
 from selection_tooltip import (
     _BLENDFUNCTION,
     BEAM_LEN,
@@ -1133,6 +1133,8 @@ class RegionPicker:
                 for line in lines
             ]
             self._post(lambda: _done(placed, none))
+            if self._form is not form:
+                free_memory()  # closed meanwhile: _close came too early for this picture
 
         def _done(placed: list[Any], none: bool) -> None:
             if self._form is not form or form is None:
@@ -1183,9 +1185,6 @@ class RegionPicker:
         if self._hint is not None:
             l, t, r, b = self._hint.room(*self._hint_at)
             self._invalidate((l - 8, t - 8, r + 8, b + 8))  # it may still be springing in
-
-    def _invalidate_box(self, box: Rect | None) -> None:
-        self._invalidate(dirty_rect(box, None, self._border + self._sc(6)))
 
     def _set_box(self, box: Rect | None) -> None:
         if box == self._box:
@@ -2158,5 +2157,12 @@ class RegionPicker:
         for surf in surfaces:
             if surf is not None:
                 surf.dispose()
-        if form is not None and then is not None:
-            threading.Thread(target=then, daemon=True, name="ScreenCapture").start()
+        if form is None:
+            return
+
+        def _after() -> None:
+            if then is not None:
+                then()
+            free_memory()
+
+        threading.Thread(target=_after, daemon=True, name="ScreenCapture").start()

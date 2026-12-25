@@ -70,11 +70,6 @@ def detect_lang(text: str, hint: str = "") -> str:
     return "en-us"
 
 
-def pick_voice(text: str, lang_hint: str = "") -> str:
-    lang = detect_lang(text, lang_hint)
-    return VOICE_MAP.get(lang, "en-US-AriaNeural")
-
-
 # How much is made at a time: little at first, so speech starts soon (a voice needs about
 # a second for these, and three quarters of a minute for a page of Chinese).
 PART_CHARS = (40, 120, 260)

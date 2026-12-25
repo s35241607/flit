@@ -9,8 +9,11 @@ while the translation is made from the picture itself (screen_capture.py).
 
 from __future__ import annotations
 
+import logging
+import os
 import re
 import threading
+import time
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -30,6 +33,9 @@ WORD_GAP = 0.16  # of the line's height: words closer than this have no space be
 KEEP_LETTERS = 0.95  # of a line, for another engine's reading of it to be taken
 COLUMN_LINES = 3  # of a column of running text, at least
 COLUMN_WIDTH = 10  # ...each this many times as wide as it is high
+# The languages are read at the same time (a 4K picture: 2.6 s instead of 4.2 s) where that
+# leaves processors for the picker, which goes on drawing meanwhile; else one by one.
+OCR_TOGETHER = (os.cpu_count() or 1) >= 8
 OCR_MAX_SIDE = 10000  # OcrEngine.MaxImageDimension
 
 # A word (one character in Chinese and Japanese) and its box in the picture's pixels.
@@ -46,6 +52,7 @@ _HANGUL = re.compile(r"[\uac00-\ud7af]")
 _HAN = re.compile(r"[\u4e00-\u9fff]")
 _LATIN = re.compile(r"[A-Za-z]")
 
+log = logging.getLogger("flit")
 _lock = threading.Lock()
 _winrt: dict[str, Any] | None = None
 
@@ -171,6 +178,21 @@ def _as_net_bytes(raw: bytes) -> Any:
     return out
 
 
+def free_memory() -> None:
+    """Have .NET give back the pictures of a capture that is over (some 30 MB for each
+    reading of a 4K screen): it collects only when something new is made, and an idle Flit
+    makes nothing. The collections run beside the other threads. Not on the UI thread: it
+    waits in between, because the first one only lets the finalizers unpin the pictures."""
+    try:
+        from System import GC, GCCollectionMode  # type: ignore
+
+        GC.Collect(2, GCCollectionMode.Forced, False)
+        time.sleep(0.25)
+        GC.Collect(2, GCCollectionMode.Forced, False)
+    except Exception:
+        log.debug("collection failed", exc_info=True)
+
+
 def read_lines(image: Image.Image) -> list[Line]:
     """The words in `image`, by line, with where each one is ([] when there are none).
     Raises OcrUnavailable when Windows has none of the languages. Never call it on the UI
@@ -180,7 +202,7 @@ def read_lines(image: Image.Image) -> list[Line]:
 
     with _lock:
         rt = _load()
-        from System import Array, Enum, Int32, Object  # type: ignore
+        from System import Array, Enum, IDisposable, Int32, Object  # type: ignore
 
         def call(method: Any, target: Any, *args: Any) -> Any:
             return method.Invoke(target, Array[Object](list(args)))
@@ -193,20 +215,35 @@ def read_lines(image: Image.Image) -> list[Line]:
         scale = img.width / image.width
         # Bytes in Windows' order (BGRA).
         raw = img.convert("RGBA").tobytes("raw", "BGRA")
-        buffer = call(rt["as_buffer"], None, _as_net_bytes(raw))
         bitmap = call(
-            rt["copy"], None, buffer, Enum.Parse(rt["pixels"], "Bgra8"), Int32(img.width), Int32(img.height)
+            rt["copy"], None, call(rt["as_buffer"], None, _as_net_bytes(raw)),
+            Enum.Parse(rt["pixels"], "Bgra8"), Int32(img.width), Int32(img.height),
         )
+        del img, raw  # some 60 MB of a 4K screen, not needed while it is read
         found: dict[str, list[Any]] = {}
         readings: dict[str, str] = {}
-        for tags in OCR_LANGUAGES:
-            engine = _engine_for(rt, tags)
-            if engine is None:
-                continue
-            task = call(rt["as_task"], None, call(rt["recognize"], engine, bitmap))
-            task.Wait()
+        tasks: list[tuple[str, Any]] = []
+        failed: Exception | None = None
+        try:
+            for tags in OCR_LANGUAGES:
+                engine = _engine_for(rt, tags)
+                if engine is None:
+                    continue
+                task = call(rt["as_task"], None, call(rt["recognize"], engine, bitmap))
+                tasks.append((tags[0][:2], task))
+                if not OCR_TOGETHER:
+                    task.Wait()
+        finally:
+            for _key, task in tasks:  # every one, before the picture they read goes
+                try:
+                    task.Wait()
+                except Exception as exc:
+                    failed = failed or exc
+            IDisposable(bitmap).Dispose()
+        if failed is not None:
+            raise failed
+        for key, task in tasks:
             lines = call(rt["to_array"], None, rt["lines"].GetValue(task.Result))
-            key = tags[0][:2]
             found[key] = list(lines)
             readings[key] = "\n".join(str(rt["text"].GetValue(line)) for line in lines)
         if not readings:
@@ -330,9 +367,9 @@ def with_english_lines(lines: list[Line], english: list[Line]) -> list[Line]:
     reads half a line only ("Syncing C:" of a whole path), so its reading is taken only
     where nothing is lost: for the line, else word by word."""
     out: list[Line] = []
+    words = [w for other in english for w in other]
     for line in lines:
         if not _line_has_cjk(line):
-            words = [w for other in english for w in other]
             better = _inside(words, _extent(line))
             if _letters(better) < KEEP_LETTERS * _letters(line):
                 better = []
@@ -351,12 +388,16 @@ def with_missing_words(lines: list[Line], other: list[Line], cjk: bool) -> list[
     taken = [r for line in lines for _w, r in line]
     extents = [_extent(line) for line in lines]
     for line in other:
+        if not line:
+            continue
         new: Line = []
+        _l, top, _r, bottom = _extent(line)
+        near = [t for t in taken if min(bottom, t[3]) > max(top, t[1])]  # the others touch no word of it
         for word, r in line:
             wanted = _IS_CJK.search(word) if cjk else sum(ch.isalnum() for ch in word) >= 3
             if not wanted or any(
                 min(r[2], t[2]) - max(r[0], t[0]) > 0.2 * (r[2] - r[0]) and min(r[3], t[3]) > max(r[1], t[1])
-                for t in taken
+                for t in near
             ):
                 continue
             home = next((

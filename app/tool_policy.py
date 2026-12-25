@@ -26,7 +26,6 @@ from typing import Any
 # The tools a session with computer access is started with (WebSearch joins when the
 # preset also searches). system/init must report no other.
 COMPUTER_TOOLS = ("Read", "Glob", "Grep", "Edit", "Write", "PowerShell")
-FILE_READ_TOOLS = ("Read", "Glob", "Grep")
 FILE_WRITE_TOOLS = ("Edit", "Write")
 
 # Longer commands are refused: nobody reads 6000 characters on a card.

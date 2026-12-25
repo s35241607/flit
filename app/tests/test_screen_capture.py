@@ -328,3 +328,38 @@ def test_capture_hotkey_defaults_and_can_be_disabled(data_dir: Path) -> None:
     for saved, want in ((5, "Alt+Q"), ("", ""), (" Alt+Shift+Q ", "Alt+Shift+Q")):
         (data_dir / "settings.json").write_text(json.dumps({"captureHotkey": saved}), encoding="utf-8")
         assert storage.load_settings()["captureHotkey"] == want
+
+
+def test_words_near_a_line_are_found_as_among_all_of_them() -> None:
+    """with_missing_words looks only at the words at the height of a line: the same words
+    must come out as when each is compared with every other."""
+    import random
+
+    import screen_text as st
+
+    rng = random.Random(7)
+
+    def some_lines() -> list[st.Line]:
+        out = []
+        for _ in range(rng.randint(0, 10)):
+            x, y, h = rng.uniform(0, 200), rng.uniform(0, 200), rng.uniform(5, 25)
+            line = []
+            for _ in range(rng.randint(1, 6)):
+                w, dy = rng.uniform(3, 50), rng.uniform(-5, 5)
+                line.append((rng.choice(["main", "還", "字", "PID"]), (x, y + dy, x + w, y + h + dy)))
+                x += w + rng.uniform(-2, 15)
+            out.append(line)
+        return out
+
+    def overlaps(r: tuple[float, ...], t: tuple[float, ...]) -> bool:
+        return min(r[2], t[2]) - max(r[0], t[0]) > 0.2 * (r[2] - r[0]) and min(r[3], t[3]) > max(r[1], t[1])
+
+    for _ in range(300):
+        lines, other = some_lines(), some_lines()
+        taken = [r for line in lines for _w, r in line]
+        missing = sorted(
+            (w, r) for line in other for w, r in line
+            if len(w) >= 3 and not any(overlaps(r, t) for t in taken)
+        )
+        got = sorted(w for line in st.with_missing_words(lines, other, cjk=False) for w in line)
+        assert got == sorted([w for line in lines for w in line] + missing)
