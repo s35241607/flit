@@ -58,3 +58,13 @@ def test_everything_the_panel_offers_is_handled() -> None:
     assert {f"__cap_{name}__" for name in offered} <= handled
     assert all(name in sc.TOOL_HINTS for name, _label, _icon in (*sc.ACTIONS, *sc.QUESTIONS))
     assert all(tool in sc.TOOL_HINTS and tool in sc.TOOL_HINT_ON for tool in sc.TOOLS)
+
+
+def test_every_global_hotkey_is_introduced() -> None:
+    """The README's table, F1 and what install.ps1 prints name the same hotkeys."""
+    import storage
+
+    keys = [storage.DEFAULT_SETTINGS[k] for k in ("hotkey", "translateHotkey", "captureHotkey", "switchHotkey")]
+    installer, readme = _read(ROOT / "install.ps1"), _read(ROOT / "README.md")
+    assert [k for k in keys if f"'  {k} " not in installer] == []
+    assert [k for k in keys if f"| `{k.replace('+', ' + ')}` |" not in readme] == []

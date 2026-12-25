@@ -160,7 +160,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\Programs\Flit\uninstall.ps1"
 ```
 
-預設保留設定與對話紀錄；加上 `-RemoveData` 會一併刪除（無法復原）。
+安裝時改過位置，就執行那個資料夾裡的 `uninstall.ps1`。預設保留設定與對話紀錄；加上 `-RemoveData` 會一併刪除（無法復原）。
 
 ### 檔案位置
 

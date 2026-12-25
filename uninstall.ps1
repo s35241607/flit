@@ -9,16 +9,54 @@
 .PARAMETER RemoveData
   連同設定、歷史紀錄、擴充外掛與記錄檔一起刪除（無法復原）。
 
+.PARAMETER InstallDir
+  要移除的安裝位置。預設是這個腳本所在的安裝資料夾，否則是 %LOCALAPPDATA%\Programs\Flit。
+
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\Programs\Flit\uninstall.ps1"
 #>
 [CmdletBinding()]
 param(
     [switch]$RemoveData,
-    [string]$InstallDir = (Join-Path $env:LOCALAPPDATA 'Programs\Flit')
+    [string]$InstallDir
 )
 
 $ErrorActionPreference = 'Stop'
+
+function Test-Checkout([string]$Dir) {
+    # The source of Flit (this script is there too), never an installed copy.
+    (Test-Path (Join-Path $Dir 'install.ps1')) -or (Test-Path (Join-Path $Dir '.git'))
+}
+
+function Resolve-InstallDir([string]$Given, [string]$Here) {
+    # install.ps1 -InstallDir puts this script beside the copy it belongs to.
+    if ($Given) { $dir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Given) }
+    elseif ((Test-Path (Join-Path $Here 'app\launcher.py')) -and -not (Test-Checkout $Here)) { $dir = $Here }
+    else { $dir = Join-Path $env:LOCALAPPDATA 'Programs\Flit' }
+    $dir = $dir.TrimEnd('\')
+    if (Test-Checkout $dir) { throw "$dir 是 Flit 的原始碼資料夾，不是安裝位置，沒有移除任何東西。" }
+    if ((Test-Path "$dir\*") -and -not (Test-Path (Join-Path $dir 'app\launcher.py'))) {
+        throw "$dir 不是 Flit 的安裝資料夾，沒有移除任何東西。"
+    }
+    $dir
+}
+
+function Remove-InstalledFiles([string]$Dir) {
+    # Only what install.ps1 put there; the folder itself once nothing else is in it.
+    # launcher.py goes last: with it, a removal that was interrupted can be run again.
+    if (-not (Test-Path $Dir)) { return }
+    $app = Join-Path $Dir 'app'
+    Get-ChildItem $app -Force | Where-Object { $_.Name -ne 'launcher.py' } | Remove-Item -Recurse -Force
+    foreach ($name in 'LICENSE', 'uninstall.ps1') {
+        $file = Join-Path $Dir $name
+        if (Test-Path $file) { Remove-Item $file -Force }
+    }
+    Remove-Item $app -Recurse -Force
+    if (Get-ChildItem $Dir -Force) { Write-Host "  $Dir 還有其他檔案，保留資料夾" }
+    else { Remove-Item $Dir -Force }
+}
+
+$InstallDir = Resolve-InstallDir $InstallDir $PSScriptRoot
 $DataDir = Join-Path $env:LOCALAPPDATA 'Flit'
 $Shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'Flit.lnk'
 $StartupEntry = Join-Path ([Environment]::GetFolderPath('Startup')) 'Flit.vbs'
@@ -26,10 +64,11 @@ $StartupEntry = Join-Path ([Environment]::GetFolderPath('Startup')) 'Flit.vbs'
 Write-Host '=== 移除 Flit ===' -ForegroundColor Cyan
 
 # Same rule as install.ps1: Flit's Python processes and the interpreters they started.
+$root = "$InstallDir\" # (never a sibling such as "Flit2")
 $all = @(Get-CimInstance Win32_Process -Filter "Name='pythonw.exe' OR Name='python.exe'")
 $hit = @($all | Where-Object {
-    ($_.ExecutablePath -and $_.ExecutablePath.StartsWith($InstallDir, [StringComparison]::OrdinalIgnoreCase)) -or
-    ($_.CommandLine -and $_.CommandLine.IndexOf($InstallDir, [StringComparison]::OrdinalIgnoreCase) -ge 0)
+    ($_.ExecutablePath -and $_.ExecutablePath.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)) -or
+    ($_.CommandLine -and $_.CommandLine.IndexOf($root, [StringComparison]::OrdinalIgnoreCase) -ge 0)
 })
 $ids = @($hit | ForEach-Object { $_.ProcessId })
 $hit += @($all | Where-Object { ($ids -contains $_.ParentProcessId) -and ($ids -notcontains $_.ProcessId) })
@@ -67,7 +106,7 @@ foreach ($file in $Shortcut, $StartupEntry) {
 if (Test-Path $InstallDir) {
     # This script may be running from inside the folder it deletes.
     Set-Location $env:TEMP
-    Remove-Item $InstallDir -Recurse -Force
+    Remove-InstalledFiles $InstallDir
     Write-Host "  已刪除 $InstallDir"
 }
 

@@ -34,6 +34,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+$InstallDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($InstallDir).TrimEnd('\')
 $repo = Split-Path -Parent $PSScriptRoot
 $source = Join-Path $repo 'app'
 $dest = Join-Path $InstallDir 'app'
@@ -92,10 +93,11 @@ function Stop-Flit {
     # Flit only: the python(w) processes whose executable or command line is in the install
     # dir, plus their children (uv's venv trampoline starts a second interpreter). Other
     # pythonw apps may be running. Launchers go first, so none restarts the app in between.
+    $root = "$InstallDir\" # (never a sibling such as "Flit2")
     $all = @(Get-CimInstance Win32_Process -Filter "Name='pythonw.exe' OR Name='python.exe'")
     $hit = @($all | Where-Object {
-        ($_.ExecutablePath -and $_.ExecutablePath.StartsWith($InstallDir, [StringComparison]::OrdinalIgnoreCase)) -or
-        ($_.CommandLine -and $_.CommandLine.IndexOf($InstallDir, [StringComparison]::OrdinalIgnoreCase) -ge 0)
+        ($_.ExecutablePath -and $_.ExecutablePath.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)) -or
+        ($_.CommandLine -and $_.CommandLine.IndexOf($root, [StringComparison]::OrdinalIgnoreCase) -ge 0)
     })
     $ids = @($hit | ForEach-Object { $_.ProcessId })
     $hit += @($all | Where-Object { ($ids -contains $_.ParentProcessId) -and ($ids -notcontains $_.ProcessId) })

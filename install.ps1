@@ -35,6 +35,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+$InstallDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($InstallDir).TrimEnd('\')
 $Source = Join-Path $PSScriptRoot 'app'
 $AppDir = Join-Path $InstallDir 'app'
 $Python = Join-Path $AppDir '.venv\Scripts\python.exe'
@@ -52,6 +53,7 @@ function Stop-FlitProcesses([string]$root) {
     # command line names a script in it. uv's venv pythonw.exe is a small trampoline
     # that starts the real interpreter as a child, so children are stopped too.
     # Launchers go first, so none of them restarts the app in between.
+    $root = $root.TrimEnd('\') + '\' # (never a sibling such as "Flit2")
     $all = @(Get-CimInstance Win32_Process -Filter "Name='pythonw.exe' OR Name='python.exe'")
     $hit = @($all | Where-Object {
         ($_.ExecutablePath -and $_.ExecutablePath.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)) -or
@@ -109,6 +111,12 @@ function Invoke-AppPython([string[]]$arguments) {
 Write-Host '=== Flit 安裝程式 ===' -ForegroundColor Cyan
 if (-not (Test-Path (Join-Path $Source 'launcher.py'))) {
     throw "找不到 $Source\launcher.py：請在 Flit 專案的根目錄執行 install.ps1。"
+}
+
+# robocopy /MIR below empties $AppDir of anything else: never a folder that is not Flit's.
+if ($InstallDir -eq $PSScriptRoot) { throw '安裝位置不能是專案資料夾本身，請用 -InstallDir 指定別的位置。' }
+if ((Test-Path "$AppDir\*") -and -not (Test-Path $Launcher)) {
+    throw "$AppDir 已有其他檔案，不是 Flit 的程式資料夾：請用 -InstallDir 指定別的位置。"
 }
 
 Write-Step '檢查 uv'
@@ -219,6 +227,7 @@ if (-not $NoLaunch) {
 Write-Host "`nFlit 安裝完成！" -ForegroundColor Green
 Write-Host '  Alt+Space  喚出 / 隱藏'
 Write-Host '  Alt+E      反白文字後叫出動作列（翻譯、潤飾…）'
+Write-Host '  Alt+Q      框選畫面（翻譯、朗讀、提問、編輯圖片）'
 Write-Host '  Alt+W      切換視窗'
 Write-Host "  程式：$InstallDir"
 Write-Host "  資料：$DataDir"
