@@ -275,6 +275,9 @@ marked.use({
   renderer: {
     // Prevent raw HTML injection (XSS -> pywebview bridge hardening)
     html({ text }: { text: string }) {
+      // Models write <br> for a second line in a table cell: the one tag let through,
+      // as our own constant and never with what was written in it.
+      if (/^<br\s*\/?>$/i.test(text.trim())) return '<br>'
       return escapeHtml(text)
     },
     image({ text }: { href: string; title?: string | null; text: string }) {

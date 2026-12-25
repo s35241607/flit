@@ -398,6 +398,9 @@ export function convertTimestamp(raw: string): LocalToolResult | null {
     dt = new Date(Number(trimmed))
     subtitle = 'Unix 毫秒 (13 碼)'
   } else if (/^\d{4}-\d{2}-\d{2}([ T]\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?$/.test(trimmed)) {
+    const day = new Date(`${trimmed.slice(0, 10)}T00:00:00Z`)
+    // 2026-02-30 is no day: Date would quietly make it March 2.
+    if (Number.isNaN(day.getTime()) || day.toISOString().slice(0, 10) !== trimmed.slice(0, 10)) return null
     const normalized =
       trimmed.includes('Z') || /[+-]\d{2}:?\d{2}$/.test(trimmed)
         ? trimmed.replace(' ', 'T')
@@ -540,7 +543,7 @@ export function decodeJwt(token: string): LocalToolResult | null {
       items.push({ label: '摘要資訊', value: metaPairs.join(' · '), mono: true, copyable: false })
     }
 
-    const prettyPayload = JSON.stringify(payload, null, 2)
+    const prettyPayload = JSON.stringify(parseJsonExact(payloadStr), null, 2)
     const prettyHeader = JSON.stringify(header, null, 2)
     items.push({ label: 'Payload', value: prettyPayload, mono: true, codeLang: 'json' })
     items.push({ label: 'Header', value: prettyHeader, mono: true, codeLang: 'json' })
@@ -589,13 +592,28 @@ export function jsonToTypeScript(parsed: unknown): string {
   return `export type Root = ${inferTsType(parsed, 0)}`
 }
 
+/** JSON.parse for showing the text again: a number JavaScript cannot hold (a 64-bit id,
+ *  1e400) keeps the digits it was written with instead of being rounded. */
+function parseJsonExact(text: string): unknown {
+  const rawJSON = (JSON as unknown as { rawJSON?: (source: string) => unknown }).rawJSON
+  if (!rawJSON) return JSON.parse(text)
+  const keep = (_key: string, value: unknown, context?: { source?: string }) => {
+    const source = context?.source
+    if (typeof value !== 'number' || !source || String(value) === source) return value
+    const digits = source.replace(/e.*$/i, '').replace(/\D/g, '').replace(/^0+/, '').length
+    return digits > 15 || !Number.isFinite(value) ? rawJSON(source) : value
+  }
+  return JSON.parse(text, keep as (key: string, value: unknown) => unknown)
+}
+
 export function analyzeJson(raw: string, showError = false): LocalToolResult | null {
   const trimmed = raw.trim()
   if (!trimmed) return null
   try {
     const parsed = JSON.parse(trimmed)
-    const pretty = JSON.stringify(parsed, null, 2)
-    const minified = JSON.stringify(parsed)
+    const exact = parseJsonExact(trimmed)
+    const pretty = JSON.stringify(exact, null, 2)
+    const minified = JSON.stringify(exact)
     const tsCode = jsonToTypeScript(parsed)
     const keyInfo = Array.isArray(parsed)
       ? `Array (${parsed.length} 項)`

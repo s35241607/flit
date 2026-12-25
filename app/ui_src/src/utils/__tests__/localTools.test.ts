@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  analyzeJson,
   base64Decode,
   base64Encode,
   convertTimestamp,
@@ -74,5 +75,21 @@ describe('convertTimestamp', () => {
 describe('expandPluginTemplate', () => {
   it('substitutes the input', () => {
     expect(expandPluginTemplate('翻譯：{input}', 'abc')).toContain('abc')
+  })
+})
+
+describe('analyzeJson', () => {
+  it('keeps numbers JavaScript would round', () => {
+    const source = '{"id":12345678901234567890,"big":1e400,"n":1.50}'
+    const items = analyzeJson(source)?.items ?? []
+    expect(items[1].value).toBe('{"id":12345678901234567890,"big":1e400,"n":1.5}')
+    expect(items[2].value).toContain('id: number')
+  })
+})
+
+describe('convertTimestamp', () => {
+  it('refuses a day that does not exist', () => {
+    expect(convertTimestamp('2026-02-30')).toBeNull()
+    expect(convertTimestamp('2028-02-29')).not.toBeNull()
   })
 })

@@ -163,3 +163,11 @@ describe('a reply cut through an emoji', () => {
     expect(renderMarkdown('```js\nx \ud83d\n```')).toContain('code-block')
   })
 })
+
+describe('<br>', () => {
+  it('breaks the line, in a table cell too, and lets nothing else through', () => {
+    expect(renderMarkdown('| a |\n|---|\n| x<br>y<BR/>z |')).toContain('x<br>y<br>z')
+    expect(renderMarkdown('`<br>`')).toContain('&lt;br&gt;')
+    expect(renderMarkdown('a<br onclick=alert(1)>b')).not.toMatch(/<br onclick/i)
+  })
+})

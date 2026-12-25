@@ -1,4 +1,5 @@
 import { stripStreamingTags } from './translationParser'
+import { wellFormed } from './webShortcuts'
 
 /** One question / answer pair to export (history records and chat messages both map here). */
 export interface ExportTurn {
@@ -32,18 +33,20 @@ export function conversationToMarkdown(title: string, turns: ExportTurn[], prese
     const question = (t.user || '').trim() || '（附件）'
     out.push(...question.split('\n').map((line) => (line ? `> ${line}` : '>')), '')
     if (t.attachments?.length) out.push(`附件：${t.attachments.join('、')}`, '')
-    out.push('**答**', '', stripStreamingTags(t.assistant || '').trim(), '')
+    // As it was written: blank lines in its code are part of the code.
+    const answer = stripStreamingTags(t.assistant || '').trim()
+    out.push('**答**', '', ...(answer ? [answer, ''] : []))
   }
-  return out.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd() + '\n'
+  return out.join('\n').trimEnd() + '\n'
 }
 
 /** File name for an export: Flit-YYYY-MM-DD-<title>.md, safe on Windows. */
 export function exportFileName(title: string, ts = Date.now()): string {
-  const safe = title
+  const clean = title
     .replace(/[<>:"/\\|?*\u0000-\u001f]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
-    .slice(0, 40)
+  const safe = wellFormed(Array.from(clean).slice(0, 40).join('')) // (never half an emoji)
     .trim()
     .replace(/[. ]+$/, '')
   return `Flit-${formatDate(ts, false)}${safe ? `-${safe}` : ''}.md`

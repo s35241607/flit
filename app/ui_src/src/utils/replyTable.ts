@@ -122,7 +122,10 @@ export function toMarkdownTable(rows: string[][]): string {
 // ---- The rendered table (DOM) ----
 
 function cellText(cell: Element | undefined): string {
-  return oneLine(cell?.textContent ?? '')
+  if (!cell?.querySelector('br')) return oneLine(cell?.textContent ?? '')
+  const copy = cell.cloneNode(true) as Element
+  for (const br of copy.querySelectorAll('br')) br.replaceWith(' ') // (textContent joins the lines)
+  return oneLine(copy.textContent ?? '')
 }
 
 /** The table as shown: its header row and its visible rows, in their current order. */

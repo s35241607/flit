@@ -32,3 +32,15 @@ describe('exportFileName', () => {
     expect(exportFileName('', ts)).toBe('Flit-2026-01-02.md')
   })
 })
+
+describe('an exported answer', () => {
+  it('keeps the blank lines of its code', () => {
+    const code = '```py\na = 1\n\n\ndef b(): ...\n```'
+    expect(conversationToMarkdown('t', [{ user: 'q', assistant: code }])).toContain(code)
+  })
+
+  it('has a file name without half an emoji', () => {
+    expect(exportFileName('字'.repeat(39) + '😀😀')).toMatch(/字😀\.md$/)
+    expect(exportFileName('a\ud83d')).not.toMatch(/[\ud800-\udfff]/)
+  })
+})
