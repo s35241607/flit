@@ -39,6 +39,7 @@ import HistoryPanel from './components/HistoryPanel.vue'
 import ShortcutsHelp from './components/ShortcutsHelp.vue'
 import PresetIcon from './components/PresetIcon.vue'
 import RollingNumber from './components/RollingNumber.vue'
+import QuoteButton from './components/QuoteButton.vue'
 import SelectionActionBar from './components/SelectionActionBar.vue'
 import SettingsModal from './components/SettingsModal.vue'
 import ThemeAmbience from './components/ThemeAmbience.vue'
@@ -52,6 +53,7 @@ import {
 } from './composables/useImageAttachments'
 import { useQuota } from './composables/useQuota'
 import { callApi, hasBridge, onBridgeError } from './utils/bridge'
+import { selectedReplyText, splitQuote, withQuote } from './utils/quote'
 import { effortLabel, useModelFamilies } from './composables/useModelFamilies'
 import ModelSelect from './components/ModelSelect.vue'
 import { useSlashCommands } from './composables/useSlashCommands'
@@ -187,6 +189,9 @@ function handleViewportResize() {
 const showShortcuts = ref(false)
 const historyPanelRef = ref<InstanceType<typeof HistoryPanel> | null>(null)
 const pendingSelection = ref('')
+// 引用追問: the passage of a reply the next message is about, per preset like its chat.
+const quoteByPreset = reactive<Record<string, string>>({})
+const pendingQuote = computed(() => quoteByPreset[activePreset.value.id] ?? '')
 const hasPrevWindow = ref(true)
 const hotkeyError = ref<string | null>(null)
 const translateHotkeyError = ref<string | null>(null)
@@ -1011,6 +1016,17 @@ function focusInput() {
   })
 }
 
+function quoteReply(text: string) {
+  quoteByPreset[activePreset.value.id] = text
+  pendingSelection.value = ''
+  focusInput()
+}
+
+function dropQuote() {
+  delete quoteByPreset[activePreset.value.id]
+  focusInput()
+}
+
 function selectPreset(id: string) {
   settings.value.activePresetId = id
   modelSelectRef.value?.close()
@@ -1158,6 +1174,7 @@ async function handleClear() {
   flushDeltas() // a reply still typing out finishes (and is saved) before it goes
   const pid = activePreset.value.id
   messagesByPreset[pid] = []
+  delete quoteByPreset[pid]
   streamingByPreset[pid] = false
   warmStateByPreset[pid] = 'idle'
   delete conversationIdByPreset[pid]
@@ -1297,6 +1314,7 @@ async function continueConversation(conv: string, presetId: string, quiet = fals
   stopSpeaking()
   flushDeltas()
   messagesByPreset[pid] = turnsToMessages(res.turns)
+  delete quoteByPreset[pid]
   conversationIdByPreset[pid] = conv // new turns join the same saved conversation
   warmStateByPreset[pid] = 'idle'
   historyOverlay.value = false
@@ -1513,12 +1531,16 @@ async function handleSend(
     displayContent = sel
     actionLabel = rawInput
     pendingSelection.value = ''
+  } else if (prefill === undefined && pendingQuote.value && rawInput) {
+    promptToSend = displayContent = withQuote(pendingQuote.value, rawInput)
   }
 
   // A prompt plugin names its preset: the turn goes there even when the preset on screen
   // changed before this ran.
   const pid = targetPresetId(options?.presetId)
   if (streamingByPreset[pid]) return
+  const quoted = prefill === undefined && displayContent !== rawInput && !actionLabel
+  if (quoted) delete quoteByPreset[pid]
 
   const effectiveText =
     promptToSend ||
@@ -1544,12 +1566,13 @@ async function handleSend(
   if (!messagesByPreset[pid]) messagesByPreset[pid] = []
 
   // Full motion: typed text flies from the composer into its bubble. Measured before the
-  // composer is cleared; not for prefilled sends, attachments or a selection the typed
-  // text was an instruction for (the bubble then shows other text).
+  // composer is cleared; not for prefilled sends, attachments, a quote or a selection
+  // the typed text was an instruction for (the bubble then shows other text).
   const flight =
     prefill === undefined &&
     !attached.length &&
     !actionLabel &&
+    !quoted &&
     effectiveMotion.value === 'full' &&
     !windowHidden &&
     textareaRef.value
@@ -2213,7 +2236,10 @@ async function handleRegenerate(assistantId: string) {
 function handleEditMessage(userId: string) {
   const msg = currentMessages.value.find((m) => m.id === userId)
   if (!msg) return
-  inputText.value = msg.content
+  const { quote, question } = splitQuote(msg.content)
+  inputText.value = question
+  if (quote) quoteByPreset[activePreset.value.id] = quote
+  else delete quoteByPreset[activePreset.value.id]
   const kept = (msg.images ?? []).filter((a) => a.dataUrl)
   if (kept.length) pendingImages.value = kept
   resizeTextarea()
@@ -2351,6 +2377,8 @@ function handleGlobalKeydown(e: KeyboardEvent) {
     } else if (pendingSelection.value) {
       pendingSelection.value = ''
       focusInput()
+    } else if (pendingQuote.value) {
+      dropQuote()
     } else if (windowMode.value === 'fullscreen') {
       void exitWindowMode()
     } else {
@@ -2412,6 +2440,19 @@ function handleGlobalKeydown(e: KeyboardEvent) {
     e.preventDefault()
     flashHint('copy')
     copyLatestReply()
+    return
+  }
+
+  // Ctrl + Shift + Q -> Quote the text selected in a reply (the 引用追問 button)
+  if (e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey && e.code === 'KeyQ' && !showSettings.value) {
+    e.preventDefault()
+    const found = chatScrollRef.value && selectedReplyText(chatScrollRef.value)
+    if (found) {
+      window.getSelection()?.removeAllRanges()
+      quoteReply(found.text)
+    } else {
+      showToast('先選取回覆裡的一段文字，再引用追問')
+    }
     return
   }
 
@@ -3040,6 +3081,8 @@ onUnmounted(() => {
       </div>
     </main>
 
+    <QuoteButton :root="chatScrollRef" @quote="quoteReply" />
+
     <!-- Toast -->
     <transition name="fade">
       <div v-if="toastText" class="toast">{{ toastText }}</div>
@@ -3150,6 +3193,14 @@ onUnmounted(() => {
         </div>
       </div>
 
+      <!-- 引用追問: the passage the next message is about -->
+      <div v-if="pendingQuote" class="quote-strip qc-pop-in-up">
+        <div class="qc-quote" :title="pendingQuote.length > 80 ? pendingQuote.slice(0, 400) : undefined">{{ pendingQuote }}</div>
+        <button type="button" class="quote-remove" title="取消引用 (Esc)" @click="dropQuote">
+          <X :size="13" />
+        </button>
+      </div>
+
       <!-- Pending Image Thumbnails -->
       <div v-if="pendingImages.length" class="attach-strip">
         <div
@@ -3211,7 +3262,9 @@ onUnmounted(() => {
           :placeholder="
             pendingSelection
               ? '按數字鍵執行上方動作，或直接輸入自訂指令 + Enter…'
-              : `問「${activePreset.name}」任何事，/ 叫出工具`
+              : pendingQuote
+                ? '針對引用的這段追問…'
+                : `問「${activePreset.name}」任何事，/ 叫出工具`
           "
           @input="resizeTextarea"
           @keydown="handleComposerKeydown"
@@ -4438,6 +4491,37 @@ html[data-motion='full'] .slash-row.active {
   align-items: center;
   gap: 5px;
   flex-shrink: 0;
+}
+
+.quote-strip {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin-bottom: 7px;
+  padding: 0 2px;
+}
+
+.quote-strip .qc-quote {
+  flex: 1;
+}
+
+.quote-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  flex-shrink: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.quote-remove:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
 }
 
 .attach-strip {

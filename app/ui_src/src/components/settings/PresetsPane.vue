@@ -66,8 +66,8 @@ const presetSaved = computed(() => Boolean(selectedPreset.value && savedPresetId
 const computerDesc = computed(() => {
   if (computerReason.value) return computerReason.value
   if (!presetSaved.value) return '先儲存這個主題，再選擇工作資料夾'
-  if (!selectedPreset.value?.workFolder) return '讓 Claude 在你選的資料夾裡執行指令、建立和修改檔案，每個動作先問你。開啟時會先選資料夾'
-  return '讓 Claude 在工作資料夾裡執行指令、建立和修改檔案；會變更東西的指令、寫入檔案、連網前都先問你'
+  if (!selectedPreset.value?.workFolder) return '讓 Claude 在你選的資料夾裡執行指令、建立和修改檔案；可能有影響的動作都先問你。開啟時會先選資料夾'
+  return '讓 Claude 在工作資料夾裡執行指令、建立和修改檔案；可能有影響的指令、寫入檔案、連網前都先問你'
 })
 const pickingFolder = ref(false)
 const folderError = ref('')

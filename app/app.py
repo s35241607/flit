@@ -53,6 +53,7 @@ from hotkey import (
     probe_focused_text,
     force_foreground,
     describe_window,
+    get_clipboard_text,
     get_cursor_point,
     get_foreground_info,
     get_idle_ms,
@@ -91,7 +92,7 @@ from hotkey import (
 from notices import NoticeTracker
 from plugin_loader import PluginManager
 from tool_policy import validate_work_folder
-from selection_tooltip import FloatingSelectionTooltip, resolve_motion, system_reduced_motion
+from selection_tooltip import READING_DELAY_S, FloatingSelectionTooltip, resolve_motion, system_reduced_motion
 from storage import (
     export_payload,
     importable_settings,
@@ -2221,6 +2222,11 @@ class FlitApp:
     def _trigger_selection_translate(self) -> None:
         log.info("selection action triggered")
         t_hotkey = time.perf_counter()
+        if self.selection_tooltip.press_again():
+            # Alt+E, then E again: the toolbar in front runs its first action (or, past the
+            # action bar, ignores the press). Its own text was already captured.
+            log.info("selection hotkey again: handled by the toolbar in front")
+            return
         if self._inline_cancel is not None:
             # The toolbar is about to show this selection: a result still streaming in
             # for the previous one would land on it (beside this "original", and pasted
@@ -2243,13 +2249,43 @@ class FlitApp:
         no_selection = threading.Event()
 
         def _probe() -> None:
+            t0 = time.perf_counter()
             probe.update(probe_focused_text(0.6))
+            probe["ms"] = (time.perf_counter() - t0) * 1000
             # Lets the capture stop waiting for a Ctrl+C that will never copy anything.
             if probe.get("state") == "edit-no-selection":
                 no_selection.set()
 
         probe_thread = threading.Thread(target=_probe, daemon=True, name="SelectionProbe")
         probe_thread.start()
+
+        mode = self.settings.get("selectionActionMode", "tooltip")
+        skin = str(self.settings.get("theme") or "midnight")
+        zoom = clamp_ui_zoom(self.settings.get("uiZoom", 100))
+        # A capture still running after READING_DELAY_S (the hotkey's Alt still held, a
+        # slow app) puts up the reading pill, without focus, so the press shows at once;
+        # show() / show_empty() morph it into the bar. Decided under the lock, so the pill
+        # is never posted after what replaces it.
+        reading_lock = threading.Lock()
+        reading = {"done": False, "shown": False}
+
+        def _reading_after_delay() -> None:
+            time.sleep(READING_DELAY_S)
+            with reading_lock:
+                if reading["done"]:
+                    return
+                reading["shown"] = True
+                at = anchor
+                rect = probe.get("rect")
+                if rect and not anchor.get("caret") and probe.get("state") != "edit-no-selection":
+                    try:
+                        at = get_selection_anchor(self._prev_hwnd, text_rect=rect)
+                    except Exception:
+                        at = anchor
+                self.selection_tooltip.show_reading(at, skin_id=skin, ui_zoom=zoom)
+
+        if mode == "tooltip":
+            threading.Thread(target=_reading_after_delay, daemon=True, name="SelectionReading").start()
 
         def _may_select_to_start() -> bool:
             # Only where there is a text box to select in. The probe usually has its
@@ -2260,7 +2296,11 @@ class FlitApp:
                 log.info("selection copy empty; no select-to-start (state=%s caret=%s)", probe["state"], caret)
             return allowed
 
+        t_copy = time.perf_counter()
         text, auto_selected = capture_selected_text(no_selection, _may_select_to_start)
+        copy_ms = (time.perf_counter() - t_copy) * 1000
+        with reading_lock:
+            reading["done"] = True
         self._auto_selected_text = auto_selected
         probe_thread.join(0.7)
         state = probe["state"]
@@ -2284,26 +2324,61 @@ class FlitApp:
             auto_selected or state == "editable" or (state == "unknown" and caret)
         )
         log.info(
-            "selection target: state=%s caret=%s auto=%s -> %s",
+            "selection target: state=%s caret=%s auto=%s -> %s (copy %.0fms, probe %s, %.0fms in all)",
             state, caret, auto_selected,
             "replace in place" if self._selection_in_place else "show in tooltip",
+            copy_ms,
+            f"{probe['ms']:.0f}ms" if "ms" in probe else "unfinished",
+            (time.perf_counter() - t_hotkey) * 1000,
         )
-        mode = self.settings.get("selectionActionMode", "tooltip")
-
         if mode == "tooltip" and text:
             # Make sure the inline standby process is warm while the user picks an action
             # (no-op when it already is).
             self.prewarm_inline()
             actions = self.settings.get("selectionActions") or []
-            skin = str(self.settings.get("theme") or "midnight")
-            zoom = clamp_ui_zoom(self.settings.get("uiZoom", 100))
             if self.selection_tooltip.show(text, actions, anchor, skin_id=skin, ui_zoom=zoom):
                 log.info("selection tooltip shown after %.0fms", (time.perf_counter() - t_hotkey) * 1000)
                 return
 
+        if mode == "tooltip" and not text:
+            # Nothing selected (or a control that cannot copy, an elevated window): say so
+            # at the selection and offer the clipboard's text and the main window, instead
+            # of opening the window unasked. The clipboard text runs like a selection whose
+            # result shows on the toolbar: there is nothing to replace.
+            clip = (get_clipboard_text() or "").strip()
+            self._selection_in_place = False
+            self._auto_selected_text = False
+            if clip:
+                self.prewarm_inline()
+
+            def _open_from_toolbar() -> None:
+                def _run() -> None:
+                    self._suppress_blur(2.0)
+                    self._open_window_for_selection("", anchor_pt, mode)
+
+                threading.Thread(target=_run, daemon=True, name="SelectionOpenWindow").start()
+
+            actions = self.settings.get("selectionActions") or []
+            if self.selection_tooltip.show_empty(
+                anchor, actions, clip, on_window=_open_from_toolbar, skin_id=skin, ui_zoom=zoom
+            ):
+                log.info(
+                    "selection capture empty after %.0fms; toolbar offers the window%s",
+                    (time.perf_counter() - t_hotkey) * 1000,
+                    " and the clipboard" if clip else "",
+                )
+                return
+
+        if reading["shown"]:
+            self.selection_tooltip.hide()
         if not text:
             # e.g. elevated (UIPI-blocked) target or a control that can't copy.
             log.info("selection capture empty; opening window on the source monitor")
+        self._open_window_for_selection(text, anchor_pt, mode)
+
+    def _open_window_for_selection(self, text: str, anchor_pt: tuple[int, int] | None, mode: str) -> None:
+        """The main window on the selection's monitor, handed the selected text (empty
+        when there was none) for its selection bar or a direct translation."""
         self.show_window(record_previous=False, anchor_point=anchor_pt)
         if mode == "direct-translate":
             self._emit_action_to_js({"type": "translateSelection", "text": text})

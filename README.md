@@ -178,6 +178,7 @@ powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\Programs\Flit\uninst
 
 | 快捷鍵 | 功能 |
 | :--- | :--- |
+| `Ctrl + Shift + Q` | 引用選取的回覆文字來追問 |
 | `Ctrl + Shift + C` | 複製最新回覆（可設定複製後自動隱藏） |
 | `Ctrl + Shift + V` | 把最新回覆貼回剛才的視窗 |
 | `Ctrl + Shift + R` | 朗讀 / 停止朗讀最新回覆 |

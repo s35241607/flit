@@ -110,6 +110,11 @@ UI zoom is applied via `document.documentElement.style.zoom`, optionally paired 
 - The text lines up over the `＋` (`6px` in). An empty box is one line: a placeholder longer than the box is cut, never wrapped into a scrolled second line. Typed text grows the box to `136px`, then scrolls; the tool row stays under it.
 - In a narrow window the model name shortens first (the gap before send gives way to it), and the work-folder button drops its name below `450px` (icon and arrow stay).
 
+### Quoted Follow-ups (引用追問)
+- Text selected in one reply shows one pill (`引用追問`) at the end of the selection once the pointer or `Shift` is up; it goes away with the selection, on scroll and on resize. Text selected across replies, or in the user's own messages, shows nothing. `Ctrl+Shift+Q` does the same from the keyboard.
+- The passage then sits above the composer as a `qc-quote` (accent rule, two lines) until the message is sent; `×`, `Esc` or clearing the conversation drops it. It belongs to the preset it was picked in. The sent bubble shows it above the question (four lines), and editing that message brings it back.
+- The message itself is a markdown quote, a blank line and the question (`utils/quote.ts`), the same text for the engine, the history and the export; at most `2000` characters are quoted.
+
 ### Composer Capabilities (Web Search, 操作電腦)
 - The globe next to the `＋` is the active preset's web search, and it exists only where it can work: hidden for engines that never search (anything but Claude Code), `.muted` with the reason in its title (and a toast on click) when the installed Claude Code is too old, accent-tinted (`--skin-accent` on `--skin-accent-soft`, like a pinned button) when on. It cannot change while the preset's reply runs.
 - A search is one of the reply's steps (see Reply Steps): it stands in the reply where it happened, `搜尋中「query」` while it runs. Once the reply's searches are done and before its text goes on, the line under them says `整理 N 筆結果` / `沒有找到結果` / `無法搜尋…`. A long query is cut with an ellipsis, never wrapped.
@@ -159,6 +164,11 @@ UI zoom is applied via `document.documentElement.style.zoom`, optionally paired 
 - A reply or failure counts only after the turn has run `3` s (a turn that ends as the user leaves needs no card); stop and clear end a turn without one. Nothing shows while the toolbar is in use, in a full-screen program or presentation mode (`SHQueryUserNotificationState`), or with 設定 › 一般 › 回覆完成時通知 off. No sound.
 - It opens like the toolbar (pop and spring at full motion, a fade at reduced) without taking focus, stays `6` s (held while the pointer is on it, then `2` s more), and a newer one replaces it. A click anywhere on it opens Flit on that preset at its newest reply; the program the user was in stays the paste-back target.
 
+### Selection Toolbar Start (`Alt+E`)
+- A capture still running after `120ms` (the hotkey's `Alt` still held, a slow app) puts up the reading pill at the selection: `讀取選取文字` with the busy shimmer, shown without focus, since Ctrl+C still has to reach the app. The action bar then grows out of it (the usual morph) and takes focus; a faster capture opens the bar directly.
+- Nothing selected (or a control that cannot copy): `沒有選到文字` at the selection, with `用剪貼簿 Ctrl+V` when the clipboard holds text (the action bar for that text; its result shows on the toolbar, nothing is replaced) and `開主視窗 Enter` (the main window on that monitor, as before). The dot is `--text-muted`: nothing went wrong. `Esc` or a click elsewhere closes it. The in-window bar and direct-translate modes still open the window.
+- With the action bar in front, the hotkey again (`Alt+E`, `E`) runs the first action, as `1` does.
+
 ### Chat Scrolling
 - **The question stays at the top** (like Claude): sending a message (or switching preset, or reopening a conversation) goes to the bottom, which puts the latest question at the top of the canvas (`REPLY_TOP_GAP`, clear of the edge fade), its reply growing down from under it. The last message has a min-height (`fitTurnFloor`) that leaves the room a short reply does not fill; a floor rather than a spacer, so folding steps or a bar going away does not shrink the canvas and move the question. It is refitted when the canvas changes size.
 - **Read from the first line**: while a reply streams the canvas does not follow it; once it is taller than the canvas it grows below the fold and the jump button appears. A user who scrolls to the bottom keeps following the newest text, and a user who scrolled up is never moved.
@@ -197,15 +207,15 @@ UI zoom is applied via `document.documentElement.style.zoom`, optionally paired 
 
 ### Keyboard & Layered Escape Hierarchy
 - `Esc` dismisses strictly one layer at a time:
-  1. Image Lightbox → 2. Overlay or Popover (the 操作電腦 explanation, shortcut help, theme menu, history) → 3. Settings Modal → 4. Window Switcher (back to the chat, draft restored) → 5. In-Window Selection Bar → 6. Hide Window (full screen exits first).
+  1. Image Lightbox → 2. Overlay or Popover (the 操作電腦 explanation, shortcut help, theme menu, history) → 3. Settings Modal → 4. Window Switcher (back to the chat, draft restored) → 5. In-Window Selection Bar → 6. Pending Quote → 7. Hide Window (full screen exits first).
 - Core shortcuts must remain consistent across views:
   - `Alt+Space`: Toggle window
   - `Alt+E`: Trigger selection action (floating tooltip / in-window bar / direct translate)
   - `Alt+W` (or `/w` in the composer): Type to switch windows; pressing it again moves the selection down, like `Alt+Tab`. In the list: `Enter` switch · `Ctrl+Enter` switch and paste the latest reply · `Shift+Enter` bring the window to this monitor · `Alt+1..9` pick directly
-  - `1–9`: Execute selection action immediately (both in floating tooltip and in-window bar when composer is empty)
+  - `1–9`: Execute selection action immediately (both in floating tooltip and in-window bar when composer is empty). With the floating action bar in front, the selection hotkey again (`Alt+E`, `E`) runs the first action, as `1` does; past the action bar it does nothing, and never copies from the toolbar itself.
   - `Ctrl + 1..9`: Switch presets (the rail's buttons, top to bottom)
   - `Ctrl + + / - / 0` & `Ctrl + Wheel`: Zoom in/out/reset
-  - `Ctrl + Shift + C`: Copy latest reply · `Ctrl + Shift + V`: Paste back to previous window · `Ctrl + Shift + R`: Speak latest reply · `Ctrl + L`: Clear session
+  - `Ctrl + Shift + Q`: Quote the text selected in a reply · `Ctrl + Shift + C`: Copy latest reply · `Ctrl + Shift + V`: Paste back to previous window · `Ctrl + Shift + R`: Speak latest reply · `Ctrl + L`: Clear session
   - `Ctrl + Shift + S` / `Ctrl + Shift + D`: Turn the active preset's 網路搜尋 / 操作電腦 on or off (the composer's globe and laptop buttons; a model that cannot use it gets a toast saying why)
   - `Ctrl + Shift + Y` / `Ctrl + Shift + N`: Allow / decline the oldest approval card of the conversation (操作電腦)
 

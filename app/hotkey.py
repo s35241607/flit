@@ -1738,7 +1738,19 @@ def _union_rects(rects: list[tuple[int, int, int, int]]) -> tuple[int, int, int,
     return (left, top, right, bottom)
 
 
+# PropertyInfo of AutomationElement.FocusedElement, read through GetValue (see below).
+_uia_focused_prop: object | None = None
+
+
 def _uia_focus_probe() -> tuple[str, tuple[int, int, int, int] | None]:
+    # Everything that crosses into the target app is a .NET *method* call: pythonnet
+    # keeps the GIL for the whole of a property get (measured: a 200 ms property held
+    # another thread for 192 ms, the same through PropertyInfo.GetValue for 6 ms), and
+    # `FocusedElement` or `.Current.X` on a slow app (a large web page builds its
+    # accessibility tree on the first query) froze every Python thread: the Ctrl+C
+    # capture waited for the probe instead of running beside it, and the probe's own
+    # timeout could not fire.
+    global _uia_focused_prop
     import clr  # type: ignore
 
     clr.AddReference("UIAutomationClient, Version=4.0.0.0, Culture=neutral, PublicKeyToken=31bf3856ad364e35")
@@ -1751,15 +1763,17 @@ def _uia_focus_probe() -> tuple[str, tuple[int, int, int, int] | None]:
     )
     from System.Windows.Automation.Text import TextUnit  # type: ignore
 
-    el = AutomationElement.FocusedElement
+    if _uia_focused_prop is None:
+        _uia_focused_prop = clr.GetClrType(AutomationElement).GetProperty("FocusedElement")
+    el = _uia_focused_prop.GetValue(None, None)  # type: ignore[attr-defined]
     if el is None:
         return "unknown", None
 
     editable = False
     has_value, vp = el.TryGetCurrentPattern(ValuePattern.Pattern, None)
     if has_value and vp is not None:
-        editable = not bool(vp.Current.IsReadOnly)
-    elif el.Current.ControlType == ControlType.Edit:
+        editable = not bool(el.GetCurrentPropertyValue(ValuePattern.IsReadOnlyProperty))
+    elif el.GetCurrentPropertyValue(AutomationElement.ControlTypeProperty) == ControlType.Edit:
         editable = True
 
     selected = ""
@@ -1795,7 +1809,7 @@ def _uia_focus_probe() -> tuple[str, tuple[int, int, int, int] | None]:
     if rect is None and editable:
         # No text geometry: fall back to the focused box itself when it is a
         # reasonably small control (not a whole document / web view).
-        box = _uia_rect_tuple(el.Current.BoundingRectangle)
+        box = _uia_rect_tuple(el.GetCurrentPropertyValue(AutomationElement.BoundingRectangleProperty))
         if box and (box[3] - box[1]) <= 240:
             rect = box
 

@@ -48,6 +48,7 @@ import { loadingKey, playingKey, toggleSpeak } from '../utils/tts'
 import { searchActivityLabel } from '../utils/webSearch'
 import { replyParts, stepLive, type StepItem } from '../utils/replySteps'
 import { flashCopied, useCopied } from '../composables/useCopied'
+import { splitQuote } from '../utils/quote'
 import { fullMotion, zoomOf } from '../utils/dom'
 
 const props = defineProps<{
@@ -90,6 +91,8 @@ const flying = ref(arrival?.kind === 'fly')
 const following = ref(arrival?.kind === 'follow')
 const pillRef = ref<HTMLElement | null>(null)
 const userTextRef = ref<HTMLElement | null>(null)
+// 引用追問: the passage the question is about is shown above it.
+const userParts = computed(() => splitQuote(props.message.content || ''))
 
 // Dropped once played, or a later change of the motion level would play it again.
 function endArrival(e: AnimationEvent) {
@@ -136,7 +139,7 @@ const USER_FOLD_LINES = 8
 const userExpanded = ref(false)
 const userFoldable = computed(() => {
   if (props.message.role !== 'user') return false
-  const text = props.message.content || ''
+  const text = userParts.value.question
   return text.split('\n').length > USER_FOLD_LINES || text.length > 600
 })
 
@@ -482,7 +485,7 @@ function handleMarkdownClick(event: MouseEvent) {
           class="act-btn ghost icon-only"
           :class="{ active: isSpeaking('source') }"
           :title="isSpeaking('source') ? '停止朗讀' : '朗讀原文'"
-          @click="handleSpeak('source', message.content)"
+          @click="handleSpeak('source', userParts.question)"
         >
           <Loader2 v-if="isLoadingSpeak('source')" :size="12" class="spin" />
           <Square v-else-if="isSpeaking('source')" :size="10" />
@@ -493,7 +496,7 @@ function handleMarkdownClick(event: MouseEvent) {
           class="act-btn ghost mono-tag"
           :class="{ active: isSpeaking('source', true) }"
           :title="isSpeaking('source', true) ? '停止朗讀' : '慢速朗讀'"
-          @click="handleSpeak('source', message.content, '', true)"
+          @click="handleSpeak('source', userParts.question, '', true)"
         >
           <Loader2 v-if="isLoadingSpeak('source', true)" :size="12" class="spin" />
           <span v-else>0.75x</span>
@@ -521,12 +524,13 @@ function handleMarkdownClick(event: MouseEvent) {
             </span>
           </template>
         </div>
+        <div v-if="userParts.quote" class="qc-quote user-quote">{{ userParts.quote }}</div>
         <div
           v-if="message.content"
           ref="userTextRef"
           class="user-text"
           :class="{ folded: userFoldable && !userExpanded }"
-        >{{ message.content }}</div>
+        >{{ userParts.question }}</div>
         <button
           v-if="userFoldable"
           type="button"
@@ -996,6 +1000,12 @@ html[data-motion='full'] .msg-block.qc-follow {
   font-weight: 600;
   white-space: nowrap;
   flex-shrink: 0;
+}
+
+.user-quote {
+  margin-bottom: 6px;
+  -webkit-line-clamp: 4;
+  line-clamp: 4;
 }
 
 .user-text {

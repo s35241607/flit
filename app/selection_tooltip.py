@@ -295,6 +295,11 @@ SUCCESS_LIGHT = "#059669"
 # A completion notice waiting on an approval (the page's --warning).
 WARNING_DARK = "#FBBF24"
 WARNING_LIGHT = "#B45309"
+# The selection hotkey: a capture still running after this long puts up the reading
+# pill, so the press shows at once; a faster one goes straight to the action bar.
+READING_DELAY_S = 0.12
+READING_TEXT = "讀取選取文字"
+EMPTY_TEXT = "沒有選到文字"
 # A completion notice (show_notice) stays this long, and this long again once the
 # pointer has left it (it stays while the pointer is on it).
 NOTICE_S = 6.0
@@ -1783,8 +1788,17 @@ class FloatingSelectionTooltip:
         self._cursor_hand: bool = False
         self._result_box: Any = None
         self._form: Any = None
+        # The form's hwnd, kept so other threads can tell whether it is in front without
+        # touching the form (press_again).
+        self._form_hwnd: int = 0
         self._handlers: tuple[Any, ...] = ()
-        self._mode: str = "actions"  # "actions" | "busy" | "error" | "result" | "toast" | "notice"
+        # "actions" | "busy" | "error" | "result" | "toast" | "notice" | "reading" | "empty"
+        self._mode: str = "actions"
+        # The "nothing selected" pill: the clipboard's text it offers, the actions to run
+        # on it, and what 開主視窗 calls.
+        self._empty_clip: str = ""
+        self._empty_actions: list[dict[str, Any]] = []
+        self._empty_on_window: Callable[[], None] | None = None
         self._status_text: str = ""
         self._items: list[dict[str, Any]] = []
         # Layout of the current view at its own size; items may carry "ax" / "ay"
@@ -2028,15 +2042,7 @@ class FloatingSelectionTooltip:
             self._notice_deadline = _now() + duration
             self._notice_held = False
             self._toast_token = None
-            self._skin_id = skin_id
-            self._ui_zoom = ui_zoom
-            self._anchor = dict(anchor)
-            self._user_pos = None
-            self._user_work = None
-            self._palette = SKIN_PALETTES.get(skin_id, SKIN_PALETTES["midnight"])
-            dpi = max(96, int(anchor.get("dpi", 96)))
-            self._dpi = dpi
-            self._dpi_scale = (dpi / 96.0) * max(0.7, min(1.5, float(ui_zoom) / 100.0))
+            self._set_look(anchor, skin_id, ui_zoom)
             self._show_status_on_ui_thread("notice", text)
             threading.Thread(
                 target=lambda: self._expire_notice(token), daemon=True, name="TooltipNoticeExpire"
@@ -2071,6 +2077,74 @@ class FloatingSelectionTooltip:
         if on_open is not None:
             on_open()
 
+    def _set_look(self, anchor: dict[str, int], skin_id: str, ui_zoom: int) -> None:
+        """Skin, zoom, anchor and DPI for a view that does not lay out chips itself."""
+        self._skin_id = skin_id
+        self._ui_zoom = ui_zoom
+        self._anchor = dict(anchor)
+        self._user_pos = None
+        self._user_work = None
+        self._palette = SKIN_PALETTES.get(skin_id, SKIN_PALETTES["midnight"])
+        dpi = max(96, int(anchor.get("dpi", 96)))
+        self._dpi = dpi
+        self._dpi_scale = (dpi / 96.0) * max(0.7, min(1.5, float(ui_zoom) / 100.0))
+
+    def show_reading(self, anchor: dict[str, int], skin_id: str = "midnight", ui_zoom: int = 100) -> bool:
+        """The selection hotkey was pressed and the capture is still running: a pill at the
+        anchor, WITHOUT taking focus (Ctrl+C still has to reach the target app), with the
+        busy shimmer and beam. show() or show_empty() then morphs it into what follows."""
+
+        def _ui_reading() -> None:
+            self._notice_token = None
+            self._toast_token = None
+            self._set_look(anchor, skin_id, ui_zoom)
+            self._show_status_on_ui_thread("reading", READING_TEXT)
+
+        return self._post(_ui_reading, "reading")
+
+    def show_empty(
+        self,
+        anchor: dict[str, int],
+        actions: list[dict[str, Any]],
+        clipboard_text: str,
+        on_window: Callable[[], None],
+        skin_id: str = "midnight",
+        ui_zoom: int = 100,
+    ) -> bool:
+        """The capture found no selected text: say so at the selection, and offer the
+        clipboard's text (用剪貼簿, Ctrl+V: the action bar for it) and the main window
+        (開主視窗, Enter: `on_window`, called on the UI thread after the pill hides)."""
+
+        def _ui_empty() -> None:
+            self._notice_token = None
+            self._toast_token = None
+            self._empty_clip = clipboard_text
+            self._empty_actions = [dict(a) for a in actions]
+            self._empty_on_window = on_window
+            self._set_look(anchor, skin_id, ui_zoom)
+            self._show_status_on_ui_thread("empty", EMPTY_TEXT)
+
+        return self._post(_ui_empty, "empty")
+
+    def press_again(self) -> bool:
+        """The selection hotkey was pressed while the toolbar is the foreground window
+        (Alt+E, then E again): the action bar runs its first action, as 1 does. True when
+        the toolbar is in front, whatever it shows, so the caller does not send Ctrl+C to
+        the toolbar itself (that copied nothing and opened the main window a second later)."""
+        hwnd = self._form_hwnd
+        if not hwnd or get_foreground_info()[0] != hwnd:
+            return False
+        self._post(self._press_again_on_ui_thread, "press_again")
+        return True
+
+    def _press_again_on_ui_thread(self) -> None:
+        if not self._is_shown() or self._mode != "actions":
+            return  # running, a result, an error: nothing to start from here
+        items = [it for it in self._items if it["kind"] == "action"]
+        if items:
+            self._start_press(items[0])
+            self._trigger_item(items[0])
+
     def hide(self, restore_prev: bool = False) -> None:
         self._drop_pending_stream()
         if self._form is not None:
@@ -2089,6 +2163,7 @@ class FloatingSelectionTooltip:
                 except Exception:
                     pass
                 self._form = None
+                self._form_hwnd = 0
                 self._handlers = ()
                 self._visible = False
             for surf in (*self._surfaces.values(), *self._snaps):
@@ -2121,7 +2196,7 @@ class FloatingSelectionTooltip:
 
     def _needs_progress(self) -> bool:
         """A run is in flight: the status dot, busy text, elapsed time and beam move."""
-        return self._mode == "busy" or (self._mode == "result" and self._streaming)
+        return self._mode in ("busy", "reading") or (self._mode == "result" and self._streaming)
 
     def _is_shown(self) -> bool:
         form = self._form
@@ -2445,7 +2520,6 @@ class FloatingSelectionTooltip:
         form = WF.Form()
         form.FormBorderStyle = getattr(WF.FormBorderStyle, "None")
         form.ShowInTaskbar = False
-        form.TopMost = True
         form.StartPosition = WF.FormStartPosition.Manual
         form.KeyPreview = True
         form.BackColor = Drawing.ColorTranslator.FromHtml("#141923")
@@ -2525,6 +2599,20 @@ class FloatingSelectionTooltip:
                     self._on_cancel_busy()
                 self._hide_on_ui_thread(restore_prev=True)
                 return
+            if self._mode == "empty":
+                # Nothing selected: Enter opens the main window, Ctrl+V takes the clipboard.
+                mods = int(e.Modifiers)
+                kind = ""
+                if e.KeyCode == WF.Keys.Return and mods == 0:
+                    kind = "window"
+                elif e.KeyCode == WF.Keys.V and mods == int(WF.Keys.Control) and self._empty_clip:
+                    kind = "clip"
+                if kind:
+                    e.Handled = True
+                    e.SuppressKeyPress = True
+                    self._press_kind(kind)
+                    self._trigger_item({"kind": kind})
+                return
             if int(e.Modifiers) != 0:
                 return  # leave Ctrl+C / Ctrl+A etc. to the result text box
             num = -1
@@ -2568,7 +2656,7 @@ class FloatingSelectionTooltip:
         @_guarded
         def _on_deactivate(_sender: Any, _e: Any) -> None:
             # A run that has not answered yet stays up (busy pill, or a card waiting).
-            if not self._visible or self._mode in ("busy", "toast", "notice") or self._pending:
+            if not self._visible or self._mode in ("busy", "toast", "notice", "reading") or self._pending:
                 return
             shown_at = self._shown_at
             # Read WinForms Handle on the UI thread before handing off to a worker thread.
@@ -2587,7 +2675,7 @@ class FloatingSelectionTooltip:
                     time.sleep(0.05)
                 if (
                     not self._visible
-                    or self._mode in ("busy", "toast", "notice")
+                    or self._mode in ("busy", "toast", "notice", "reading")
                     or self._pending
                     or self._shown_at != shown_at
                 ):
@@ -2644,7 +2732,13 @@ class FloatingSelectionTooltip:
         )
         self._form = form
         self._cursor_hand = False  # a new form starts with the arrow
-        _ = form.Handle
+        self._form_hwnd = int(form.Handle.ToInt64())
+        # Not form.TopMost: WinForms then calls SetWindowPos without SWP_NOACTIVATE while it
+        # creates the window, which took the keyboard focus before anything was shown (the
+        # first reading pill, toast or notice: Ctrl+C no longer reached the user's app).
+        _user32.SetWindowPos(
+            self._form_hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE
+        )
         bounds = form.Bounds
         self._win_rect = (int(bounds.X), int(bounds.Y), int(bounds.Width), int(bounds.Height))
         self._form_bg = None
@@ -2753,6 +2847,20 @@ class FloatingSelectionTooltip:
             return
         if kind == "open":
             self._open_notice()
+            return
+        if kind == "clip":
+            clip = self._empty_clip
+            if clip:
+                self._orig_expanded = False
+                self._result_elapsed = None
+                self._show_on_ui_thread(clip, self._empty_actions, self._anchor, self._skin_id, self._ui_zoom)
+            return
+        if kind == "window":
+            on_window = self._empty_on_window
+            self._empty_on_window = None
+            self._hide_on_ui_thread(restore_prev=False)
+            if on_window is not None:
+                on_window()
             return
         if kind == "copy":
             if self._on_copy_result:
@@ -3515,8 +3623,10 @@ class FloatingSelectionTooltip:
 
     def _show_status_on_ui_thread(self, mode: str, text: str) -> None:
         """Single-row pill: busy ("running X" + elapsed + Cancel), error (message +
-        Retry + Close), toast (confirmation, shown without focus) or notice (a turn
-        ended while the user was away + 打開, shown without focus)."""
+        Retry + Close), toast (confirmation, shown without focus), notice (a turn
+        ended while the user was away + 打開, shown without focus), reading (the
+        selection is being captured, shown without focus) or empty (nothing was selected
+        + 用剪貼簿 when the clipboard has text + 開主視窗)."""
         self._refresh_motion()
         self._ensure_form()
         view = (mode, text)
@@ -3550,6 +3660,8 @@ class FloatingSelectionTooltip:
             buttons = ([("retry", "重試")] if self._last_action_id else []) + [("close", "關閉")]
         elif mode == "notice":
             buttons = [("open", "打開")]
+        elif mode == "empty":
+            buttons = ([("clip", "用剪貼簿 Ctrl+V")] if self._empty_clip else []) + [("window", "開主視窗 Enter")]
         else:
             buttons = []
 
@@ -3570,7 +3682,7 @@ class FloatingSelectionTooltip:
         total_w = (cur_x - btn_gap if buttons else pad_x + status_w) + pad_x
         total_h = btn_h + pad_y * 2
 
-        quiet = mode in ("toast", "notice")  # shown without taking focus
+        quiet = mode in ("toast", "notice", "reading")  # shown without taking focus
         self._present(total_w, total_h, activate=not quiet, view=view, snapshot=snapshot,
                       old_progress=old_progress)
         if mode != "toast":
@@ -4118,6 +4230,8 @@ class FloatingSelectionTooltip:
                         dot_c = {"error": c_danger, "approval": rgb["warning"]}.get(self._notice_kind, c_success)
                     else:
                         dot_c = c_danger if mode == "error" else (c_success if mode == "toast" else c_accent)
+                        if mode == "empty":
+                            dot_c = c_muted
                     alpha = 255
                     if progress:
                         # Breathing dot: between 35% and 100% opacity.
@@ -4132,7 +4246,7 @@ class FloatingSelectionTooltip:
                 main_w = self._text_w("label", main)
                 avail = int(rw - (lead - 2.0) * s)
                 main_box = max(1, min(avail, main_w + int(2 * s)))
-                if mode == "busy":
+                if mode in ("busy", "reading"):
                     shimmer = (main, tx, int(ry), main_box, int(rh), main_w)
                 else:
                     texts.append(("label", main, tx, int(ry), tx + main_box, int(ry + rh),

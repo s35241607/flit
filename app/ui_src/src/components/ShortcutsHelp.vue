@@ -31,7 +31,7 @@ const groups = computed<{ title: string; note?: string; rows: Row[] }[]>(() => [
     rows: [
       { keys: [split(props.hotkey || 'Alt+Space')], label: '喚出 / 隱藏 Flit' },
       ...(props.translateHotkey
-        ? [{ keys: [split(props.translateHotkey)], label: '反白文字快選動作' }]
+        ? [{ keys: [split(props.translateHotkey)], label: '反白文字快選動作（工具列出現後再按一次：執行第一個動作）' }]
         : []),
       ...(props.switchHotkey
         ? [{ keys: [split(props.switchHotkey)], label: '打字切換視窗（再按一次往下選）' }]
@@ -52,6 +52,7 @@ const groups = computed<{ title: string; note?: string; rows: Row[] }[]>(() => [
   {
     title: '回覆',
     rows: [
+      { keys: [['Ctrl', 'Shift', 'Q']], label: '引用選取的回覆文字來追問' },
       { keys: [['Ctrl', 'Shift', 'C']], label: '複製最新回覆' },
       { keys: [['Ctrl', 'Shift', 'V']], label: '貼回上一個視窗' },
       { keys: [['Ctrl', 'Shift', 'R']], label: '朗讀最新回覆' },

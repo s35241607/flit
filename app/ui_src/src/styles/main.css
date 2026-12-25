@@ -2678,6 +2678,23 @@ html[data-motion='full'] .md-chart.entering :is(.md-bar-value, .md-line-end, .md
   }
 }
 
+/* A passage of a reply being asked about: above the composer and in the sent message. */
+.qc-quote {
+  min-width: 0;
+  padding: 1px 0 1px 9px;
+  border-left: 2px solid var(--skin-accent);
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+}
+
 .act-btn {
   display: inline-flex;
   align-items: center;
