@@ -213,6 +213,7 @@ How to check: at full motion, press each control and sample `getBoundingClientRe
 - The rows are read tag by tag, so while the answer streams the meaning comes first and the card only grows downwards. The toolbar's `480px` stays.
 - A Chinese word lists two or three translations with their difference; one of them opens its entry.
 - The words are chips that look themselves up, not while an answer is being written. In the toolbar the entry takes the place of the last one, the body keeps its height until the new one is there, and `返回` (`Backspace`) goes back one; in the main window it is the next question.
+- The translation is shown as soon as it is there, under `意思` until its part of speech comes, in one column so it never moves; the header says `補上例句與用法` while the rest follows. Placeholder rows (`word_skeleton`) always fill the card down to its end, also one kept large while another word is looked up: never a single line in an empty card. An entry starts seven rows high (four for a Chinese word) and only grows.
 - `複製` and `貼回` take one translation (the first of the first meaning), never the card. The card says `AI 產生`: no dictionary stands behind it.
 - The toolbar's card is seen whole: it may cover the selection when neither side has the room, and only on a screen too low for it are its last rows left out.
 

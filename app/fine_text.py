@@ -36,8 +36,9 @@ log = logging.getLogger("flit.fine_text")
 
 WORKER = Path(__file__).with_name("fine_text_worker.py")
 VERSION = "ppocrv6-small-1"  # the folder; another one when FILES changes
+FINE = "small"  # the setting `textModel` (storage.TEXT_MODELS) that asks for this one
 PYTHON = (3, 12)  # what the packages below are built for (install.ps1 sets it up)
-READ_AREA = 4_500_000  # pixels at most; how much text is read is the worker's REC_LENGTH
+READ_AREA = 9_000_000  # pixels at most (a 4K screen); how much text is read is the worker's REC_LENGTH
 READ_TIMEOUT_S = 12.0
 START_TIMEOUT_S = 20.0
 IDLE_S = 30.0
@@ -168,8 +169,9 @@ def read_best(image: Image.Image, fine: FineText | None) -> list[Line]:
 
 
 class FineText:
-    def __init__(self, get_base: Callable[[], Path]) -> None:
+    def __init__(self, get_base: Callable[[], Path], get_choice: Callable[[], str] = lambda: FINE) -> None:
         self._get_base = get_base
+        self._get_choice = get_choice  # the model picked in Settings: FINE, or Windows' own
         self._lock = threading.Lock()  # the process: one picture at a time
         self._state = threading.Lock()  # the fields below: never held while waiting
         self._proc: subprocess.Popen[bytes] | None = None
@@ -197,7 +199,7 @@ class FineText:
             step, done, error = self._step, self._done, self._error
         return {
             "supported": supported(), "installed": self.installed(), "step": step,
-            "done": done, "total": DOWNLOAD_SIZE, "error": error,
+            "done": done, "total": DOWNLOAD_SIZE, "error": error, "chosen": self._get_choice(),
         }
 
     def install(self) -> dict[str, Any]:
@@ -305,7 +307,10 @@ class FineText:
     # ---- reading --------------------------------------------------------------------
 
     def takes(self, width: int, height: int) -> bool:
-        return not self._broken and not self._closed and width * height <= READ_AREA and self.installed()
+        return (
+            self._get_choice() == FINE and not self._broken and not self._closed
+            and width * height <= READ_AREA and self.installed()
+        )
 
     def warm(self) -> None:
         """Start the process ahead of the first picture (any thread, returns at once)."""

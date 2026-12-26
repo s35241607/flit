@@ -112,7 +112,10 @@ def test_installing_and_removing(monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     assert state["installed"] and not state["error"] and not state["step"]
     assert [p.name for p in (tmp_path / "fine_text").iterdir()] == [ft.VERSION]
     assert (fine.folder / "lib" / "numpy" / "a.py").is_file() and not list(fine.folder.glob("*.whl"))
-    assert fine.takes(1920, 1080) and not fine.takes(3840, 2160)
+    assert fine.takes(3840, 2160) and not fine.takes(7680, 2160)  # a whole 4K screen, not two
+    fine._get_choice = lambda: "windows"  # picked in Settings
+    assert not fine.takes(100, 100) and fine.status()["chosen"] == "windows"
+    fine._get_choice = lambda: ft.FINE
     assert not fine.remove()["installed"] and list((tmp_path / "fine_text").iterdir()) == []
 
 
@@ -164,6 +167,13 @@ def test_windows_reading_stands_when_the_other_cannot_say(monkeypatch: pytest.Mo
     for other in (None, Fine(None)):
         with pytest.raises(screen_text.OcrUnavailable):
             ft.read_best(None, other)  # type: ignore[arg-type]
+
+
+def test_a_page_that_takes_too_long_is_given_up_early() -> None:
+    assert not worker.too_slow(0, 100_000, 5) and not worker.too_slow(9_000, 100_000, 5)
+    assert worker.too_slow(10_000, 100_000, 1.0) and not worker.too_slow(10_000, 100_000, 0.5)
+    # Before the caller stops waiting, and the process with it.
+    assert worker.READ_BUDGET_S < ft.READ_TIMEOUT_S
 
 
 def test_words_keep_their_spaces_and_places() -> None:

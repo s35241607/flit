@@ -18,6 +18,7 @@ import os
 import re
 import struct
 import sys
+import time
 from typing import Any
 
 # Before onnxruntime loads: its official builds report usage to Microsoft unless told not
@@ -29,7 +30,8 @@ os.environ["OPENBLAS_NUM_THREADS"] = "1"
 HEAD = struct.Struct("<II")
 THREADS = max(1, min(4, (os.cpu_count() or 2) // 2))
 DET_AREA = 1_000_000  # pixels at most: a larger picture is made smaller to find its lines
-REC_LENGTH = 45_000  # pixels of text (its lines REC_HEIGHT high) at most: some 3 s
+REC_LENGTH = 200_000  # pixels of text (its lines REC_HEIGHT high) at most: a full 4K screen has 150 000
+READ_BUDGET_S = 9.0  # a page a slow computer would need longer for is given up early
 DET_INK, DET_SURE, DET_GROW = 0.2, 0.45, 1.4  # the model's own settings (its inference.yml)
 REC_HEIGHT = 48
 REC_SIDE = 3200
@@ -59,6 +61,12 @@ def read_characters(text: str) -> list[str]:
             )
         out.append(value)
     return out
+
+
+def too_slow(read: float, length: float, seconds: float) -> bool:
+    """`read` of `length` pixels of text took `seconds`: will the rest take too long? Not
+    asked before a tenth is read, or the first line alone would decide."""
+    return read >= 0.1 * length and seconds * length > READ_BUDGET_S * read
 
 
 def split_words(chars: list[tuple[str, float]], length: float, height: float) -> list[tuple[str, float, float]]:
@@ -215,9 +223,13 @@ class Reader:
         """The words by line; None when there is more text than can be read soon."""
         out: list[list[tuple[str, Box]]] = []
         boxes = self.find(image)
-        if sum(REC_HEIGHT * max(r - l, b - t) / max(1.0, min(r - l, b - t)) for l, t, r, b in boxes) > REC_LENGTH:
+        lengths = [REC_HEIGHT * max(r - l, b - t) / max(1.0, min(r - l, b - t)) for l, t, r, b in boxes]
+        length, t0 = sum(lengths), time.perf_counter()
+        if length > REC_LENGTH:
             return None
-        for box in boxes:
+        for i, box in enumerate(boxes):
+            if too_slow(sum(lengths[:i]), length, time.perf_counter() - t0):
+                return None
             left, top, right, bottom = (int(v + 0.5) for v in box)  # a shared edge stays one
             if right - left < 2 or bottom - top < 2:
                 continue
@@ -229,9 +241,9 @@ class Reader:
                     (chars, sure), upright = turned, False
             if sure < REC_SURE:
                 continue
-            length, height = (right - left, bottom - top) if upright else (bottom - top, right - left)
+            along, height = (right - left, bottom - top) if upright else (bottom - top, right - left)
             line: list[tuple[str, Box]] = []
-            for word, a, b in split_words([(ch, at * length) for ch, at in chars], length, height):
+            for word, a, b in split_words([(ch, at * along) for ch, at in chars], along, height):
                 line.append((word, (
                     (left + a, float(top), left + b, float(bottom)) if upright
                     else (float(left), top + a, float(right), top + b)

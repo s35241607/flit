@@ -25,7 +25,7 @@ from hotkey import (
     get_monitor_dpi,
     get_window_monitor_rects,
 )
-from word_card import WordCard
+from word_card import WordCard, is_chinese
 
 log = logging.getLogger("flit")
 
@@ -412,6 +412,11 @@ SKELETON_LAST = 0.64
 SKELETON_MIN = 0.30
 SKELETON_MAX_LINES = 3
 SKELETON_PULSE_S = 1.4
+# A dictionary entry's placeholder: rows of an entry, as many as the card has room for.
+WORD_SKELETON = (0.34, 0.58, 0.86, 0.72, 0.5, 0.64, 0.44)
+# The least: the card then hardly changes size when words come. A Chinese word brings two
+# or three rows of translations, another one a whole entry.
+WORD_SKELETON_LINES, ITEM_SKELETON_LINES = 7, 4
 # The answer is complete: a check in a circle (success colour, a faint fill inside). At
 # full motion the breathing dot shrinks away, the circle is drawn round from the top,
 # then the check inside it, the whole badge settling from a little smaller on --bouncy;
@@ -772,6 +777,12 @@ def skeleton_lines(text_w: float, inner_w: float, max_lines: int = SKELETON_MAX_
     n = math.ceil(lines - 1e-9)
     last = max(SKELETON_MIN, min(SKELETON_FULL, lines - (n - 1)))
     return [SKELETON_FULL] * (n - 1) + [last]
+
+
+def word_skeleton(room: float, line_h: float) -> list[float]:
+    """The placeholder rows of an entry that fill `room` px."""
+    count = max(0, int(room // line_h)) if line_h > 0 else 0
+    return [WORD_SKELETON[i % len(WORD_SKELETON)] for i in range(count)]
 
 
 def skeleton_pulse(t: float) -> float:
@@ -4084,6 +4095,8 @@ class FloatingSelectionTooltip:
                 said = f"已 {int(idle)} 秒沒有新內容"  # the page's words too
                 return said if not room or self._text_w("label", said) <= room else f"已等 {int(idle)} 秒"
             # The page's words for the same two states (思考中, 回覆中).
+            if self._word is not None:
+                return "補上例句與用法" + "." * (int(now / 0.4) % 3 + 1)
             return ("思考中" if self._pending else "回覆中") + "." * (int(now / 0.4) % 3 + 1)
         if self._result_elapsed is not None:
             said = f"{self._result_elapsed:.1f}s"
@@ -4153,8 +4166,11 @@ class FloatingSelectionTooltip:
             else:
                 y += text(0, y, width, card.sound, "muted")
         said_pos = ""
+        # One column for all: the translation comes before its part of speech does, and
+        # stays where it is when that takes its place in front.
+        column = max(tw("label", p) for p in ("形容詞", *(pos for _m, pos in card.means))) + sc(10)
         for meaning, pos in card.means:
-            indent = tw("label", pos) + sc(10) if pos else 0
+            pos, indent = pos or "意思", column
             if indent > width // 2:
                 meaning, indent = f"{pos}　{meaning}", 0
             h = self._text_h("label", meaning, width - indent)
@@ -4333,6 +4349,8 @@ class FloatingSelectionTooltip:
         bar_ext = max(0, body_pad - sc(2))
         inner_w = total_w - 2 * (pad + body_pad) + bar_ext - vscroll
         skeleton: list[float] = []
+        skeleton_top = 0
+        word_rows = ITEM_SKELETON_LINES if is_chinese(orig_text) else WORD_SKELETON_LINES
         line_h = self._text_h("label", "國", inner_w)
         if pending:
             # As many lines as the selected text would take.
@@ -4340,7 +4358,8 @@ class FloatingSelectionTooltip:
             skeleton = skeleton_lines(float(one_line_w), float(inner_w))
             text_h = line_h * len(skeleton) + sc(4)
             if self._word_run:
-                text_h = max(text_h, self._word_hold)
+                text_h = max(line_h * word_rows + sc(4), self._word_hold)
+                skeleton = word_skeleton(text_h, line_h)
         elif word is not None:
             text_h = 0  # laid out below, once the room is known
         else:
@@ -4370,6 +4389,11 @@ class FloatingSelectionTooltip:
             max_body_h = work_bottom - work_top - 2 * sc(8) - chrome
             entry_w = total_w - 2 * (pad + body_pad)
             self._word_ops, chips, text_h = self._lay_out_word(word, entry_w, max_body_h)
+            if streaming:
+                # Rows still to come: placeholders down to the end of the card.
+                skeleton_top = text_h + sc(8)
+                text_h = max(text_h, line_h * word_rows + sc(4), self._word_hold)
+                skeleton = word_skeleton(text_h - skeleton_top, line_h)
             text_h = min(max_body_h, max(text_h, self._word_hold))
         else:
             max_body_h = max(line_h, min(max_body_h, avail - chrome))
@@ -4490,6 +4514,7 @@ class FloatingSelectionTooltip:
             "vscroll": vscroll,
             "bar_ext": bar_ext,
             "skeleton": skeleton,
+            "skeleton_top": skeleton_top,
             "line_h": line_h,
         }
 
@@ -4896,6 +4921,8 @@ class FloatingSelectionTooltip:
                 if self._pending:
                     self._draw_skeleton(g, rx, ry, rw, rh, now)
                 elif self._word is not None:
+                    if self._streaming:
+                        self._draw_skeleton(g, rx, ry, rw, rh, now)
                     inset = int(self._box_info.get("body_pad", 0))
                     word_bottom = ry + rh - inset // 2
                     x0, y0 = int(rx) + inset, int(ry) + inset
@@ -5398,7 +5425,7 @@ class FloatingSelectionTooltip:
         bar_h = float(max(4, int(round(line_h * 0.5))))
         res.brush.Color = self._gcol(mix_rgb(res.rgb["elev"], res.rgb["skeleton"], skeleton_pulse(now)))
         bottom = float(ry + rh) - bp + 1.0
-        y = float(ry) + bp + (line_h - bar_h) / 2.0
+        y = float(ry) + bp + float(info.get("skeleton_top", 0)) + (line_h - bar_h) / 2.0
         for frac in info.get("skeleton", ()):
             top = float(int(round(y)))
             if top + bar_h > bottom:

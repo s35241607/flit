@@ -3,7 +3,16 @@ from __future__ import annotations
 import pytest
 
 import selection_tooltip as st
-from word_card import looks_like_word, parse_word, word_prompt
+from word_card import (
+    WordCard,
+    detail_prompt,
+    is_chinese,
+    looks_like_word,
+    parse_word,
+    quick_card,
+    quick_prompt,
+    with_term,
+)
 
 ANSWER = """[WORD lang=en-US]arrogant[/WORD] — /ˈærəɡənt/
 [MEAN]傲慢的、自大的[/MEAN] — 形容詞
@@ -113,5 +122,56 @@ def test_the_card_speaks_the_word_not_its_translation() -> None:
     assert did == [("speak_slow", "arrogant", "en-US")]
 
 
-def test_the_prompt_carries_the_text_last() -> None:
-    assert word_prompt("arrogant").endswith("[要查的文字]\narrogant")
+def test_a_word_is_asked_for_twice_the_translation_first() -> None:
+    # Every rule more makes the model think before it answers: this one has to stay short.
+    assert quick_prompt("arrogant").endswith("\narrogant") and len(quick_prompt("arrogant")) < 70
+    assert "英文" in quick_prompt("傲慢") and "繁體中文" in quick_prompt("arrogant")
+    assert detail_prompt("arrogant", "傲慢的").endswith("arrogant（譯詞：傲慢的）")
+    assert "[WORD" in detail_prompt("arrogant", "傲慢的") and "[ITEM" in detail_prompt("傲慢", "arrogant")
+    assert is_chinese("傲慢") and is_chinese("「傲慢」") and not is_chinese("取り消す") and not is_chinese("C槽 disk")
+
+
+def test_the_examples_are_in_the_format_that_is_read() -> None:
+    word = parse_word(detail_prompt("x", "y").split("\n\n")[0])
+    assert word is not None and word.word == "deadlock" and len(word.means) == 2 and word.usage and word.antonyms
+    items = parse_word(detail_prompt("傲慢", "y").split("\n\n")[0])
+    assert items is not None and [i[0] for i in items.items] == ["modest", "humble"]
+
+
+def test_the_translation_alone_is_a_card() -> None:
+    card = quick_card(" arrogant ", "傲慢的。\n")
+    assert card is not None and (card.word, card.means, card.paste_text) == ("arrogant", [("傲慢的", "")], "傲慢的")
+    chinese = quick_card("傲慢", "arrogant")
+    assert chinese is not None and chinese.items == [("arrogant", "", "en-US")] and chinese.paste_text == "arrogant"
+    assert quick_card("arrogant", " \n") is None
+
+
+def test_the_entry_keeps_the_translation_already_shown() -> None:
+    quick = quick_card("arrogant", "傲慢的")
+    assert quick is not None
+    assert with_term(None, quick) is quick
+    lines = ANSWER.split("\n")
+    for end in range(1, len(lines) + 1):  # as the rows come in
+        assert with_term(parse_word("\n".join(lines[:end])), quick).paste_text == "傲慢的"
+    other = quick_card("arrogant", "自大的")
+    assert other is not None
+    card = with_term(parse_word(ANSWER), other)
+    assert card.means == [("自大的、傲慢的", "形容詞")] and card.synonyms == ["haughty", "conceited"]
+    echo = quick_card("arrogant", "Arrogant")
+    assert echo is not None and with_term(parse_word(ANSWER), echo).paste_text == "傲慢的"
+    # A sentence after all, or an answer of another kind: the translation stands.
+    assert with_term(WordCard(items=[("a", "", "")]), quick) is quick
+
+
+def test_the_translations_of_a_chinese_word_keep_the_first() -> None:
+    quick = quick_card("謙虛", "humble")
+    assert quick is not None
+    rows = "[ITEM lang=en-US]modest[/ITEM] — 最常用\n[ITEM lang=en-US]Humble[/ITEM] — 更謙卑"
+    assert [i[0] for i in with_term(parse_word(rows.split("\n")[0]), quick).items] == ["humble", "modest"]
+    assert with_term(parse_word(rows), quick).items[0] == ("Humble", "更謙卑", "en-US")
+
+
+def test_the_placeholder_fills_the_card() -> None:
+    assert len(st.word_skeleton(300, 17)) == 17
+    assert st.word_skeleton(300, 17)[:3] == list(st.WORD_SKELETON[:3])
+    assert st.word_skeleton(10, 17) == [] and st.word_skeleton(-5, 17) == [] and st.word_skeleton(50, 0) == []

@@ -40,7 +40,7 @@ export const ENTRIES: Entry[] = [
   { key: 'selMode', label: '反白後的顯示方式', words: '浮動工具列 動作列 自動翻譯', page: 'selection', part: 'text' },
   { key: 'actions', label: '反白動作清單', words: '新增 排序 潤飾 整理', page: 'selection', part: 'text' },
   { key: 'autoSpeak', label: '單字自動發音', words: '朗讀 語音', page: 'selection', part: 'text' },
-  { key: 'fineText', label: '加強文字辨識', words: 'ocr 截圖 框選 下載', page: 'selection', part: 'capture' },
+  { key: 'fineText', label: '文字辨識模型', words: 'ocr 加強文字辨識 windows 截圖 框選 下載', page: 'selection', part: 'capture' },
   { key: 'languages', label: '文字辨識語言', words: 'ocr 繁體 簡體 英文 日文', page: 'selection', part: 'capture' },
   { key: 'builtin', label: '內建工具', words: '斜線 json base64 jwt 時間 calc', page: 'slash', part: 'builtin' },
   { key: 'custom', label: '自訂指令', words: '斜線 prompt 文字片段 範本', page: 'slash', part: 'custom' },

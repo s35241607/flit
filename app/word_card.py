@@ -19,9 +19,11 @@ A Chinese word gets two or three [ITEM] lines instead: the words to choose from.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
-# What the 翻譯 preset's System Prompt and the toolbar both ask for.
+from inline_text import clean_result
+
+# What the 翻譯 preset's System Prompt asks for; the toolbar shows an example instead.
 WORD_FORMAT = (
     "[WORD lang=語言代碼]原文單字（原形）[/WORD] — 音標（英文用 IPA，日文用假名）\n"
     "[MEAN]繁體中文意思，只放近義的，用、隔開，最多 3 個[/MEAN] — 詞性（不同的意思分行，最常用的放第一行，最多 3 行）\n"
@@ -33,7 +35,27 @@ WORD_FORMAT = (
 )
 ITEM_FORMAT = "[ITEM lang=語言代碼]純譯詞（不含詞性）[/ITEM] — 詞性，與其他譯詞的差別"
 
-WORD_SYSTEM_PROMPT = "你是精簡的雙語字典，只依指定的標記格式輸出，不加任何前言或格式外的文字。"
+# A word is asked for twice. First its translation alone: a prompt this short is answered
+# in 0.6-1.0 s, every time. A dictionary entry makes the model think for 1-4 s before its
+# first word (measured; no wording and no setting stopped it), so its rows come second,
+# into the card that already shows the translation.
+QUICK_SYSTEM = "你是翻譯。只輸出譯詞。"
+DETAIL_SYSTEM = (
+    "你是雙語字典。照範例的格式直接輸出這個詞的條目，每個標記一行，標記外不寫任何字；"
+    "沒有把握或不適用的行省略。中文一律用台灣用語。不要思考、不要推敲，立刻從第一行開始輸出。"
+)
+_WORD_EXAMPLE = """deadlock（譯詞：僵局）
+[WORD lang=en-US]deadlock[/WORD] — /ˈdɛdlɑk/
+[MEAN]僵局、僵持[/MEAN] — 名詞
+[MEAN]使陷入僵局[/MEAN] — 動詞
+[EX]The talks ended in deadlock.[/EX] — 談判陷入僵局。
+[SYN]stalemate、impasse[/SYN]
+[ANT]breakthrough、agreement[/ANT]
+[FORM]deadlocked（形容詞）[/FORM]
+[USE]程式中指互相等待而卡住的「死鎖」。[/USE]"""
+_ITEM_EXAMPLE = """謙虛（譯詞：modest）
+[ITEM lang=en-US]modest[/ITEM] — 形容詞，最常用，不誇耀自己
+[ITEM lang=en-US]humble[/ITEM] — 形容詞，更謙卑，也可指出身低微"""
 
 MAX_CHARS = 40
 MAX_WORDS = 4
@@ -61,18 +83,24 @@ def looks_like_word(text: str) -> bool:
     return len(_CJK.findall(t)) <= MAX_CJK and len(t.split()) <= MAX_WORDS
 
 
-def word_prompt(text: str) -> str:
-    return (
-        "請查下列文字，結果會排成字典卡片。嚴格依照標記格式，每個標記一行，標記外不寫任何字；"
-        "沒有把握或不適用的行整行省略，不要硬湊。\n"
-        "1. 若是非中文的單字或短片語（日文漢字詞也算），輸出：\n"
-        f"{WORD_FORMAT}\n"
-        "2. 若是中文的詞，列出 2～3 個最常用的英文譯詞，每行一項：\n"
-        f"{ITEM_FORMAT}\n"
-        "3. 若其實是句子，只輸出 [MAIN]譯文[/MAIN]：中文翻成自然的英文，其他語言翻成繁體中文（台灣用語）。\n"
-        "語言代碼用 en-US、zh-TW、ja-JP、ko-KR 這類；中文一律用台灣用語。\n\n"
-        f"[要查的文字]\n{text}"
-    )
+def is_chinese(text: str) -> bool:
+    """Chinese characters only (a Japanese word without kana counts too)."""
+    return not re.search(r"[^\W\d_\u3400-\u9fff]", text)
+
+
+def quick_prompt(text: str) -> str:
+    into = "英文" if is_chinese(text) else "繁體中文（台灣用語）"
+    return f"把下面的詞翻成{into}，只輸出一個最常用的譯詞；若它其實是句子，就輸出整句譯文：\n{text}"
+
+
+def detail_prompt(text: str, term: str) -> str:
+    if is_chinese(text):
+        ask = "列出 2～3 個最常用的英文譯詞，第一個用上面的譯詞。"
+        example = _ITEM_EXAMPLE
+    else:
+        ask = "音標欄：英文用 IPA，日文用假名。第一個意思以上面的譯詞開頭；同義、反義、詞形各最多 4 個；詞性最多三個字。"
+        example = _WORD_EXAMPLE
+    return f"範例：\n{example}\n\n{ask}若它其實是句子，只輸出 [NONE]。\n\n{text}（譯詞：{term}）"
 
 
 @dataclass
@@ -117,6 +145,39 @@ class WordCard:
         if self.usage:
             out.append(f"用法：{self.usage}")
         return "\n".join(out)
+
+
+def quick_card(text: str, answer: str) -> WordCard | None:
+    """The card of a translation alone: what is shown until the entry comes."""
+    term = clean_result(answer).split("\n")[0].strip().rstrip("。.")
+    if not term:
+        return None
+    if is_chinese(text):
+        return WordCard(items=[(term, "", "en-US")])
+    return WordCard(word=text.strip(), means=[(term, "")])
+
+
+def with_term(card: WordCard | None, quick: WordCard) -> WordCard:
+    """An entry as far as it has arrived, in the card that shows `quick` already: its
+    translation stays first, so what the user is reading (and copies) does not change."""
+    if card is None:
+        return quick
+    term = quick.paste_text
+    if quick.items:
+        same = [i for i in card.items if i[0].lower() == term.lower()]
+        rest = [i for i in card.items if i[0].lower() != term.lower()]
+        return replace(card, word="", items=[*(same or quick.items), *rest]) if card.items else quick
+    if not card.word:
+        return quick
+    if not card.means:
+        return replace(card, means=quick.means)
+    if term.lower() == card.word.lower():
+        return card  # the quick answer only repeated the word: the entry knows better
+    first, pos = card.means[0]
+    if card.paste_text != term:
+        others = [w.strip() for w in _LIST.split(first) if w.strip() and w.strip() != term]
+        first = "、".join([term, *others])
+    return replace(card, means=[(first, pos), *card.means[1:]])
 
 
 def _words(text: str) -> list[str]:

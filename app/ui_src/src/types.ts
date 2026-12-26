@@ -543,6 +543,8 @@ export interface AppSettings {
   alwaysOnTop: boolean
   /** 對話紀錄 sidebar open beside the chat. */
   historySidebar: boolean
+  /** Set by choose_text_model at once, never by a save. */
+  textModel: TextModel
   /** A card at the bottom right when a reply ends while Flit is not in front. */
   notifyWhenDone: boolean
   hideOnBlur: boolean
@@ -690,6 +692,9 @@ export type HotkeyStatuses = {
   captureHotkeyError: string | null
 }
 
+/** What reads the words of a boxed picture (storage.TEXT_MODELS). */
+export type TextModel = 'windows' | 'small'
+
 export interface FineTextStatus {
   supported: boolean
   installed: boolean
@@ -699,6 +704,8 @@ export interface FineTextStatus {
   done: number
   total: number
   error: string
+  /** The model picked; one that is not installed leaves the reading to Windows. */
+  chosen: TextModel
 }
 
 export interface PyWebViewApi {
@@ -794,6 +801,7 @@ export interface PyWebViewApi {
   /** 加強文字辨識 (PP-OCRv6), downloaded on request. */
   fine_text_status: () => Promise<FineTextStatus>
   install_fine_text: () => Promise<FineTextStatus>
+  choose_text_model: (name: TextModel) => Promise<FineTextStatus>
   cancel_fine_text: () => Promise<FineTextStatus>
   remove_fine_text: () => Promise<FineTextStatus>
   toggle_window_mode: (mode: WindowMode) => Promise<{ mode: WindowMode }>

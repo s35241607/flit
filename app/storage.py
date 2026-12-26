@@ -199,7 +199,7 @@ V2_ACTION_TRANSLATE_PROMPT = (
 )
 # No format here: this text also replaces a selection in place, where a tag or a whole
 # entry would end up in the user's document. The format comes from the 翻譯 preset, or
-# from word_card.word_prompt.
+# from word_card.
 ACTION_TRANSLATE_PROMPT = (
     "請自動判斷原文語言並翻譯：若原文主要為中文，翻譯成自然道地的英文；"
     "若為其他語言，翻譯成自然流暢的繁體中文（台灣用語）。"
@@ -286,6 +286,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "alwaysOnTop": True,
     # 對話紀錄 sidebar beside the chat (the page lays it over the chat in a narrow window).
     "historySidebar": True,
+    "textModel": "small",
     # A card at the bottom right when a reply ends while Flit is not in front.
     "notifyWhenDone": True,
     "hideOnBlur": True,
@@ -678,6 +679,9 @@ def _sanitize_window_dim(val: Any, min_v: int, max_v: int) -> int:
 
 
 # Text and switches with no rule of their own: another type becomes the default.
+# What reads the words of a boxed picture: Windows alone, or 加強文字辨識 (once downloaded).
+TEXT_MODELS = ("windows", "small")
+
 _PLAIN_KEYS = (
     "hotkey", "translateHotkey", "switchHotkey", "captureHotkey", "defaultModel", "activePresetId",
     *SECRET_KEYS, "alwaysOnTop", "hideOnBlur", "hideAfterCopy", "autoSpeakWord", "launchAtLogin",
@@ -730,6 +734,8 @@ def _normalize(settings: dict[str, Any]) -> dict[str, Any]:
         )
     settings["disabledLocalTools"] = _sanitize_disabled_tools(settings.get("disabledLocalTools"))
     settings["customPlugins"] = _sanitize_custom_plugins(settings.get("customPlugins"))
+    if settings.get("textModel") not in TEXT_MODELS:
+        settings["textModel"] = DEFAULT_SETTINGS["textModel"]
     trusted = settings.get("trustedPlugins")
     settings["trustedPlugins"] = (
         {str(k): str(v) for k, v in trusted.items() if isinstance(v, str)}

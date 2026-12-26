@@ -120,6 +120,7 @@ from storage import (
     get_webview_dir,
     is_light_skin,
     SECRET_KEYS,
+    TEXT_MODELS,
     load_settings,
     migrate_legacy_data,
     save_settings,
@@ -132,7 +133,16 @@ from window_switcher import (
     move_to_monitor_at,
     prepare_activation,
 )
-from word_card import WORD_SYSTEM_PROMPT, looks_like_word, parse_word, word_prompt
+from word_card import (
+    DETAIL_SYSTEM,
+    QUICK_SYSTEM,
+    detail_prompt,
+    looks_like_word,
+    parse_word,
+    quick_card,
+    quick_prompt,
+    with_term,
+)
 
 # Rotating: the log records every show / hide / blur and used to grow without bound.
 logging.basicConfig(
@@ -324,7 +334,7 @@ CAPTURE_ACTIONS: list[dict[str, Any]] = [
 ]
 CAPTURE_NAMES = {a["id"]: a["name"] for a in CAPTURE_ACTIONS}
 CAPTURE_ACTION_IDS = frozenset(a["id"] for a in CAPTURE_ACTIONS)
-CAPTURE_READ_WAIT_S = 8.0
+CAPTURE_READ_WAIT_S = 20.0
 CAPTURE_TRANSLATE_PROMPT = (
     "圖片是使用者在螢幕上框選的一塊畫面。請翻譯圖中的文字：原文主要是中文時翻成自然的英文，"
     "其他語言翻成自然流暢的繁體中文（台灣用語），保留原本的分行。\n"
@@ -611,7 +621,12 @@ class JsApi:
         return self._app.fine_text.status()
 
     def install_fine_text(self) -> dict[str, Any]:
+        self._app.choose_text_model("small")  # who downloads it wants to use it
         return self._app.fine_text.install()
+
+    def choose_text_model(self, name: str) -> dict[str, Any]:
+        self._app.choose_text_model(str(name or ""))
+        return self._app.fine_text.status()
 
     def cancel_fine_text(self) -> dict[str, Any]:
         return self._app.fine_text.cancel_install()
@@ -731,7 +746,7 @@ class FlitApp:
         self.speech = SpeechPlayer(get_scratch_dir, _speech_parts, _synthesize)
         # The boxed part of the screen the toolbar is up for (trigger_screen_capture).
         self._capture: ScreenPart | None = None
-        self.fine_text = FineText(get_data_dir)
+        self.fine_text = FineText(get_data_dir, lambda: str(self.settings.get("textModel")))
         self.picker = RegionPicker(
             lambda: getattr(self.window, "native", None) if self.window else None, fine=self.fine_text
         )
@@ -1577,6 +1592,7 @@ class FlitApp:
             next_settings[key] = "" if clear else (typed or str(self.settings.get(key) or ""))
         # Trust is granted only through trust_plugin(); a Settings draft opened earlier
         # must not overwrite (or forge) it.
+        next_settings["textModel"] = self.settings.get("textModel")  # set by choose_text_model only
         next_settings["trustedPlugins"] = dict(self.settings.get("trustedPlugins") or {})
         # A work folder is set only through pick_work_folder() (the native dialog), and
         # computer access needs one.
@@ -2220,6 +2236,63 @@ class FlitApp:
             self._inline_cancel = None
         threading.Thread(target=self.bridge.cancel_inline, daemon=True, name="InlineCancel").start()
 
+    def _look_up_word(self, name: str, text: str, model: str) -> None:
+        """A word: its translation first, as fast as the engine answers, then the rest of
+        its dictionary entry into the same card (word_card.QUICK_SYSTEM says why)."""
+        if self._inline_cancel is not None:
+            self._inline_cancel.set()
+        cancel_ev = self._inline_cancel = threading.Event()
+        tip = self.selection_tooltip
+        tip.show_busy(name, card=True, word=True)
+        t0 = time.perf_counter()
+
+        def _ask(prompt: str, system: str, on_complete: Any, on_delta: Any = None) -> None:
+            self.bridge.run_inline_oneshot(
+                prompt_text=prompt, system_prompt=system, model=model,
+                gemini_api_key=str(self.settings.get("geminiApiKey") or ""), cancel_event=cancel_ev,
+                on_complete=on_complete, on_delta=on_delta, keep_standby=self._inline_prewarm_enabled(),
+            )
+
+        def _finished() -> None:
+            if self._inline_cancel is cancel_ev:
+                self._inline_cancel = None  # closing the toolbar has nothing left to cancel
+
+        def _translated(answer: str, err: str | None) -> None:
+            if cancel_ev.is_set():
+                return
+            quick = None if err else quick_card(text, answer)
+            if quick is None:
+                _finished()
+                tip.show_error(err or "模型未回傳內容")
+                return
+            log.info("word lookup: translated in %.2fs", time.perf_counter() - t0)
+            tip.show_result(name, quick.paste_text, streaming=True, word=quick)
+            raw: list[str] = []
+            shown = [quick.plain()]
+
+            def _on_delta(delta: str) -> None:
+                raw.append(delta)
+                if cancel_ev.is_set() or "\n" not in delta and "]" not in delta:
+                    return  # a row counts once its closing tag is there
+                card = with_term(parse_word("".join(raw)), quick)
+                if card.plain() != shown[0]:
+                    shown[0] = card.plain()
+                    tip.show_result(name, card.paste_text, streaming=True, word=card)
+
+            def _on_entry(entry: str, err: str | None) -> None:
+                if cancel_ev.is_set():
+                    return
+                _finished()
+                elapsed = time.perf_counter() - t0
+                # Without an entry (a sentence, a failure) the translation stands.
+                card = with_term(None if err else parse_word(entry), quick)
+                log.info("word lookup: entry in %.2fs%s", elapsed, " (failed)" if err else "")
+                tip.show_result(name, card.paste_text, elapsed=elapsed, word=card)
+
+            _ask(detail_prompt(text, quick.paste_text), DETAIL_SYSTEM, _on_entry, _on_delta)
+
+        _ask(quick_prompt(text), QUICK_SYSTEM, _translated)
+
     def _on_tooltip_select_action(self, action_id: str, text: str) -> None:
         self._auto_selected_text = False
         if action_id in CAPTURE_ACTION_IDS:
@@ -2250,11 +2323,10 @@ class FlitApp:
             in_place = self._selection_in_place
             # A word by itself is looked up like in a dictionary, unless the user wrote
             # their own translation instruction.
-            as_word = not in_place and _translates_by_default(action) and looks_like_word(text)
-
-            if as_word:
-                direct_prompt, system_prompt = word_prompt(text), WORD_SYSTEM_PROMPT
-            elif in_place:
+            if not in_place and _translates_by_default(action) and looks_like_word(text):
+                self._look_up_word(action_name, text, str(model or ""))
+                return
+            if in_place:
                 direct_prompt = (
                     "你正在執行原地文字替換功能。"
                     "請嚴格只輸出「可直接替換原文字的最終純文字結果」，"
@@ -2284,7 +2356,7 @@ class FlitApp:
             self._inline_cancel = cancel_ev
 
             # Shown in the toolbar: the result card itself waits for the answer.
-            self.selection_tooltip.show_busy(action_name, card=not in_place, word=as_word)
+            self.selection_tooltip.show_busy(action_name, card=not in_place)
             t_action = time.perf_counter()
             timing: dict[str, float] = {}
             streamed: list[str] = []
@@ -2302,17 +2374,7 @@ class FlitApp:
                 # Only what the final result keeps is shown (no [MAIN]/[ITEM] tags, no
                 # note after them), so the card never shrinks when the answer ends.
                 if not in_place and now - last_push[0] >= 0.08:
-                    raw = "".join(streamed)
-                    card = parse_word(raw) if as_word else None
-                    if card is not None:
-                        if card.plain() != last_shown[0]:
-                            last_push[0] = now
-                            last_shown[0] = card.plain()
-                            self.selection_tooltip.show_result(action_name, card.paste_text, streaming=True, word=card)
-                        return
-                    if as_word and not raw.lstrip().upper().startswith("[MAIN"):
-                        return  # the first line of the entry is still coming
-                    partial = preview_result(raw)
+                    partial = preview_result("".join(streamed))
                     if partial and partial != last_shown[0]:
                         last_push[0] = now
                         last_shown[0] = partial
@@ -2335,16 +2397,13 @@ class FlitApp:
                 if err:  # logged by the bridge
                     self.selection_tooltip.show_error(err)
                     return
-                card = parse_word(resp_text) if as_word else None
-                cleaned = card.paste_text if card is not None else clean_result(resp_text)
-                if card is not None and card.word and not cleaned:
-                    cleaned = card.word  # an entry without a meaning: still worth showing
+                cleaned = clean_result(resp_text)
                 if not cleaned:
                     self.selection_tooltip.show_error("模型未回傳可替換的文字")
                     return
                 if not in_place:
                     log.info("inline result [%s] shown in tooltip (chars=%d)", action_name, len(cleaned))
-                    self.selection_tooltip.show_result(action_name, cleaned, elapsed=elapsed, word=card)
+                    self.selection_tooltip.show_result(action_name, cleaned, elapsed=elapsed)
                     return
                 if target_hwnd and input_blocked(target_hwnd):
                     copy_to_clipboard(cleaned, private=True)
@@ -2814,6 +2873,15 @@ class FlitApp:
         """Remember whether the 對話紀錄 sidebar is open (a page preference only)."""
         with self._lock:
             self.settings["historySidebar"] = value is True
+            snapshot = dict(self.settings)
+        save_settings(snapshot)
+
+    def choose_text_model(self, name: str) -> None:
+        """What reads the words of a boxed picture; applied at once, like its download."""
+        if name not in TEXT_MODELS:
+            return
+        with self._lock:
+            self.settings["textModel"] = name
             snapshot = dict(self.settings)
         save_settings(snapshot)
 

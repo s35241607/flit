@@ -107,7 +107,7 @@
      test with Chinese text 13 pixels high it lost half of what there was to find), and names and addresses are
      not looked for. Nothing is covered until you press it, so look again before you
      share a picture. The log records how many were covered, never what.
-   - 加強文字辨識 is off until you download it in Settings. Flit then fetches five files over HTTPS: the
+   - 加強文字辨識 is off until you download it in Settings, and can be switched back to Windows' own there. Flit then fetches five files over HTTPS: the
      `onnxruntime` and `numpy` packages from PyPI and the PP-OCRv6 models from PaddlePaddle's Hugging Face
      repositories. Each is pinned in Flit's source by its SHA-256, and anything else is deleted. Only these two
      sites see the request (your IP address, no other data about you). The files are kept in Flit's data folder and
