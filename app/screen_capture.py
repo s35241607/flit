@@ -293,6 +293,7 @@ QUESTIONS: tuple[tuple[str, str, str], ...] = (
     ("points", "抓重點", "target"),
     ("own", "自己輸入…", "message-circle"),
 )
+# What a button does, then its key: keys are said here, never on a button (DESIGN.md).
 TOOL_HINTS = {
     "rect": "方框　R", "arrow": "箭頭　A", "pen": "畫筆　P", "marker": "螢光筆　L", "number": "步驟編號　N",
     "text": "文字　T", "mosaic": "馬賽克　M", "spotlight": "聚光燈　S", "colour": "顏色　C", "delete": "刪除標註　Delete",
@@ -301,10 +302,10 @@ TOOL_HINTS = {
     "done": "完成編輯　Enter", "undo": "復原　Ctrl+Z", "redo": "重做　Ctrl+Y",
     "image": "複製圖片　Ctrl+C", "save": "儲存圖片　Ctrl+S", "close": "關閉　Esc",
     "more": "展開全部文字",
-    "translate": "AI 看圖翻譯　Enter", "speak": "朗讀圖中文字", "copy": "複製圖中文字",
-    "ask": "附上這張圖問 AI",
-    "explain": "把圖交給 AI，在卡片回答", "points": "把圖交給 AI，在卡片回答",
-    "table": "把圖交給 AI，在主視窗回答", "own": "在主視窗輸入問題",
+    "translate": "AI 看圖翻譯　Enter", "speak": "朗讀圖中文字　2", "copy": "複製圖中文字　3",
+    "ask": "附上這張圖問 AI　4",
+    "explain": "把圖交給 AI，在卡片回答　Enter", "table": "把圖交給 AI，在主視窗回答　2",
+    "points": "把圖交給 AI，在卡片回答　3", "own": "在主視窗輸入問題　4",
 }
 REST_HINT = "拖曳邊角可調整範圍"
 MARKS_HINT = "點標註可調整或刪除"
@@ -2709,7 +2710,7 @@ class RegionPicker:
         sc, look = self._sc, self._use_look()
         pad, right = sc(10), sc(PANEL_W) - sc(10)
         out: list[tuple[Rect, str]] = [((right - sc(26), sc(6), right, sc(32)), "close")]
-        w = sc(8) + look.measure("遮住 99 處個資")[0] + sc(8) + sc(18) + sc(4)
+        w = sc(8) + look.measure("遮住 99 處個資")[0] + sc(8)
         out.append(((sc(HIDE_X), sc(6), sc(HIDE_X) + w, sc(32)), "hide"))
         field = self._field()
         out.append(((field[2] - sc(28), field[1] + sc(4), field[2] - sc(4), field[1] + sc(28)), "more"))
@@ -2719,7 +2720,7 @@ class RegionPicker:
             x += sc(28) + sc(6)
         for name, label, _icon in QUESTIONS if self._asking else ACTIONS:  # as wide as their words, like the toolbar's
             icon = 0 if self._asking else sc(13) + sc(6)
-            w = sc(9) + icon + look.measure(label)[0] + sc(8) + sc(18) + sc(6)
+            w = sc(9) + icon + look.measure(label)[0] + sc(9)
             out.append(((x, y, x + w, y + sc(30)), name))
             x += w + sc(6)
         return out
@@ -3082,7 +3083,7 @@ class RegionPicker:
         if self._selected and self._hover in ("", "copy"):
             hint = self._copied or f"已選 {count_words(self._selection())} 個字　Ctrl+C 複製"
         elif self._selected and self._hover == "speak":
-            hint = "朗讀選取的文字"
+            hint = "朗讀選取的文字　2"
         hint = hint or self._note or self._rest_hint()
         hide = self._button_rect("hide") if self._offered("hide") else None
         shown = self._words_shown() if not strip else 0
@@ -3114,7 +3115,7 @@ class RegionPicker:
         if chosen is not None:
             round_fill(g, chosen, sc(7), rgb["accent_bg"])
         row = QUESTIONS if self._asking else ACTIONS
-        actions = {a[0]: (i, a) for i, a in enumerate(row)}
+        actions = {a[0]: a for a in row}
         for r, name in self._buttons:
             if (name in actions and name != row[0][0]) or (name == "hide" and hide) or name == "save":
                 round_fill(g, r, sc(7), rgb["bg"], rgb["border"], line)
@@ -3129,7 +3130,7 @@ class RegionPicker:
             lit = self._lit(r, spot) if on else 0.0
             ink = mix_rgb(rgb["text"], rgb["accent"], lit) if on else rgb["border"]
             if name in actions:
-                self._draw_chip(g, texts, r, *actions[name], on, lit, now)
+                self._draw_chip(g, texts, r, actions[name], name == row[0][0], on, lit, now)
             elif name == "close":
                 texts.append(("close", "×", *r, mix_rgb(rgb["muted"], rgb["text"], lit), DT_LABEL_CENTER, None))
             elif name == "more":
@@ -3217,43 +3218,33 @@ class RegionPicker:
         return max(0.0, min(1.0, (min(r[2], spot[2]) - max(r[0], spot[0])) / max(1, r[2] - r[0])))
 
     def _draw_chip(
-        self, g: Any, texts: list[tuple[Any, ...]], r: Rect, index: int, action: tuple[str, str, str],
+        self, g: Any, texts: list[tuple[Any, ...]], r: Rect, action: tuple[str, str, str], primary: bool,
         on: bool, lit: float, now: float,
     ) -> None:
-        """An action, drawn as the toolbar draws its own: icon, words, number."""
+        """An action: icon and words, in the toolbar's colours. Its key is in the hint."""
         sc, look = self._sc, self._look
         assert look is not None
         rgb, k = look.rgb, self._squeeze(action[0], now)
-        if index == 0:
+        if primary:
             fill = mix_rgb(rgb["accent"], rgb["accent_hover"], lit)
             mx, my = (r[2] - r[0]) * (1 - k) / 2, (r[3] - r[1]) * (1 - k) / 2
             round_fill(g, (r[0] + mx, r[1] + my, r[2] - mx, r[3] - my), sc(7), fill)
-            ink = icon = number = rgb["accent_fg"]
-            badge = mix_rgb(fill, rgb["accent_fg"], 0.2)
+            ink = icon = rgb["accent_fg"]
         else:
             ink = mix_rgb(rgb["text"], rgb["accent"], lit) if on else mix_rgb(rgb["bg"], rgb["muted"], 0.5)
             icon = mix_rgb(rgb["muted"], rgb["accent"], lit) if on else ink
-            badge = mix_rgb(rgb["bg"], rgb["accent"], lit)
-            number = (rgb["bg"] if lit >= 0.5 else rgb["accent"]) if on else ink
-        x, side = r[0] + sc(9), sc(18)
+        x = r[0] + sc(9)
         if not self._asking:
             texts.append(("icon", action_glyph(action[2], look.fluent), x, r[1], x + sc(13), r[3], icon, DT_LABEL_CENTER, None))
             x += sc(13) + sc(6)
-        bx, by = r[2] - sc(6) - side, (r[1] + r[3] - side) // 2
-        round_fill(g, (bx, by, bx + side, by + side), 4.5 * self._scale, badge)
-        texts.append(("label", action[1], x, r[1], bx, r[3], ink, DT_LABEL, None))
-        key = ("icon", ICON_GLYPHS["enter"]) if index == 0 else ("num", str(index + 1))
-        texts.append((*key, bx, by, bx + side, by + side, number, DT_LABEL_CENTER, None))
+        texts.append(("label", action[1], x, r[1], r[2], r[3], ink, DT_LABEL, None))
 
     def _draw_hide(self, g: Any, texts: list[tuple[Any, ...]], r: Rect, lit: float) -> None:
         """遮住 N 處個資, with the colour its finds have on the picture."""
         assert self._look is not None
-        sc, rgb = self._sc, self._look.rgb
+        rgb = self._look.rgb
         ink = mix_rgb(rgb["warning"], rgb["accent"], lit)
-        bx, by, side = r[2] - sc(4) - sc(18), (r[1] + r[3] - sc(18)) // 2, sc(18)
-        round_fill(g, (bx, by, bx + side, by + side), 4.5 * self._scale, mix_rgb(rgb["bg"], ink, 0.18))
-        texts.append(("label", f"遮住 {len(self._private)} 處個資", r[0] + sc(8), r[1], bx, r[3], ink, DT_LABEL, None))
-        texts.append(("num", "H", bx, by, bx + side, by + side, ink, DT_LABEL_CENTER, None))
+        texts.append(("label", f"遮住 {len(self._private)} 處個資", *r, ink, DT_LABEL_CENTER, None))
 
     def _draw_swatch(self, g: Any, r: Rect, name: str, ringed: bool | None = None) -> None:
         import System.Drawing as Drawing  # type: ignore

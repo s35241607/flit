@@ -186,6 +186,36 @@ def test_the_panel_is_as_wide_as_the_result_card_and_its_buttons_fit(scale: floa
         assert strip["smaller"][2] == strip["size"][0] and strip["size"][2] == strip["larger"][0]
 
 
+def test_keys_are_in_the_hints_and_not_on_the_buttons() -> None:
+    """DESIGN.md "Hints": a button never carries its key, the hint line ends with it."""
+    for row in (sc.ACTIONS, sc.QUESTIONS):
+        for (name, _label, _icon), key in zip(row, ("Enter", "2", "3", "4"), strict=True):
+            assert sc.TOOL_HINTS[name].endswith("\u3000" + key)
+    assert sc.TOOL_HINTS["hide"].endswith("\u3000H")
+
+    picker = sc.RegionPicker(lambda: None)
+    picker._scale, picker._private = 1.0, [(0, 0, 1, 1)]
+    width = lambda text: round(sum(13 if ord(ch) > 0x2E80 else 7.5 for ch in text))  # noqa: E731
+    rgb = dict.fromkeys(("bg", "text", "muted", "accent", "accent_fg", "accent_hover", "warning"), (0, 0, 0))
+    picker._look = type("L", (), {"rgb": rgb, "fluent": True, "measure": lambda _s, text: (width(text), 0)})()
+    picker._use_look = lambda: picker._look
+    for picker._asking in (False, True):
+        row = sc.QUESTIONS if picker._asking else sc.ACTIONS
+        picker._lay_out_panel()
+        places = {n: r for r, n in picker._buttons}
+        for action in row:
+            texts: list = []
+            # (not the primary one: its fill needs GDI+)
+            picker._draw_chip(None, texts, places[action[0]], action, False, True, 0.0, 0.0)
+            assert [t[1] for t in texts if t[0] != "icon"] == [action[1]]
+        # Beside the 遮住 chip there is still room for all of a hint, its key at the end.
+        room = round(sc.PANEL_W) - 10 - 32 - (places["hide"][2] + 8)
+        assert all(width(sc.TOOL_HINTS[name]) <= room for name, _label, _icon in row)
+    texts = []
+    picker._draw_hide(None, texts, places["hide"], 0.0)
+    assert [t[1] for t in texts] == ["遮住 1 處個資"]
+
+
 @pytest.mark.parametrize("box", [(100, 100, 700, 300), (100, 700, 700, 1000), (0, 0, 1900, 1040), (700, 20, 900, 1030)])
 @pytest.mark.parametrize("more", [30, 300, 5000])
 def test_unfolding_the_words_moves_nothing_away_from_the_box(box: sc.Rect, more: int) -> None:
