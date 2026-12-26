@@ -96,3 +96,38 @@ def test_only_py_files_inside_the_plugins_folder_can_be_trusted(
     outside.write_text(GOOD, encoding="utf-8")
     assert manager.trust(str(outside))["ok"] is False
     assert manager.trust(str(_write("data.json", "{}")))["ok"] is False
+
+
+def test_a_copied_plugin_with_the_same_id_runs_itself(manager: plugin_loader.PluginManager) -> None:
+    for name, cmd in (("one.py", "one"), ("two.py", "my two")):
+        source = f"PLUGIN = {{'id': 'same', 'cmd': '{cmd}'}}\ndef run(arg): return '{cmd}'\n"
+        assert manager.trust(str(_write(name, source)))["ok"]
+    _write("more.json", '\ufeff[{"id": "same", "cmd": "/Three", "template": "x"}]')
+    entries = {e["cmd"]: e for e in manager.discover()}
+    assert set(entries) == {"one", "my-two", "three"}
+    assert len({e["id"] for e in entries.values()}) == 3
+    for cmd, said in (("one", "one"), ("my-two", "my two")):
+        assert manager.run_python_plugin(entries[cmd]["id"])["result"]["primaryCopy"] == said
+
+
+def test_a_result_reaches_the_page_as_text(manager: plugin_loader.PluginManager) -> None:
+    path = _write("odd.py", (
+        "PLUGIN = {'cmd': 'odd'}\n"
+        "def run(arg):\n"
+        "    return {'title': 7, 'items': [{'label': 'n', 'value': 42}, 'line', {'value': None}, {'value': [1]}],"
+        " 'primaryCopy': 42}\n"
+    ))
+    assert manager.trust(str(path))["ok"]
+    result = manager.run_python_plugin("ext-py-odd")["result"]
+    assert (result["title"], result["primaryCopy"]) == ("7", "42")
+    assert [(i["label"], i["value"]) for i in result["items"]] == [("n", "42"), ("", "line"), ("", ""), ("", "[\n  1\n]")]
+
+
+def test_a_failure_is_logged_without_what_was_typed(
+    manager: plugin_loader.PluginManager, caplog: pytest.LogCaptureFixture
+) -> None:
+    path = _write("bad.py", "PLUGIN = {'cmd': 'bad'}\ndef run(arg): raise ValueError(arg)\n")
+    assert manager.trust(str(path))["ok"]
+    res = manager.run_python_plugin("ext-py-bad", "秘密")
+    assert "秘密" in res["error"] and "秘密" not in caplog.text and "ValueError" in caplog.text
+    assert manager.run_python_plugin("ext-py-bad", "a\0b")["ok"] is False

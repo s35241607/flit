@@ -4,6 +4,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -103,6 +104,30 @@ def file_sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def _command(raw: Any) -> str:
+    """What is typed after "/": one word, since a space starts the argument."""
+    return "-".join(str(raw or "").strip().lstrip("/").lower().split())
+
+
+def _result_items(raw: Any) -> list[dict[str, Any]]:
+    """A plugin's result rows as the page draws them: it calls string methods on every
+    value, and a plugin may well return a number or a bare list of lines."""
+    items: list[dict[str, Any]] = []
+    for item in raw if isinstance(raw, list) else []:
+        row = dict(item) if isinstance(item, dict) else {"value": item}
+        value = row.get("value")
+        if isinstance(value, (dict, list)):
+            row["value"] = json.dumps(value, ensure_ascii=False, indent=2)
+        else:
+            row["value"] = "" if value is None else str(value)
+        row["label"] = "" if row.get("label") is None else str(row["label"])
+        for key in ("codeLang", "badge", "badgeTone", "swatch"):
+            if row.get(key) is not None:
+                row[key] = str(row[key])
+        items.append(row)
+    return items
+
+
 class PluginManager:
     """Discovers and executes user-installed external plugins from <data_dir>/plugins/.
 
@@ -136,7 +161,7 @@ class PluginManager:
             )
         except subprocess.TimeoutExpired:
             return {"ok": False, "error": f"外掛執行超過 {timeout:g} 秒，已中止"}
-        except OSError as exc:
+        except (OSError, ValueError) as exc:  # ValueError: a NUL character in the argument
             return {"ok": False, "error": f"無法啟動外掛程序：{exc}"}
         try:
             data = json.loads(proc.stdout or "")
@@ -149,22 +174,32 @@ class PluginManager:
         plugins_dir = get_plugins_dir()
         new_entries: dict[str, tuple[Path, str]] = {}
         found: list[dict[str, Any]] = []
+        used: set[str] = set()
 
         for path in sorted(plugins_dir.iterdir()):
             if not path.is_file() or path.name.startswith(("_", ".")):
                 continue
             if path.suffix.lower() == ".py":
-                found.append(self._load_python_plugin(path, new_entries))
+                entries = [self._load_python_plugin(path)]
             elif path.suffix.lower() == ".json":
-                found.extend(self._load_json_plugin(path))
+                entries = self._load_json_plugin(path)
+            else:
+                continue
+            for i, entry in enumerate(entries):
+                # A plugin made from a copy of another often keeps its id: the command of
+                # one then ran the other.
+                if entry["id"] in used:
+                    entry["id"] = f"ext-{path.name}-{i}"
+                used.add(entry["id"])
+                if entry["runtime"] == "python" and not entry["error"]:
+                    new_entries[entry["id"]] = (path, entry["sha256"])
+            found.extend(entries)
 
         with self._lock:
             self._py_entries = new_entries
         return found
 
-    def _load_python_plugin(
-        self, path: Path, new_entries: dict[str, tuple[Path, str]] | None = None
-    ) -> dict[str, Any]:
+    def _load_python_plugin(self, path: Path) -> dict[str, Any]:
         stem = path.stem
         entry: dict[str, Any] = {
             "id": f"ext-py-{stem}",
@@ -208,16 +243,11 @@ class PluginManager:
                 if len(self._meta_cache) > 128:
                     self._meta_cache.clear()
                 self._meta_cache[cache_key] = meta
-        cmd = str(meta.get("cmd", "")).strip().lstrip("/").lower()
+        cmd = _command(meta.get("cmd"))
         if not cmd:
             entry["error"] = "載入失敗：PLUGIN['cmd'] 不可為空"
             return entry
-        pid = str(meta.get("id") or entry["id"]).strip()
-        if new_entries is not None:
-            new_entries[pid] = (path, sha)
-        else:
-            with self._lock:
-                self._py_entries[pid] = (path, sha)
+        pid = str(meta.get("id") or "").strip() or entry["id"]
         entry.update(
             {
                 "id": pid,
@@ -247,12 +277,12 @@ class PluginManager:
     def _load_json_plugin(self, path: Path) -> list[dict[str, Any]]:
         results: list[dict[str, Any]] = []
         try:
-            raw = json.loads(path.read_text(encoding="utf-8"))
+            raw = json.loads(path.read_text(encoding="utf-8-sig"))  # (Notepad may add a BOM)
             entries = raw if isinstance(raw, list) else [raw]
             for idx, entry in enumerate(entries):
                 if not isinstance(entry, dict):
                     continue
-                cmd = str(entry.get("cmd", "")).strip().lstrip("/").lower()
+                cmd = _command(entry.get("cmd"))
                 if not cmd:
                     continue
                 kind = str(entry.get("kind", "snippet")).strip().lower()
@@ -310,7 +340,8 @@ class PluginManager:
 
         res = self._runner(["run", str(path), arg or ""], RUN_TIMEOUT_S)
         if not res.get("ok"):
-            log.warning("Plugin %s failed: %s", plugin_id, res.get("error"))
+            # The kind of error only: its message may quote what the user typed.
+            log.warning("Plugin %s failed: %s", path.name, re.split("[:：]", str(res.get("error")))[0][:80])
             return {
                 "ok": False,
                 "error": str(res.get("error") or "外掛執行失敗"),
@@ -334,10 +365,10 @@ class PluginManager:
         if isinstance(out, dict):
             result = {
                 "title": str(out.get("title") or name),
-                "subtitle": out.get("subtitle"),
+                "subtitle": str(out.get("subtitle") or ""),
                 "kind": str(out.get("kind") or "plugin"),
-                "items": out.get("items") if isinstance(out.get("items"), list) else [],
-                "primaryCopy": out.get("primaryCopy"),
+                "items": _result_items(out.get("items")),
+                "primaryCopy": "" if out.get("primaryCopy") is None else str(out["primaryCopy"]),
             }
         else:
             text_val = "" if out is None else str(out)
