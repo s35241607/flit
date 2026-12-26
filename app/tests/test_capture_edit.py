@@ -134,7 +134,8 @@ def test_the_panel_is_as_wide_as_the_result_card_and_its_buttons_fit(scale: floa
             assert r[0] >= edge and r[2] <= round(sc.PANEL_W * scale) - edge and 0 <= r[1] < r[3] <= round(sc.STRIP_H * scale)
             assert n not in places[0] or places[0][n] == (r[0], r[1] + low, r[2], r[3] + low)
         for a, b in itertools.combinations(strip.values(), 2):
-            assert a[2] <= b[0] or b[2] <= a[0], (a, b)
+            assert a[2] <= b[0] or b[2] <= a[0] or a[3] <= b[1] or b[3] <= a[1], (a, b)
+        assert strip["smaller"][2] == strip["size"][0] and strip["size"][2] == strip["larger"][0]
 
 
 @pytest.mark.parametrize("box", [(100, 100, 700, 300), (100, 700, 700, 1000), (0, 0, 1900, 1040), (700, 20, 900, 1030)])
@@ -230,7 +231,7 @@ def test_size_and_colours_show_only_with_a_tool_they_change() -> None:
     shown = {}
     for tool in ("", *cm.TOOLS):
         picker._tool = tool
-        shown[tool] = picker._offered("size") and picker._offered("colour")
+        shown[tool] = all(map(picker._offered, ("smaller", "size", "larger", "colour")))
         assert picker._offered("undo") and picker._offered("translate") and not picker._offered("delete")
         assert picker._offered("style") == (tool == "text")
     assert shown == {"": False, "mosaic": False} | {t: True for t in cm.TOOLS if t != "mosaic"}
@@ -272,8 +273,10 @@ def test_moving_changing_and_deleting_are_undone() -> None:
     assert marks.undo() and marks.undo() and marks.done == [a, b]
     assert marks.redo() and marks.has(moved) and marks.can_redo
     for _ in range(5):  # the arrow keys: one step back
-        moved = marks.swap(moved, moved.moved(1, 0), nudge=True)
+        moved = marks.swap(moved, moved.moved(1, 0), nudge="move")
     assert moved.rect[0] == 15 and not marks.can_redo
+    marks.swap(moved, cm.replace(moved, width=6), nudge="size")  # another sort: a step of its own
+    assert marks.undo() and marks.done[0].rect[0] == 15 and marks.done[0].width == 4
     assert marks.undo() and marks.done[0].rect[0] == 10
 
 
@@ -297,6 +300,78 @@ def test_the_bar_beside_a_mark_stays_off_the_panel(mark: sc.Rect) -> None:
     assert x >= panel[2] or x + w <= panel[0] or y >= panel[3] or y + h <= panel[1]
     if mark != (0, 0, 1920, 1040):  # and off the mark, where there is room
         assert x >= mark[2] or x + w <= mark[0] or y >= mark[3] or y + h <= mark[1]
+
+
+def test_sizes_go_one_step_at_a_time() -> None:
+    for kind, sizes in cm.SIZES_DIP.items():
+        assert list(sizes) == sorted(set(sizes)) and cm.FIRST_SIZES[cm.size_group(kind)] in sizes
+        assert cm.next_size(kind, sizes[0], -1) == sizes[0] and cm.next_size(kind, sizes[-1], 1) == sizes[-1]
+        size, seen = sizes[0], [sizes[0]]
+        while cm.next_size(kind, size, 1) != size:
+            size = cm.next_size(kind, size, 1)
+            seen.append(size)
+        assert seen == list(sizes)
+    # A dragged text lies between two; it shows as 24, so + always shows another number.
+    assert cm.next_size("text", 23.6, 1) == 28 and cm.next_size("text", 24.4, -1) == 20
+    assert cm.next_size("marker", 90, 1) == 90  # along very large words
+
+
+def _sizing(monkeypatch: pytest.MonkeyPatch) -> sc.RegionPicker:
+    monkeypatch.setattr(sc, "text_size", lambda text, height: (round(len(text) * height), round(height * 1.3)))
+    picker = sc.RegionPicker(lambda: None)
+    picker._box, picker._editing = (0, 0, 1000, 600), True
+    for name in ("_redraw_marks", "_draw_panel"):
+        monkeypatch.setattr(picker, name, lambda *_a, **_k: None)
+    monkeypatch.setattr(picker, "_invalidate", lambda *_a: None)
+    return picker
+
+
+def test_the_wheel_and_the_keys_change_the_size(monkeypatch: pytest.MonkeyPatch) -> None:
+    picker = _sizing(monkeypatch)
+    picker._wheel((50, 50), 120)  # nothing it could change
+    assert picker._sizes == cm.FIRST_SIZES
+    picker._tool = "arrow"
+    for delta in (40, 40, 40, 240, -60):  # a touchpad sends parts of a notch
+        picker._wheel((50, 50), delta)
+    assert picker._size_now() == 8 and picker._sizes["text"] == 24
+    picker._tool = "rect"
+    assert picker._size_now() == 8  # the lines share theirs
+    picker._tool, picker._chosen = "", cm.Mark("text", "#E0555A", 24, [(100, 100)], "看這裡", (72, 31), "fill")
+    picker._marks.add(picker._chosen)
+    picker._key("Oem6", ctrl=False, shift=False)
+    picker._key("Oem6", ctrl=False, shift=False)
+    assert picker._chosen.width == 32 == picker._sizes["text"] and picker._chosen.size == (96, 42)
+    assert picker._marks.undo() and picker._marks.done[0].width == 24  # both at once
+
+
+def test_the_corner_of_a_text_sets_its_size(monkeypatch: pytest.MonkeyPatch) -> None:
+    picker = _sizing(monkeypatch)
+    for style in cm.TEXT_STYLES:
+        mark = cm.Mark("text", "#E0555A", 24, [(100, 100)], "看這裡", (72, 31), style)
+        (_l, _t, r, b), at = mark.label(), mark.handles()["se"]
+        assert at == (r, b) and mark.pulled(0, 0) == 24
+        assert mark.pulled(r - 100, b - 100) == pytest.approx(48)  # twice as far, twice as high
+        assert mark.pulled(-500, -500) == 0
+        picker._chosen = picker._live = mark
+        picker._pull_text(r - 100, b - 100)
+        now = picker._live
+        assert picker._size_now() == 48 and now.points == mark.points and now.size == (144, 62)
+        assert abs(now.label()[2] - (2 * r - 100)) <= 2 and abs(now.label()[3] - (2 * b - 100)) <= 2
+        picker._pull_text(-500, -500)
+        assert picker._size_now() == cm.SIZES_DIP["text"][0]
+        picker._pull_text(9000, 9000)
+        assert picker._size_now() == cm.SIZES_DIP["text"][-1]
+    # Its dot can always be reached, also when the text runs out of the box.
+    picker._live, picker._chosen = None, cm.replace(mark, points=[(980, 590)])
+    assert picker._grips(picker._chosen) == {"se": (1000, 600)} and picker._grip_at((998, 598)) == "se"
+
+
+def test_edges_show_the_colour_on_any_picture() -> None:
+    for colour in cm.COLOURS:
+        edge = cm.edge_of(colour)
+        light = sum(edge) / 3 > 200
+        assert light == cm.is_dark(colour)  # white around dark colours, a dark tone around light ones
+    assert cm.edge_width(2) == 1 and 1.5 < cm.edge_width(12) < 2
 
 
 BOX = (0, 0, 1000, 600)

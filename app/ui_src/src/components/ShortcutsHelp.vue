@@ -54,7 +54,7 @@ const groups = computed<{ title: string; note?: string; rows: Row[] }[]>(() => [
             { keys: [['1–4']], label: '翻譯、朗讀、複製文字、提問' },
             { keys: [['R'], ['A'], ['P'], ['L']], label: '方框、箭頭、畫筆、螢光筆' },
             { keys: [['N'], ['T'], ['M']], label: '步驟編號、文字、馬賽克' },
-            { keys: [['C'], ['['], [']'], ['B']], label: '標註的顏色、變小、變大、文字樣式' },
+            { keys: [['C'], ['['], [']'], ['B']], label: '標註的顏色、變小、變大（或滾輪）、文字樣式' },
             { keys: [['Ctrl', 'D'], ['Delete']], label: '再放一個一樣的 / 刪除點選的標註' },
             { keys: [['Shift'], ['Alt']], label: '畫的時候按住：對齊形狀 / 不貼齊文字' },
             { keys: [['H']], label: '遮住找到的個資' },

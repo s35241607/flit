@@ -11,24 +11,27 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 from capture_look import round_fill
-from selection_tooltip import SRCCOPY, _gdi32, hex_rgb
+from selection_tooltip import SRCCOPY, _gdi32, hex_rgb, mix_rgb
 
 Rect = tuple[int, int, int, int]
 Point = tuple[int, int]
 
 TOOLS = ("rect", "arrow", "pen", "marker", "number", "text", "mosaic")
-COLOURS = ("#EF4444", "#FACC15", "#22C55E", "#3B82F6", "#FFFFFF", "#111827")
-STROKES_DIP = (2.0, 4.0, 7.0)
-TEXT_DIP = (16.0, 24.0, 36.0)
-MARKER_DIP = (14.0, 22.0, 32.0)  # the highlighter: about a line of small, normal, large text
-NUMBER_DIP = (20.0, 26.0, 36.0)  # across
-# The widths a kind can have (mosaic has one of its own).
-WIDTHS_DIP = {
+COLOURS = ("#E0555A", "#EEC04A", "#3FA877", "#5285D6", "#FFFFFF", "#1F2937")
+STROKES_DIP = (1, 2, 3, 4, 5, 6, 8, 10, 12)
+# The sizes − and + go through (mosaic has one of its own): how thick a line is, how high a
+# text or a highlighter, how far across a number.
+SIZES_DIP: dict[str, tuple[int, ...]] = {
     "rect": STROKES_DIP, "arrow": STROKES_DIP, "pen": STROKES_DIP,
-    "marker": MARKER_DIP, "number": NUMBER_DIP, "text": TEXT_DIP,
+    "marker": (8, 10, 12, 14, 18, 22, 26, 32, 40, 48, 64),
+    "number": (16, 18, 20, 23, 26, 30, 36, 42, 50, 60),
+    "text": (10, 12, 14, 16, 18, 20, 24, 28, 32, 36, 42, 48, 56, 64, 80, 96),
 }
+# What each is at first. The lines share theirs.
+FIRST_SIZES = {"line": 4.0, "marker": 22.0, "number": 26.0, "text": 24.0}
 MARKER_ALPHA = 96
-TEXT_STYLES = ("fill", "outline", "")  # on a ground of its colour, edged, plain
+TEXT_STYLES = ("fill", "outline", "")  # on a note, edged, plain
+NOTE_GROUND, NOTE_INK = "#FFFFFF", "#1F2937"  # a note is white with a strip of the colour
 # One mosaic tile is about as tall as a line of screen text, so no letter keeps a shape
 # of its own.
 MOSAIC_DIP = 16.0
@@ -70,7 +73,8 @@ class Mark:
         xs, ys = [p[0] for p in self.points], [p[1] for p in self.points]
         if self.kind == "text" or self.note:
             l, t, r, b = self.outline()
-            return l - 2, t - 2, r + 2, b + 2
+            out = 2 + math.ceil(self.width * 0.1)
+            return l - out, t - out, r + out, b + out
         out = int(math.ceil(self.width * 4 + 4)) if self.kind == "arrow" else int(math.ceil(self.width + 3))
         return min(xs) - out, min(ys) - out, max(xs) + out, max(ys) + out
 
@@ -93,8 +97,10 @@ class Mark:
         w, h = self.size
         if self.kind == "text":
             x, y = self.points[0]
-            px, py = (round(self.width * 0.32), round(self.width * 0.1)) if self.style == "fill" else (0, 0)
-            return x - px, y - py, x + w + px, y + h + py
+            if self.style != "fill":
+                return x, y, x + w, y + h
+            px, py = note_pad(self.width), round(self.width * 0.16)
+            return x - px, y - py, x + w + round(self.width * 0.4), y + h + py
         (cx, cy), d = self.points[0], self.width
         px, gap = round(note_height(d) * 0.5), round(d * 0.66)
         half = round(max(d, h + 2) / 2)
@@ -103,7 +109,10 @@ class Mark:
         return cx + gap, cy - half, cx + gap + w + 2 * px, cy + half
 
     def handles(self) -> dict[str, Point]:
-        """What can be dragged to change the shape: a box's corners, a line's ends."""
+        """What can be dragged to change the shape: a box's corners, a line's ends; a text's
+        corner, for its size."""
+        if self.kind == "text":
+            return {"se": self.label()[2:]}
         if self.kind in ("rect", "mosaic"):
             l, t, r, b = self.rect
             return {"nw": (l, t), "ne": (r, t), "se": (r, b), "sw": (l, b)}
@@ -117,6 +126,13 @@ class Mark:
         fixed = at[{"nw": "se", "se": "nw", "ne": "sw", "sw": "ne", "from": "to", "to": "from"}[handle]]
         q = straight(fixed, p) if self.kind == "marker" else evened(self.kind, fixed, p, box) if even else p
         return replace(self, points=[q, fixed] if handle == "from" else [fixed, q])
+
+    def pulled(self, dx: int, dy: int) -> float:
+        """How high a text is with its corner dragged that far: the corner stays under the
+        pointer, along the line from where the text starts."""
+        (x, y), (_l, _t, r, b) = self.points[0], self.label()
+        w, h = r - x, b - y
+        return self.width * max(0.0, 1 + (dx * w + dy * h) / max(1, w * w + h * h))
 
     def outline(self) -> Rect:
         """A close box around what shows, for the frame of a chosen mark."""
@@ -171,6 +187,24 @@ def _across(a: Point, b: Point) -> tuple[float, float]:
     """One pixel at a right angle to a line."""
     length = math.hypot(b[0] - a[0], b[1] - a[1]) or 1.0
     return (a[1] - b[1]) / length, (b[0] - a[0]) / length
+
+
+def size_group(kind: str) -> str:
+    """The kinds of one group share the size that is set for the next mark."""
+    return kind if kind in FIRST_SIZES else "line"
+
+
+def next_size(kind: str, now: float, by: int) -> float:
+    """The size after (by > 0) or before `now`, which may lie between two; the last one stays."""
+    sizes, shown = SIZES_DIP[kind], round(now)
+    if by > 0:
+        return float(next((s for s in sizes if s > shown), max(shown, sizes[-1])))
+    return float(next((s for s in reversed(sizes) if s < shown), min(shown, sizes[0])))
+
+
+def note_pad(height: float) -> int:
+    """From the edge of a note, with its strip, to the text."""
+    return round(height * 0.54)
 
 
 def note_height(d: float) -> float:
@@ -233,7 +267,7 @@ class Marks:
         self.done: list[Mark] = []
         self._past: list[list[Mark]] = []
         self._future: list[list[Mark]] = []
-        self._nudged: Mark | None = None
+        self._nudged: tuple[Mark, str] | None = None
 
     def _change(self, marks: list[Mark], step: bool = True) -> None:
         if step:
@@ -248,11 +282,13 @@ class Marks:
     def _index(self, mark: Mark) -> int:
         return next(i for i, m in enumerate(self.done) if m is mark)
 
-    def swap(self, old: Mark, new: Mark, nudge: bool = False) -> Mark:
-        """`new` in the place of `old`. Nudges of one mark in a row are one step."""
+    def swap(self, old: Mark, new: Mark, nudge: str = "") -> Mark:
+        """`new` in the place of `old`. Nudges of one mark in a row, all of the same sort,
+        are one step."""
         i = self._index(old)
-        self._change([*self.done[:i], new, *self.done[i + 1:]], step=not (nudge and self._nudged is old))
-        self._nudged = self.done[i] if nudge else None
+        again = self._nudged is not None and self._nudged[0] is old and self._nudged[1] == nudge
+        self._change([*self.done[:i], new, *self.done[i + 1:]], step=not again)
+        self._nudged = (self.done[i], nudge) if nudge else None
         return self.done[i]
 
     def remove(self, mark: Mark) -> None:
@@ -369,7 +405,7 @@ def _draw_text(g: Any, text: str, x: float, y: float, height: float, colour: str
     brush = Drawing.SolidBrush(Drawing.ColorTranslator.FromHtml(colour))
     try:
         if edge:
-            path, pen = Drawing2D.GraphicsPath(), make_pen(edge, max(2.0, height * 0.2))
+            path, pen = Drawing2D.GraphicsPath(), make_pen(edge, max(2.0, height * 0.16))
             path.AddString(
                 text, font.FontFamily, int(Drawing.FontStyle.Bold), float(height), Drawing.PointF(float(x), float(y)),
                 Drawing.StringFormat.GenericTypographic,
@@ -385,8 +421,32 @@ def _draw_text(g: Any, text: str, x: float, y: float, height: float, colour: str
         font.Dispose()
 
 
-def _draw_ground(g: Any, r: Rect, height: float, colour: str) -> None:
-    round_fill(g, r, height * 0.28, hex_rgb(colour))
+def edge_of(colour: str) -> tuple[int, int, int]:
+    """The thin edge that lets a line show on any picture: white, or for a light colour a
+    darker tone of it."""
+    return (255, 255, 255) if is_dark(colour) else mix_rgb(hex_rgb(colour), (17, 24, 39), 0.5)
+
+
+def edge_width(width: float) -> float:
+    return max(1.0, 0.5 * math.sqrt(width))
+
+
+def _draw_ground(g: Any, r: Rect, height: float, colour: str, right: bool = False) -> None:
+    """A white note with a strip of the colour at its left (or right) end, and a faint edge
+    and shadow, so it shows on white as well."""
+    import System.Drawing as Drawing  # type: ignore
+    import System.Drawing.Drawing2D as Drawing2D  # type: ignore
+
+    (l, t, rr, b), radius, low = r, height * 0.22, max(1.0, height * 0.06)
+    dark = hex_rgb(NOTE_INK)
+    round_fill(g, (l - 1, t - 1, rr + 1, b + 1), radius + 1, dark, alpha=44)
+    round_fill(g, (l, t + low, rr, b + low), radius, dark, alpha=44)
+    round_fill(g, r, radius, hex_rgb(NOTE_GROUND))
+    strip = max(2, round(height * 0.18))
+    state = g.Save()
+    g.SetClip(Drawing.Rectangle(rr - strip if right else l, t, strip, b - t), Drawing2D.CombineMode.Intersect)
+    round_fill(g, r, radius, hex_rgb(colour) if colour != NOTE_GROUND else edge_of(colour))
+    g.Restore(state)
 
 
 def _draw_number(g: Any, mark: Mark) -> None:
@@ -395,9 +455,9 @@ def _draw_number(g: Any, mark: Mark) -> None:
 
     if mark.note:  # under the circle's edge, so the two read as one
         r, high = mark.label(), note_height(mark.width)
-        _draw_ground(g, r, high, mark.colour)
+        _draw_ground(g, r, high, mark.colour, right=mark.style == "left")  # the strip is beside the number
         y = (r[1] + r[3] - mark.size[1]) / 2
-        _draw_text(g, mark.note, r[0] + round(high * 0.5), y, high, ink_on(mark.colour))
+        _draw_text(g, mark.note, r[0] + round(high * 0.5), y, high, NOTE_INK)
 
     d, (cx, cy) = float(mark.width), mark.points[0]
     fill = Drawing.ColorTranslator.FromHtml(mark.colour)
@@ -439,21 +499,35 @@ def draw_vector(g: Any, mark: Mark) -> None:
         if mark.style == "fill":
             _draw_ground(g, mark.label(), mark.width, mark.colour)
         _draw_text(
-            g, mark.text, x, y, mark.width, ink_on(mark.colour) if mark.style == "fill" else mark.colour,
+            g, mark.text, x, y, mark.width, NOTE_INK if mark.style == "fill" else mark.colour,
             ink_on(mark.colour) if mark.style == "outline" else "",
         )
         return
     if mark.kind == "number":
         _draw_number(g, mark)
         return
+    if mark.kind != "marker":
+        edge = edge_width(mark.width)
+        _draw_line(g, mark, "#%02X%02X%02X" % edge_of(mark.colour), edge)
+        _draw_line(g, mark, mark.colour)
+        return
     pen = make_pen(mark.colour, mark.width)
     try:
-        if mark.kind == "marker":
-            pen.StartCap = pen.EndCap = Drawing2D.LineCap.Flat
-            pen.Color = Drawing.Color.FromArgb(MARKER_ALPHA, pen.Color)
-            for a, b in lines_of(mark.points):
-                g.DrawLine(pen, float(a[0]), float(a[1]), float(b[0]), float(b[1]))
-            return
+        pen.StartCap = pen.EndCap = Drawing2D.LineCap.Flat
+        pen.Color = Drawing.Color.FromArgb(MARKER_ALPHA, pen.Color)
+        for a, b in lines_of(mark.points):
+            g.DrawLine(pen, float(a[0]), float(a[1]), float(b[0]), float(b[1]))
+    finally:
+        pen.Dispose()
+
+
+def _draw_line(g: Any, mark: Mark, colour: str, edge: float = 0.0) -> None:
+    """A box, arrow or pen line in one colour, `edge` wider on every side."""
+    import System.Drawing as Drawing  # type: ignore
+    import System.Drawing.Drawing2D as Drawing2D  # type: ignore
+
+    pen = make_pen(colour, mark.width + 2 * edge)
+    try:
         if mark.kind == "rect":
             left, top, right, bottom = mark.rect
             g.DrawRectangle(pen, float(left), float(top), float(right - left), float(bottom - top))
@@ -468,17 +542,38 @@ def draw_vector(g: Any, mark: Mark) -> None:
             g.DrawLine(pen, float(a[0]), float(a[1]), float(end[0]), float(end[1]))
             if head:
                 path = Drawing2D.GraphicsPath()
-                brush = Drawing.SolidBrush(Drawing.ColorTranslator.FromHtml(mark.colour))
+                brush = Drawing.SolidBrush(Drawing.ColorTranslator.FromHtml(colour))
                 try:
                     for p, q in zip(head, head[1:] + head[:1]):
                         path.AddLine(float(p[0]), float(p[1]), float(q[0]), float(q[1]))
                     path.CloseFigure()
+                    if edge:
+                        pen.Width = 2 * edge
+                        g.DrawPath(pen, path)
                     g.FillPath(brush, path)
                 finally:
                     brush.Dispose()
                     path.Dispose()
     finally:
         pen.Dispose()
+
+
+def draw_pen_end(g: Any, line: Mark) -> Rect:
+    """The newest piece of a pen line, drawn on the line so far; returns what it touches.
+    Its edge would cover the end of the piece before, so the colour goes over that again."""
+    import System.Drawing.Drawing2D as Drawing2D  # type: ignore
+
+    g.SmoothingMode = Drawing2D.SmoothingMode.AntiAlias
+    edge = edge_width(line.width)
+    piece = replace(line, points=line.points[-2:])
+    first, far = len(line.points) - 2, 0.0
+    while first > 0 and far < line.width + 2 * edge:
+        far += math.dist(line.points[first], line.points[first - 1])
+        first -= 1
+    _draw_line(g, piece, "#%02X%02X%02X" % edge_of(line.colour), edge)
+    end = replace(line, points=line.points[first:])
+    _draw_line(g, end, line.colour)
+    return end.bounds()
 
 
 def draw_on_surface(surf: Any, mark: Mark, make_surface: Any) -> None:
