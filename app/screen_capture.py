@@ -295,7 +295,7 @@ QUESTIONS: tuple[tuple[str, str, str], ...] = (
 )
 TOOL_HINTS = {
     "rect": "方框　R", "arrow": "箭頭　A", "pen": "畫筆　P", "marker": "螢光筆　L", "number": "步驟編號　N",
-    "text": "文字　T", "mosaic": "馬賽克　M", "colour": "顏色　C", "delete": "刪除標註　Delete",
+    "text": "文字　T", "mosaic": "馬賽克　M", "spotlight": "聚光燈　S", "colour": "顏色　C", "delete": "刪除標註　Delete",
     "hide": "用馬賽克蓋住，可復原　H", "back": "返回　Esc",
     "smaller": "變小　[ 或滾輪", "larger": "變大　] 或滾輪", "style": "文字樣式：便籤、描邊、純文字　B", "again": "再放一個一樣的　Ctrl+D",
     "done": "完成編輯　Enter", "undo": "復原　Ctrl+Z", "redo": "重做　Ctrl+Y",
@@ -316,6 +316,7 @@ NOTE_HINT = "可以直接打這一步的說明，Enter 完成"
 TOOL_HINT_ON = {
     "text": "點圖片輸入文字，Enter 完成", "marker": "點一個詞或沿著文字拖曳，Alt 自由畫", "number": "點圖片放上下一個編號",
     "mosaic": "點一個詞或拖曳蓋住內容，Alt 自由畫",
+    "spotlight": "點一個詞或拖曳框出重點，其餘變暗，Alt 自由畫",
     "rect": "點一個詞或拖曳畫方框，Alt 自由畫，Shift 正方形", "arrow": "拖曳畫箭頭，Shift 對齊角度",
     "pen": "在圖片上拖曳畫線",
 }
@@ -596,6 +597,7 @@ class RegionPicker:
         self._bright: _Surface | None = None  # the screen as it was
         self._shown: _Surface | None = None  # ...with the marks
         self._dim: _Surface | None = None
+        self._undimmed: _Surface | None = None  # with the marks and nothing dimmed, while there is a spotlight
         self._hint: Card | None = None
         self._panel: Card | None = None
         self._hint_at: tuple[int, int] = (0, 0)
@@ -1076,6 +1078,8 @@ class RegionPicker:
                     return  # a click so far
                 self._drag = (what, start, box, "drawing")
                 self._aim_at([])
+                if live.kind == "spotlight":  # the rest dims at once
+                    self._redraw_marks()
             new = replace(live, points=[q]) if live.kind == "number" else self._drawn_to(live, start, q)
             if new != live:
                 self._live = new
@@ -1159,6 +1163,8 @@ class RegionPicker:
                         self._start_typing(p, self._marks.done[-1])
                     elif live.kind != "pen":  # its handles are out at once
                         self._choose(self._marks.done[-1])
+                elif live.kind == "spotlight":  # nothing is dimmed after all
+                    self._redraw_marks()
                 else:
                     self._invalidate(live.bounds())
             self._hover_at(p)
@@ -1352,7 +1358,7 @@ class RegionPicker:
                 return True
         command = {
             "R": "rect", "A": "arrow", "P": "pen", "L": "marker", "N": "number", "T": "text", "M": "mosaic",
-            "C": "colour", "B": "style", "H": "hide", "Delete": "delete", "Back": "delete",
+            "S": "spotlight", "C": "colour", "B": "style", "H": "hide", "Delete": "delete", "Back": "delete",
         }.get(key)
         if command:
             if self._offered(command):
@@ -1626,11 +1632,13 @@ class RegionPicker:
         self._aim = rects
 
     def _tool_width(self) -> float:
+        if self._tool == "spotlight":  # it has no line
+            return 0.0
         return self._px(MOSAIC_DIP if self._tool == "mosaic" else self._sizes[size_group(self._tool)])
 
     def _along(self, live: Mark, rect: Rect) -> Mark:
-        """A box or mosaic around `rect`. Tiles are as tall as the words: a line of large
-        ones would keep its shape in small tiles."""
+        """A box, mosaic or spotlight around `rect`. Tiles are as tall as the words: a
+        line of large ones would keep its shape in small tiles."""
         width = live.width
         if live.kind == "mosaic":
             width = max(self._tool_width(), snap.tallest(self._snap_lines(), rect))
@@ -1638,6 +1646,8 @@ class RegionPicker:
 
     def _pad(self, live: Mark) -> float:
         """The room between words and what goes around them."""
+        if live.kind == "spotlight":
+            return self._sc(4)
         return self._sc(2) if live.kind == "mosaic" else self._sc(3) + live.width / 2
 
     def _drawn_to(self, live: Mark, start: tuple[int, int], q: tuple[int, int]) -> Mark:
@@ -1691,22 +1701,44 @@ class RegionPicker:
     def _add_mark(self, mark: Mark, drawn: bool = False) -> None:
         assert self._shown is not None
         self._marks.add(mark)
-        if drawn:  # piece by piece so far: once more as a whole, as after an undo
+        # A pen line was drawn piece by piece so far: once more as a whole, as after an undo.
+        # With a spotlight every mark goes on both pictures.
+        if drawn or self._marks.dims:
             self._redraw_marks()
             return
         draw_on_surface(self._shown, mark, _Surface)
         self._after_marks()
 
     def _redraw_marks(self, but: Mark | None = None) -> None:
+        """All of them again, on the screen as it was. With a spotlight the picture is made
+        twice, on the dimmed screen and on the bright one, and the spotlights show the bright
+        one: only the screen dims, the other marks keep their colours."""
         assert self._shown is not None and self._bright is not None
-        _gdi32.BitBlt(self._shown.hdc, 0, 0, self._shown.w, self._shown.h, self._bright.hdc, 0, 0, SRCCOPY)
-        _gdi32.GdiFlush()
-        for mark in self._marks.done:
-            if mark is not but:
-                draw_on_surface(self._shown, mark, _Surface)
+        drawing = self._live is not None and self._live.kind == "spotlight"
+        if self._marks.dims or drawing:
+            assert self._dim is not None
+            if self._undimmed is None:
+                self._undimmed = _Surface(self._shown.w, self._shown.h)
+            self._draw_marks(self._undimmed, self._bright, but)
+            self._draw_marks(self._shown, self._dim, but)
+            for l, t, r, b in self._marks.spots(but):
+                _gdi32.BitBlt(self._shown.hdc, l, t, r - l, b - t, self._undimmed.hdc, l, t, SRCCOPY)
+            _gdi32.GdiFlush()
+        else:
+            if self._undimmed is not None:  # as large as the screen: not kept for nothing
+                self._undimmed.dispose()
+                self._undimmed = None
+            self._draw_marks(self._shown, self._bright, but)
         if not self._marks.has(self._chosen):
             self._chosen = None  # undone or deleted
         self._after_marks()
+
+    def _draw_marks(self, surf: _Surface, ground: _Surface, but: Mark | None) -> None:
+        _gdi32.BitBlt(surf.hdc, 0, 0, surf.w, surf.h, ground.hdc, 0, 0, SRCCOPY)
+        _gdi32.GdiFlush()
+        for mark in self._marks.done:
+            if mark is not but and mark.kind != "spotlight":
+                draw_on_surface(surf, mark, _Surface)
 
     def _after_marks(self) -> None:
         self._mark_words()
@@ -2022,14 +2054,7 @@ class RegionPicker:
             hdc = int(ptr.ToInt64())
             if self._ring:
                 _gdi32.SelectClipRgn(hdc, self._ring)  # only this is painted
-            _gdi32.BitBlt(hdc, x, y, w, h, self._dim.hdc, x, y, SRCCOPY)
-            if light is not None:
-                bx, by = max(x, light[0]), max(y, light[1])
-                bw, bh = min(x + w, light[2]) - bx, min(y + h, light[3]) - by
-                if bw > 0 and bh > 0:
-                    _gdi32.BitBlt(hdc, bx, by, bw, bh, self._shown.hdc, bx, by, SRCCOPY)
-            if live is not None and live.kind == "mosaic" and live.drawn():
-                draw_mosaic(hdc, self._shown.hdc, live.rect, live.width, _Surface)
+            self._paint_picture(hdc, (x, y, x + w, y + h), light)
         finally:
             if self._ring:
                 _gdi32.SelectClipRgn(hdc, None)
@@ -2047,7 +2072,7 @@ class RegionPicker:
         try:
             if box is not None:
                 moving = self._drag is not None and self._drag[0] == "shift"
-                if live is not None and live.kind != "mosaic" and (moving or live.kind != "pen"):
+                if live is not None and live.kind not in ("mosaic", "spotlight") and (moving or live.kind != "pen"):
                     state = g.Save()
                     g.SetClip(rect(box[0], box[1], box[2] - box[0], box[3] - box[1]), Drawing2D.CombineMode.Intersect)
                     draw_vector(g, live)
@@ -2093,6 +2118,29 @@ class RegionPicker:
                     one.show(int(ptr.ToInt64()), *place, scale, alpha, origin)
         finally:
             g.ReleaseHdc(ptr)
+
+    def _paint_picture(self, hdc: int, clip: Rect, light: Rect | None) -> None:
+        """The dimmed screen, the picture in `light`, and the mosaic or spotlight that is
+        being drawn or moved."""
+        assert self._dim is not None and self._shown is not None
+
+        def copy(surf: _Surface, part: Rect) -> None:
+            l, t = max(clip[0], part[0]), max(clip[1], part[1])
+            r, b = min(clip[2], part[2]), min(clip[3], part[3])
+            if l < r and t < b:
+                _gdi32.BitBlt(hdc, l, t, r - l, b - t, surf.hdc, l, t, SRCCOPY)
+
+        copy(self._dim, clip)
+        if light is not None:
+            copy(self._shown, light)
+        live = self._live
+        if live is None or not live.drawn():
+            return
+        if live.kind == "mosaic":
+            draw_mosaic(hdc, self._shown.hdc, live.rect, live.width, _Surface)
+        elif live.kind == "spotlight" and self._undimmed is not None and light is not None:
+            l, t, r, b = live.rect
+            copy(self._undimmed, (max(l, light[0]), max(t, light[1]), min(r, light[2]), min(b, light[3])))
 
     def _paint_frame(self, g: Any, box: Rect) -> None:
         """The handles of the chosen mark, or a dashed line around one without, and around
@@ -2689,8 +2737,8 @@ class RegionPicker:
         x = pad
         for tool in TOOLS:
             if not self._choosing:
-                put(x, 30, tool)
-            x += sc(30) + sc(2)
+                put(x, 28, tool)
+            x += sc(28) + sc(2)
         if self._choosing:
             for i, swatch in enumerate(COLOURS):
                 put(pad + i * sc(32), 30, swatch)
@@ -3235,7 +3283,13 @@ class RegionPicker:
             brush.Dispose()
             return
         pen = make_pen("#%02X%02X%02X" % ink, max(1.0, 1.35 * u))
-        if name == "number":
+        if name == "spotlight":  # a bright part, with the rest shaded
+            brush = Drawing.SolidBrush(Drawing.Color.FromArgb(110, *ink))
+            for l, t, r, b in ((-8, -7, 8, -3), (-8, 3, 8, 7), (-8, -3, -4, 3), (4, -3, 8, 3)):
+                g.FillRectangle(brush, float(cx + l * u), float(cy + t * u), float((r - l) * u), float((b - t) * u))
+            brush.Dispose()
+            g.DrawRectangle(pen, float(cx - 4 * u), float(cy - 3 * u), float(8 * u), float(6 * u))
+        elif name == "number":
             g.DrawEllipse(pen, float(cx - 8 * u - 0.5), float(cy - 8 * u - 0.5), float(16 * u), float(16 * u))
         elif name == "rect":
             g.DrawRectangle(pen, float(cx - 6 * u), float(cy - 5 * u), float(12 * u), float(10 * u))
@@ -3366,10 +3420,10 @@ class RegionPicker:
         form, self._form = self._form, None
         self._pump.stop()
         surfaces = (
-            self._bright, self._shown, self._dim, self._hint, self._panel, self._bar, self._ghost and self._ghost[0],
+            self._bright, self._shown, self._undimmed, self._dim, self._hint, self._panel, self._bar, self._ghost and self._ghost[0],
             self._spare, self._light, self._look, *self._pages.values(),
         )
-        self._bright = self._shown = self._dim = self._hint = self._panel = self._light = self._look = None
+        self._bright = self._shown = self._undimmed = self._dim = self._hint = self._panel = self._light = self._look = None
         self._reset()
         self._on_pick = self._on_cancel = None
         if form is not None:

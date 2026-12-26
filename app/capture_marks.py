@@ -16,11 +16,11 @@ from selection_tooltip import SRCCOPY, _gdi32, hex_rgb, mix_rgb
 Rect = tuple[int, int, int, int]
 Point = tuple[int, int]
 
-TOOLS = ("rect", "arrow", "pen", "marker", "number", "text", "mosaic")
+TOOLS = ("rect", "arrow", "pen", "marker", "number", "text", "mosaic", "spotlight")
 COLOURS = ("#E0555A", "#EEC04A", "#3FA877", "#5285D6", "#FFFFFF", "#1F2937")
 STROKES_DIP = (1, 2, 3, 4, 5, 6, 8, 10, 12)
-# The sizes − and + go through (mosaic has one of its own): how thick a line is, how high a
-# text or a highlighter, how far across a number.
+# The sizes − and + go through (mosaic has one of its own, a spotlight none): how thick a
+# line is, how high a text or a highlighter, how far across a number.
 SIZES_DIP: dict[str, tuple[int, ...]] = {
     "rect": STROKES_DIP, "arrow": STROKES_DIP, "pen": STROKES_DIP,
     "marker": (8, 10, 12, 14, 18, 22, 26, 32, 40, 48, 64),
@@ -88,7 +88,7 @@ class Mark:
             xs, ys = [p[0] for p in self.points], [p[1] for p in self.points]
             return max(max(xs) - min(xs), max(ys) - min(ys)) >= least
         left, top, right, bottom = self.rect
-        if self.kind == "mosaic":
+        if self.kind in ("mosaic", "spotlight"):
             return right - left >= least and bottom - top >= least
         return max(right - left, bottom - top) >= least
 
@@ -113,7 +113,7 @@ class Mark:
         corner, for its size."""
         if self.kind == "text":
             return {"se": self.label()[2:]}
-        if self.kind in ("rect", "mosaic"):
+        if self.kind in ("rect", "mosaic", "spotlight"):
             l, t, r, b = self.rect
             return {"nw": (l, t), "ne": (r, t), "se": (r, b), "sw": (l, b)}
         if self.kind == "arrow" or (self.kind == "marker" and len(self.points) == 2):
@@ -141,7 +141,7 @@ class Mark:
         if self.note:
             (x, y), d, (l, t, r, b) = self.points[0], math.ceil(self.width / 2), self.label()
             return min(l, x - d), min(t, y - d), max(r, x + d), max(b, y + d)
-        if self.kind == "mosaic":
+        if self.kind in ("mosaic", "spotlight"):
             return self.rect
         points: list[tuple[float, float]] = list(self.points)
         half = self.width / 2
@@ -158,9 +158,9 @@ class Mark:
         )
 
     def hit(self, p: Point, reach: float) -> bool:
-        """Whether `p` is on the mark: on the line of a box, anywhere in a text, number or
-        mosaic. What a box goes around stays free to click."""
-        if self.kind in ("text", "mosaic", "number"):
+        """Whether `p` is on the mark: on the line of a box, anywhere in a text, number,
+        mosaic or spotlight. What a box goes around stays free to click."""
+        if self.kind in ("text", "mosaic", "spotlight", "number"):
             l, t, r, b = self.outline()
             return l <= p[0] <= r and t <= p[1] <= b
         near = self.width / 2 + reach
@@ -299,8 +299,10 @@ class Marks:
         return any(m is mark for m in self.done)
 
     def at(self, p: Point, reach: float) -> Mark | None:
-        """The topmost mark at `p`."""
-        return next((m for m in reversed(self.done) if m.hit(p, reach)), None)
+        """The topmost mark at `p`. Spotlights lie under all others, whenever they were made."""
+        spots = [m for m in self.done if m.kind == "spotlight"]
+        order = [*spots, *(m for m in self.done if m.kind != "spotlight")]
+        return next((m for m in reversed(order) if m.hit(p, reach)), None)
 
     @property
     def can_undo(self) -> bool:
@@ -327,6 +329,15 @@ class Marks:
     def hidden(self) -> list[Rect]:
         """What mosaic covers: words there are not read, spoken or copied."""
         return [m.rect for m in self.done if m.kind == "mosaic"]
+
+    def spots(self, but: Mark | None = None) -> list[Rect]:
+        """What the spotlights leave bright, without the one that is being moved."""
+        return [m.rect for m in self.done if m.kind == "spotlight" and m is not but]
+
+    @property
+    def dims(self) -> bool:
+        """Whether a spotlight dims the rest of the picture."""
+        return any(m.kind == "spotlight" for m in self.done)
 
 
 def arrow_shape(a: Point, b: Point, width: float) -> tuple[tuple[float, float], list[tuple[float, float]]]:
@@ -489,7 +500,7 @@ def is_dark(colour: str) -> bool:
 
 
 def draw_vector(g: Any, mark: Mark) -> None:
-    """Every kind of mark but mosaic, on a GDI+ Graphics."""
+    """Every kind of mark but mosaic and spotlight, on a GDI+ Graphics."""
     import System.Drawing as Drawing  # type: ignore
     import System.Drawing.Drawing2D as Drawing2D  # type: ignore
 
@@ -577,6 +588,8 @@ def draw_pen_end(g: Any, line: Mark) -> Rect:
 
 
 def draw_on_surface(surf: Any, mark: Mark, make_surface: Any) -> None:
+    """Every kind but a spotlight: it is no drawing but which parts stay bright
+    (RegionPicker._redraw_marks)."""
     if mark.kind == "mosaic":
         surf.flush()
         draw_mosaic(surf.hdc, surf.hdc, mark.rect, mark.width, make_surface)
