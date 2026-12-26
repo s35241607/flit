@@ -75,7 +75,7 @@ import { detectSoftwareRendering, graphicsCap, markSlowFrames } from './utils/gp
 import { FramePacer } from './utils/framePacing'
 import { conversationToMarkdown, exportFileName, type ExportTurn } from './utils/conversationMarkdown'
 import { composerTextOrigin, planSendFlight } from './utils/sendFlight'
-import { parseTranslation } from './utils/translationParser'
+import { parseTranslation, pasteTerm } from './utils/translationParser'
 import { stopSpeaking, toggleSpeak } from './utils/tts'
 import { installTooltips, releaseTooltip } from './utils/tooltip'
 import { DEFAULT_SELECTION_ACTIONS, DEFAULT_WEB_SHORTCUTS } from './utils/webShortcuts'
@@ -1672,7 +1672,8 @@ async function handleStop() {
   streamingByPreset[pid] = false
 }
 
-function getLatestAssistantReply(): { msg: ChatMessage; primaryText: string; lang: string } | null {
+/** `spoken`: what 朗讀 says when that is not the text to copy (a word and its meaning). */
+function getLatestAssistantReply(): { msg: ChatMessage; primaryText: string; lang: string; spoken?: string } | null {
   flushDeltas() // copy / speak / paste act on the whole reply, even while it types out
   const list = currentMessages.value
   for (let i = list.length - 1; i >= 0; i--) {
@@ -1680,6 +1681,9 @@ function getLatestAssistantReply(): { msg: ChatMessage; primaryText: string; lan
     if (m.role === 'assistant' && !m.streaming && !m.error && m.content) {
       const parsed = parseTranslation(m.content)
       if (parsed.structured) {
+        if (parsed.word) {
+          return { msg: m, primaryText: pasteTerm(parsed.word), lang: parsed.word.lang, spoken: parsed.word.word }
+        }
         if (parsed.main) {
           return { msg: m, primaryText: parsed.main.text, lang: parsed.main.lang }
         }
@@ -1706,7 +1710,7 @@ async function copyLatestReply() {
 function speakLatestReply() {
   const latest = getLatestAssistantReply()
   if (!latest) return
-  toggleSpeak(`${latest.msg.id}:shortcut`, latest.primaryText, latest.lang, false)
+  toggleSpeak(`${latest.msg.id}:shortcut`, latest.spoken ?? latest.primaryText, latest.lang, false)
 }
 
 // Streamed deltas queue per message and are shown at most ~30 times a second, so a long
@@ -1818,7 +1822,9 @@ function finishTurn(pid: string, target: ChatMessage, payload: StreamEventPayloa
   // Auto-speak word translations only (single words / phrases, never long paragraphs)
   if (pid === 'translate' && settings.value.autoSpeakWord && pid === activePreset.value.id) {
     const parsed = parseTranslation(target.content)
-    if (parsed.structured && !parsed.main && parsed.items.length > 0) {
+    if (parsed.word) {
+      toggleSpeak(`${target.id}:word:norm`, parsed.word.word, parsed.word.lang, false)
+    } else if (parsed.structured && !parsed.main && parsed.items.length > 0) {
       const first = parsed.items[0]
       toggleSpeak(`${target.id}:item-0:norm`, first.text, first.lang, false)
     }
@@ -3103,6 +3109,8 @@ onUnmounted(() => {
           @preview-image="openImagePreview"
           @regenerate="handleRegenerate"
           @edit="handleEditMessage"
+          :can-lookup="!streamingByPreset[activePreset.id]"
+          @lookup="(word) => handleSend(word)"
           @open-url="openMarkdownLink"
           @save-table="saveTableCsv"
           @save-code="saveCode"

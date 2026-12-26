@@ -109,6 +109,7 @@ from selection_tooltip import (
 )
 from speech_player import SpeechPlayer
 from storage import (
+    ACTION_TRANSLATE_PROMPT,
     export_payload,
     importable_settings,
     keep_local_preset_fields,
@@ -131,6 +132,7 @@ from window_switcher import (
     move_to_monitor_at,
     prepare_activation,
 )
+from word_card import WORD_SYSTEM_PROMPT, looks_like_word, parse_word, word_prompt
 
 # Rotating: the log records every show / hide / blur and used to grow without bound.
 logging.basicConfig(
@@ -395,16 +397,22 @@ def _save_picture(picture: Any, path: Path) -> tuple[bool, str]:
     return True, "已儲存圖片"
 
 
-def _speech_parts(text: str) -> list[tuple[str, str]]:
+def _speech_parts(text: str, lang: str = "") -> list[tuple[str, str]]:
     from tts_engine import speech_parts  # see FlitApp._warm_tts
 
-    return speech_parts(text)
+    return speech_parts(text, lang)
 
 
-def _synthesize(text: str, voice: str) -> bytes:
-    from tts_engine import synthesize_part
+def _synthesize(text: str, voice: str, slow: bool = False) -> bytes:
+    from tts_engine import SLOW_RATE, synthesize_part
 
-    return synthesize_part(text, voice)
+    return synthesize_part(text, voice, SLOW_RATE if slow else "+0%")
+
+
+def _translates_by_default(action: dict[str, Any]) -> bool:
+    """The 翻譯 action as Flit ships it (its instruction not rewritten by the user)."""
+    prompt = str(action.get("prompt") or "").strip()
+    return action.get("id") == "act-translate" and prompt in ("", ACTION_TRANSLATE_PROMPT)
 
 
 def _monitor_point(anchor: dict[str, int]) -> tuple[int, int]:
@@ -2240,8 +2248,13 @@ class FlitApp:
                 )
 
             in_place = self._selection_in_place
+            # A word by itself is looked up like in a dictionary, unless the user wrote
+            # their own translation instruction.
+            as_word = not in_place and _translates_by_default(action) and looks_like_word(text)
 
-            if in_place:
+            if as_word:
+                direct_prompt, system_prompt = word_prompt(text), WORD_SYSTEM_PROMPT
+            elif in_place:
                 direct_prompt = (
                     "你正在執行原地文字替換功能。"
                     "請嚴格只輸出「可直接替換原文字的最終純文字結果」，"
@@ -2271,7 +2284,7 @@ class FlitApp:
             self._inline_cancel = cancel_ev
 
             # Shown in the toolbar: the result card itself waits for the answer.
-            self.selection_tooltip.show_busy(action_name, card=not in_place)
+            self.selection_tooltip.show_busy(action_name, card=not in_place, word=as_word)
             t_action = time.perf_counter()
             timing: dict[str, float] = {}
             streamed: list[str] = []
@@ -2289,7 +2302,17 @@ class FlitApp:
                 # Only what the final result keeps is shown (no [MAIN]/[ITEM] tags, no
                 # note after them), so the card never shrinks when the answer ends.
                 if not in_place and now - last_push[0] >= 0.08:
-                    partial = preview_result("".join(streamed))
+                    raw = "".join(streamed)
+                    card = parse_word(raw) if as_word else None
+                    if card is not None:
+                        if card.plain() != last_shown[0]:
+                            last_push[0] = now
+                            last_shown[0] = card.plain()
+                            self.selection_tooltip.show_result(action_name, card.paste_text, streaming=True, word=card)
+                        return
+                    if as_word and not raw.lstrip().upper().startswith("[MAIN"):
+                        return  # the first line of the entry is still coming
+                    partial = preview_result(raw)
                     if partial and partial != last_shown[0]:
                         last_push[0] = now
                         last_shown[0] = partial
@@ -2312,13 +2335,16 @@ class FlitApp:
                 if err:  # logged by the bridge
                     self.selection_tooltip.show_error(err)
                     return
-                cleaned = clean_result(resp_text)
+                card = parse_word(resp_text) if as_word else None
+                cleaned = card.paste_text if card is not None else clean_result(resp_text)
+                if card is not None and card.word and not cleaned:
+                    cleaned = card.word  # an entry without a meaning: still worth showing
                 if not cleaned:
                     self.selection_tooltip.show_error("模型未回傳可替換的文字")
                     return
                 if not in_place:
                     log.info("inline result [%s] shown in tooltip (chars=%d)", action_name, len(cleaned))
-                    self.selection_tooltip.show_result(action_name, cleaned, elapsed=elapsed)
+                    self.selection_tooltip.show_result(action_name, cleaned, elapsed=elapsed, word=card)
                     return
                 if target_hwnd and input_blocked(target_hwnd):
                     copy_to_clipboard(cleaned, private=True)
@@ -2401,9 +2427,12 @@ class FlitApp:
 
     # --- speech and a boxed part of the screen (toolbar) ----------------------------------
 
-    def _on_tooltip_speak(self, kind: str, text: str) -> None:
+    def _on_tooltip_speak(self, kind: str, text: str, lang: str = "") -> None:
         self.speech.speak(
-            text, lambda error: self.selection_tooltip.speech_ended(kind, failed=error is not None)
+            text,
+            lambda error: self.selection_tooltip.speech_ended(kind, failed=error is not None),
+            lang=lang,
+            slow=kind == "speak_slow",
         )
 
     def _on_tooltip_hidden(self) -> None:

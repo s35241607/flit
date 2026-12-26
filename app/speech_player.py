@@ -51,13 +51,14 @@ def play_file(path: Path, stop: threading.Event, volume: int | None = None) -> N
 class SpeechPlayer:
     """`plan(text)` cuts a text into (part, voice); `synthesize(part, voice)` makes the MP3
     of one. The first part plays as soon as it is there, while the next ones are made: a
-    page of Chinese takes most of a minute as one clip."""
+    page of Chinese takes most of a minute as one clip. A known language and slow speech
+    are passed on to them (`lang`, `slow`)."""
 
     def __init__(
         self,
         scratch_dir: Callable[[], Path],
-        plan: Callable[[str], list[tuple[str, str]]],
-        synthesize: Callable[[str, str], bytes],
+        plan: Callable[..., list[tuple[str, str]]],
+        synthesize: Callable[..., bytes],
         play: Callable[[Path, threading.Event], None] = play_file,
     ) -> None:
         self._scratch_dir = scratch_dir
@@ -73,13 +74,13 @@ class SpeechPlayer:
         if stop is not None:
             stop.set()
 
-    def _make(self, part: tuple[str, str]) -> Callable[[], bytes]:
+    def _make(self, part: tuple[str, str], slow: bool = False) -> Callable[[], bytes]:
         """Start making a part; the result waits for it, or raises what went wrong."""
         made: dict[str, Any] = {}
 
         def _run() -> None:
             try:
-                made["audio"] = self._synthesize(*part)
+                made["audio"] = self._synthesize(*part, slow=True) if slow else self._synthesize(*part)
             except Exception as exc:
                 made["error"] = exc
 
@@ -94,7 +95,9 @@ class SpeechPlayer:
 
         return _result
 
-    def speak(self, text: str, on_end: Callable[[str | None], None]) -> None:
+    def speak(
+        self, text: str, on_end: Callable[[str | None], None], lang: str = "", slow: bool = False
+    ) -> None:
         """Replace whatever is playing with `text`. `on_end(error)` is called when it has
         ended or failed, not when it was stopped or replaced."""
         stop = threading.Event()
@@ -107,11 +110,11 @@ class SpeechPlayer:
             error: str | None = None
             t0, first, heard = time.perf_counter(), 0.0, 0
             try:
-                parts = self._plan(text)
+                parts = self._plan(text, lang) if lang else self._plan(text)
                 coming: deque[Callable[[], bytes]] = deque()
                 for i in range(len(parts)):
                     while len(coming) < 1 + AHEAD and i + len(coming) < len(parts):
-                        coming.append(self._make(parts[i + len(coming)]))
+                        coming.append(self._make(parts[i + len(coming)], slow))
                     audio = coming.popleft()()
                     if stop.is_set():
                         return

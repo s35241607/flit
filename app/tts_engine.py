@@ -72,6 +72,7 @@ def detect_lang(text: str, hint: str = "") -> str:
 # How much is made at a time: little at first, so speech starts soon (a voice needs about
 # a second for these, and three quarters of a minute for a page of Chinese).
 PART_CHARS = (40, 120, 260)
+SLOW_RATE = "-25%"  # 0.75x
 _ASIAN_RE = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]")
 _SAYABLE_RE = re.compile(r"[^\W_]")
 # Text without any end is cut at a space, else anywhere.
@@ -213,7 +214,7 @@ def speech_clip(text: str, lang_hint: str = "", slow: bool = False, index: int =
     if not 0 <= index < len(parts):
         return {"ok": False, "error": "沒有可朗讀的文字"}
     try:
-        audio = synthesize_part(*parts[index], "-25%" if slow else "+0%")
+        audio = synthesize_part(*parts[index], SLOW_RATE if slow else "+0%")
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
     url = "data:audio/mpeg;base64," + base64.b64encode(audio).decode("ascii") if audio else ""

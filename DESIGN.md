@@ -169,7 +169,7 @@ How to check: at full motion, press each control and sample `getBoundingClientRe
 - A block still being written has line numbers only: no save, no fold.
 
 ### Reply Components (Settings)
-- Settings › 對話分頁 explains, under the System Prompt, which replies become components and what a reply must contain for each (`settings/PromptComponents.vue`, `utils/outputComponents.ts`): 表格 (a GFM table), 程式碼區塊 (a ``` block with its language), 譯文卡 (`[MAIN lang=…]…[/MAIN]`, `[ALT …]`, `[ITEM …]`, in any preset) and 連結 (`[名稱](https://…)`). The explanation opens from `哪些回覆會變成元件？`; each entry shows the syntax as plain mono text and what Flit makes of it.
+- Settings › 對話分頁 explains, under the System Prompt, which replies become components and what a reply must contain for each (`settings/PromptComponents.vue`, `utils/outputComponents.ts`): 表格 (a GFM table), 程式碼區塊 (a ``` block with its language), 譯文卡 (`[MAIN lang=…]…[/MAIN]`, `[ALT …]`, `[ITEM …]`, `[WORD …]`, in any preset) and 連結 (`[名稱](https://…)`). The explanation opens from `哪些回覆會變成元件？`; each entry shows the syntax as plain mono text and what Flit makes of it.
 - `回覆元件` chips add or remove one fixed line asking for that component at the end of the prompt (`+` off, accent with a check when the line is there). A prompt that already asks for it its own way (the translate preset's `[MAIN]` rules) shows the chip dashed with a check; a click then still adds the standard line. Search steps and approval cards come from the preset's switches and need nothing in the prompt.
 
 ### Approval Cards (操作電腦)
@@ -208,8 +208,17 @@ How to check: at full motion, press each control and sample `getBoundingClientRe
 - **Nothing jumps**: what an action opens (result card, busy card, toast) stands exactly where the panel was: the same middle, and the edge that faced the box stays. Unfolding keeps that edge too.
 - An action closes the picker and opens the result card; `換動作` there offers the same ones and the questions. `解釋畫面` and `抓重點` are short plain text and are answered in the card; `整理成表格` is sent at once in the main window, where a table can be sorted and exported (behind a reply still being written it waits in the composer). `在主視窗繼續` on the first two brings the picture in place of the text read in it. `自己輸入…` opens the main window with the picture attached and the composer focused, and sends nothing by itself.
 
+### Word Card
+- A single word or short phrase is answered with a dictionary entry, in the toolbar (`selection_tooltip._lay_out_word`) and in the 翻譯 preset (`WordCard.vue`): word (`18px`) with its sound, `朗讀` and `0.75x`; the meanings behind their part of speech (said once when it repeats); then, between hairlines, `例句`, `同義`, `反義`, `詞形`, `用法` with a muted label column. A field without content has no row. A sentence is never drawn this way.
+- The rows are read tag by tag, so while the answer streams the meaning comes first and the card only grows downwards. The toolbar's `480px` stays.
+- A Chinese word lists two or three translations with their difference; one of them opens its entry.
+- The words are chips that look themselves up, not while an answer is being written. In the toolbar the entry takes the place of the last one, the body keeps its height until the new one is there, and `返回` (`Backspace`) goes back one; in the main window it is the next question.
+- `複製` and `貼回` take one translation (the first of the first meaning), never the card. The card says `AI 產生`: no dictionary stands behind it.
+- The toolbar's card is seen whole: it may cover the selection when neither side has the room, and only on a screen too low for it are its last rows left out.
+
 ### Toolbar Speech
-- The result card has `朗讀` in the header (the result; `S`) and `朗讀原文` in the footer. While a clip is made or played its button reads `停止`; when it fails, `失敗` for `2` s. The button keeps the width of its resting label. Closing the card stops the sound.
+- The action bar has `朗讀` (`S`) after the actions: it reads the selected text itself, asks no model, and the bar stays as it is. An action, another selection or closing the bar stops it. A capture's bar has its own `朗讀` instead.
+- The result card has `朗讀` in the header (the result; `S`; a word's entry has it beside the word) and `朗讀原文` in the footer. While a clip is made or played its button reads `停止`; when it fails, `失敗` for `2` s. The button keeps the width of its resting label. Closing the card stops the sound.
 
 ### Chat Scrolling
 - **The question stays at the top** (like Claude): sending a message (or switching preset, or reopening a conversation) goes to the bottom, which puts the latest question at the top of the canvas (`REPLY_TOP_GAP`, clear of the edge fade), its reply growing down from under it. The last message has a min-height (`fitTurnFloor`) that leaves the room a short reply does not fill; a floor rather than a spacer, so folding steps or a bar going away does not shrink the canvas and move the question. It is refitted when the canvas changes size.
@@ -245,7 +254,7 @@ How to check: at full motion, press each control and sample `getBoundingClientRe
 - **Accessibility**: the bubble is `aria-hidden`; an icon-only button whose only name was its title gets that text as its `aria-label` while the title is lifted, so screen readers keep the name.
 
 ### Speaking a Translation
-- A translation reply (`[MAIN]` / `[ITEM]`, `parseTranslation().structured`) can be heard in both directions: the reply's own speakers read the translation, and the user's message above it gets a speaker and `0.75x` beside the bubble (`朗讀原文`, always visible, not only on hover). The voice follows the text's own script, so the source is read in its language. A message whose reply failed, is still streaming or is not a translation has no speaker.
+- A translation reply (`[MAIN]` / `[ITEM]` / `[WORD]`, `parseTranslation().structured`) can be heard in both directions: the reply's own speakers read the translation, and the user's message above it gets a speaker and `0.75x` beside the bubble (`朗讀原文`, always visible, not only on hover). The voice follows the text's own script, so the source is read in its language. A message whose reply failed, is still streaming or is not a translation has no speaker.
 
 ### Keyboard & Layered Escape Hierarchy
 - `Esc` dismisses strictly one layer at a time:

@@ -92,7 +92,7 @@ export const DEFAULT_SELECTION_ACTIONS: SelectionAction[] = [
     presetId: 'translate',
     outputMode: 'replace',
     prompt:
-      '請自動判斷原文語言並翻譯：若原文主要為中文，翻譯成自然道地的英文；若為其他語言，翻譯成自然流暢的繁體中文（台灣用語）。若是單字或短片語，請使用 [ITEM lang=譯文語言]...[/ITEM] — 說明；若是完整句子或段落，請使用 [MAIN lang=譯文語言]...[/MAIN] 輸出主要譯文（lang 為 en-US 或 zh-TW），不要加上多餘前言。',
+      '請自動判斷原文語言並翻譯：若原文主要為中文，翻譯成自然道地的英文；若為其他語言，翻譯成自然流暢的繁體中文（台灣用語）。只輸出翻譯結果，不要加上多餘前言。',
   },
   {
     id: 'act-polish-zh',

@@ -67,7 +67,7 @@ def _bare_tooltip() -> tuple[selection_tooltip.FloatingSelectionTooltip, list, l
     queue: list = []
     rendered: list = []
     tip._post = lambda fn, what: queue.append(fn) or True  # type: ignore[method-assign]
-    tip._show_result_on_ui_thread = lambda t, r, s, e: rendered.append((r, s))  # type: ignore[method-assign]
+    tip._show_result_on_ui_thread = lambda t, r, s, e, word=None: rendered.append((r, s))  # type: ignore[method-assign]
     return tip, queue, rendered
 
 

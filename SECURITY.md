@@ -13,7 +13,7 @@
    - Claude Code: `claude -p` with stream-json; Codex: `codex exec --json --ephemeral`.
    - Claude API and Gemini API: the official HTTPS APIs with your own key.
    - Flit does not inspect another program's memory, extract cookies or tokens, or call undocumented endpoints of an AI engine. Every engine process is started without a console window and never through a shell.
-   - Speech is the exception: 朗讀 sends the text to the online voices of Microsoft Edge through the open-source
+   - Speech is the exception: 朗讀 (also the one on the selection toolbar, which reads the selected text itself) sends the text to the online voices of Microsoft Edge through the open-source
      `edge-tts` package. It needs no account, but it is not an interface Microsoft documents for other programs, so
      it can stop working. When it fails in the main window, Windows' or WebView2's own voice reads instead.
 

@@ -5,8 +5,22 @@ export interface TranslationEntry {
   note: string
 }
 
+/** A word's dictionary entry, as app/word_card.py asks for it: one tag a line. */
+export interface WordEntry {
+  word: string
+  lang: string
+  sound: string
+  means: { text: string; pos: string }[]
+  examples: { text: string; translation: string }[]
+  synonyms: string[]
+  antonyms: string[]
+  forms: { word: string; note: string }[]
+  usage: string
+}
+
 export interface ParsedTranslation {
   structured: boolean
+  word: WordEntry | null
   main: TranslationEntry | null
   alts: TranslationEntry[]
   items: TranslationEntry[]
@@ -22,8 +36,72 @@ const TAG_LINE_RE = new RegExp(
 
 const STRIP_OPEN_RE = new RegExp(String.raw`\[(MAIN|ALT|ITEM)${LANG_ATTR}\]`, 'gi')
 
+const WORD_TAGS = 'WORD|MEAN|EX|SYN|ANT|FORM|USE'
+// The same lines as app/word_card.py `_LINE`.
+const WORD_LINE_RE = new RegExp(
+  String.raw`^[ \t]*\[(${WORD_TAGS})${LANG_ATTR}\](.*?)\[\/\1\][ \t]*(?:[—–:\-]+[ \t]*(.*))?$`,
+  'i'
+)
+const WORD_LABELS: Record<string, string> = { EX: '例句：', SYN: '同義：', ANT: '反義：', FORM: '詞形：', USE: '用法：' }
+
+/** The text of a reply without its tags; a word entry's rows are named instead. */
 export function stripStreamingTags(raw: string): string {
-  return raw.replace(STRIP_OPEN_RE, '').replace(/\[\/(MAIN|ALT|ITEM)\]/gi, '')
+  return raw
+    .replace(STRIP_OPEN_RE, '')
+    .replace(/\[\/(MAIN|ALT|ITEM)\]/gi, '')
+    .replace(
+      new RegExp(String.raw`^([ \t]*)\[(${WORD_TAGS})${LANG_ATTR}\]`, 'gim'),
+      (_m, indent: string, tag: string) => indent + (WORD_LABELS[tag.toUpperCase()] ?? '')
+    )
+    .replace(new RegExp(String.raw`\[\/(${WORD_TAGS})\]`, 'gi'), '')
+}
+
+function wordList(text: string): string[] {
+  const words = text.split(/[、,，;；]/).map((w) => w.trim())
+  return [...new Set(words.filter(Boolean))].slice(0, 4)
+}
+
+/** A dictionary entry in a reply, as far as it has arrived, and the lines outside it. */
+export function parseWord(raw: string): { entry: WordEntry; notes: string } | null {
+  if (!raw || raw.length > 20000 || !/\[\/WORD\]/i.test(raw)) return null
+  const lines = raw.replace(/\r\n/g, '\n').split('\n')
+  const masked = maskCode(lines.join('\n')).split('\n')
+  const entry: WordEntry = {
+    word: '', lang: '', sound: '', means: [], examples: [], synonyms: [], antonyms: [], forms: [], usage: '',
+  }
+  const rest: string[] = []
+  lines.forEach((line, i) => {
+    const m = masked[i].trim() ? WORD_LINE_RE.exec(line) : null
+    if (!m) {
+      if (!new RegExp(String.raw`^\s*\[\/?[A-Z]*(?:\s[^\]]*)?(?:\]|$)`).test(line)) rest.push(line)
+      return
+    }
+    const tag = m[1].toUpperCase()
+    const text = m[5].trim()
+    const note = (m[6] || '').trim()
+    if (!hasWords(text) || /^(?:無|None|N\/A)$/.test(text)) return
+    if (tag === 'WORD' && !entry.word) {
+      entry.word = text
+      entry.lang = m[2] || m[3] || m[4] || ''
+      entry.sound = note
+    } else if (tag === 'MEAN' && entry.means.length < 3) entry.means.push({ text, pos: note })
+    else if (tag === 'EX' && entry.examples.length < 2) entry.examples.push({ text, translation: note })
+    else if (tag === 'SYN' && !entry.synonyms.length) entry.synonyms = wordList(text)
+    else if (tag === 'ANT' && !entry.antonyms.length) entry.antonyms = wordList(text)
+    else if (tag === 'FORM' && !entry.forms.length) {
+      entry.forms = wordList(text).map((w) => {
+        const f = /^(.*?)\s*[（(]([^）)]*)[）)]$/.exec(w)
+        return f ? { word: f[1].trim(), note: f[2].trim() } : { word: w, note: '' }
+      })
+    } else if (tag === 'USE' && !entry.usage) entry.usage = text
+  })
+  return entry.word ? { entry, notes: rest.join('\n').trim() } : null
+}
+
+/** What 複製 and 貼回 take from an entry: one translation, never the whole card. */
+export function pasteTerm(entry: WordEntry): string {
+  const first = entry.means[0]?.text ?? ''
+  return first.replace(/[（(][^）)]*[）)]/g, '').split(/[、,，;；]/)[0].trim() || first || entry.word
 }
 
 /** Text with at least one letter or digit (any script). */
@@ -47,11 +125,14 @@ function maskCode(text: string): string {
 export function parseTranslation(raw: string): ParsedTranslation {
   const result: ParsedTranslation = {
     structured: false,
+    word: null,
     main: null,
     alts: [],
     items: [],
     notes: '',
   }
+  const word = parseWord(raw)
+  if (word) return { ...result, structured: true, word: word.entry, notes: word.notes }
   // Every structured form needs a closing tag; requiring one (and capping the size)
   // keeps the lazy back-referencing regex below from going quadratic on a long reply
   // full of unclosed openers.

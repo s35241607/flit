@@ -1,5 +1,60 @@
 import { describe, expect, it } from 'vitest'
-import { parseTranslation, stripStreamingTags } from '../translationParser'
+import { parseTranslation, parseWord, pasteTerm, stripStreamingTags } from '../translationParser'
+
+const WORD = `[WORD lang=en-US]arrogant[/WORD] — /ˈærəɡənt/
+[MEAN]傲慢的、自大的[/MEAN] — 形容詞
+[EX]He was too arrogant to listen.[/EX] — 他太傲慢，聽不進別人的話。
+[SYN]haughty、conceited, haughty[/SYN]
+[ANT]humble、modest[/ANT]
+[FORM]arrogance（名詞）、arrogantly (副詞)[/FORM]
+[USE]語氣負面；想說有自信用 confident。[/USE]`
+
+describe('word entries', () => {
+  it('reads every field, as word_card.py does', () => {
+    const res = parseTranslation(WORD)
+    expect(res.structured).toBe(true)
+    expect(res.notes).toBe('')
+    expect(res.word).toEqual({
+      word: 'arrogant',
+      lang: 'en-US',
+      sound: '/ˈærəɡənt/',
+      means: [{ text: '傲慢的、自大的', pos: '形容詞' }],
+      examples: [{ text: 'He was too arrogant to listen.', translation: '他太傲慢，聽不進別人的話。' }],
+      synonyms: ['haughty', 'conceited'],
+      antonyms: ['humble', 'modest'],
+      forms: [{ word: 'arrogance', note: '名詞' }, { word: 'arrogantly', note: '副詞' }],
+      usage: '語氣負面；想說有自信用 confident。',
+    })
+    expect(pasteTerm(res.word!)).toBe('傲慢的')
+  })
+
+  it('only grows while it streams and never shows a tag', () => {
+    let rows = 0
+    for (let end = 0; end <= WORD.length; end++) {
+      const got = parseWord(WORD.slice(0, end))
+      if (!got) continue
+      expect(JSON.stringify(got)).not.toContain('[/')
+      expect(got.notes).toBe('')
+      const e = got.entry
+      const now = e.means.length + e.examples.length + e.synonyms.length + e.antonyms.length + e.forms.length
+      expect(now).toBeGreaterThanOrEqual(rows)
+      rows = now
+    }
+    expect(rows).toBe(8)
+  })
+
+  it('leaves an entry inside a code block, and other replies, alone', () => {
+    expect(parseWord('```\n' + WORD + '\n```')).toBeNull()
+    expect(parseWord('[WORD]...[/WORD]')).toBeNull()
+    expect(parseTranslation('[ITEM lang=en-US]pride[/ITEM] — 名詞').word).toBeNull()
+  })
+
+  it('names the rows in an export', () => {
+    const text = stripStreamingTags(WORD)
+    expect(text).not.toMatch(/\[\/?[A-Z]/)
+    expect(text).toContain('同義：haughty、conceited')
+  })
+})
 
 describe('parseTranslation', () => {
   it('parses a main translation with notes', () => {

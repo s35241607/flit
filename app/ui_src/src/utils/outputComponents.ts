@@ -42,12 +42,12 @@ export const OUTPUT_COMPONENTS: OutputComponent[] = [
     id: 'card',
     name: '譯文卡',
     syntax:
-      '[MAIN lang=en-US]主要內容[/MAIN]\n[ALT lang=en-US]另一種說法[/ALT] — 語氣說明\n[ITEM lang=en-US]單字[/ITEM] — 詞性與說明',
+      '[MAIN lang=en-US]主要內容[/MAIN]\n[ALT lang=en-US]另一種說法[/ALT] — 語氣說明\n[ITEM lang=en-US]單字[/ITEM] — 詞性與說明\n[WORD lang=en-US]單字[/WORD] — 音標（字典卡，下接 [MEAN]、[EX]、[SYN]、[ANT]、[FORM]、[USE] 各一行）',
     result:
       '主要內容以大字卡片顯示，可朗讀、慢速朗讀、貼回原視窗、複製；標記外的文字變成補充。任何主題都適用，例如回信、改寫文案。',
     snippet:
       '可以直接拿去用的內容（譯文、回信、改寫後的句子）放在 [MAIN lang=語言代碼]…[/MAIN] 裡，另一種說法用 [ALT lang=語言代碼]…[/ALT] — 語氣說明；語言代碼如 zh-TW、en-US、ja-JP。標記外只寫簡短補充。',
-    covered: /\[(MAIN|ITEM)\b/i,
+    covered: /\[(MAIN|ITEM|WORD)\b/i,
   },
   {
     id: 'link',

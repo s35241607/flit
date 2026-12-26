@@ -382,11 +382,25 @@ def test_a_new_clip_or_stop_ends_the_old_one_silently(tmp_path: Path) -> None:
     assert ended == []
 
 
+def test_the_player_passes_on_slow_speech_and_the_language(tmp_path: Path) -> None:
+    import threading
+
+    made, ended = [], threading.Event()
+    player = speech_player.SpeechPlayer(
+        lambda: tmp_path,
+        lambda text, lang="": [(text, lang or "auto")],
+        lambda text, voice, slow=False: made.append((text, voice, slow)) or b"x",
+        lambda _path, _stop: None,
+    )
+    player.speak("arrogant", lambda _error: ended.set(), lang="en-US", slow=True)
+    assert ended.wait(5) and made == [("arrogant", "en-US", True)]
+
+
 def test_speech_buttons_keep_their_width_and_state() -> None:
     n = lambda *_a: None  # noqa: E731
     said: list[tuple[str, str]] = []
     tip = st.FloatingSelectionTooltip(
-        lambda: None, n, n, n, on_speak=lambda k, t: said.append((k, t)), on_stop_speech=lambda: said.append(("stop", ""))
+        lambda: None, n, n, n, on_speak=lambda k, t, _lang: said.append((k, t)), on_stop_speech=lambda: said.append(("stop", ""))
     )
     tip._text, tip._result_text = "source", "result"
     rest = tip._speak_look("speak")["label"]
@@ -399,6 +413,8 @@ def test_speech_buttons_keep_their_width_and_state() -> None:
     assert said[-1] == ("stop", "") and tip._speaking == ""
     tip._speak_failed = "speak"
     assert len(tip._speak_look("speak")["label"]) == len(rest)
+    tip._toggle_speech("speak_sel")  # the action bar's 朗讀: the selected text itself
+    assert said[-1] == ("speak_sel", "source")
 
 
 def test_capture_hotkey_defaults_and_can_be_disabled(data_dir: Path) -> None:

@@ -24,6 +24,7 @@ import ToolResultCard from './ToolResultCard.vue'
 import ReplyMarkdown from './ReplyMarkdown.vue'
 import ReplySteps from './ReplySteps.vue'
 import ApprovalCard from './ApprovalCard.vue'
+import WordCard from './WordCard.vue'
 import type { ChatMessage } from '../types'
 import { renderMarkdown, CHECK_ICON } from '../utils/markdown'
 import { chartControl, toggleChart } from '../utils/replyChart'
@@ -43,7 +44,7 @@ import {
   toTsv,
 } from '../utils/replyTable'
 import { flyFromComposer, takeArrival } from '../utils/sendFlight'
-import { parseTranslation } from '../utils/translationParser'
+import { parseTranslation, parseWord } from '../utils/translationParser'
 import { loadingKey, playingKey, toggleSpeak } from '../utils/tts'
 import { searchActivityLabel } from '../utils/webSearch'
 import { replyParts, stepLive, type StepItem } from '../utils/replySteps'
@@ -62,6 +63,8 @@ const props = defineProps<{
   canRegenerate?: boolean
   /** User message whose request can be edited and resent. */
   canEdit?: boolean
+  /** A word in a translation can be looked up now (no reply is being written). */
+  canLookup?: boolean
   /** User message answered by a translation card: its own text can be read aloud. */
   speakSource?: boolean
   /** The conversation's oldest approval card still waiting (keyboard shortcuts answer it). */
@@ -74,6 +77,7 @@ const emit = defineEmits<{
   (e: 'preview-image', src: string): void
   (e: 'regenerate', messageId: string): void
   (e: 'edit', messageId: string): void
+  (e: 'lookup', word: string): void
   (e: 'open-url', url: string): void
   (e: 'save-table', csv: string): void
   (e: 'save-code', text: string, ext: string): void
@@ -224,9 +228,9 @@ function formatTokens(n: number): string {
 const isTranslatePreset = computed(() => props.presetId === 'translate')
 
 const parsed = computed(() => {
-  if (props.message.role !== 'assistant' || props.message.streaming || props.message.error) {
-    return null
-  }
+  if (props.message.role !== 'assistant' || props.message.error) return null
+  // Only a dictionary entry takes its shape while it is written: its rows fill in.
+  if (props.message.streaming && !parseWord(props.message.content)) return null
   const res = parseTranslation(props.message.content)
   return res.structured ? res : null
 })
@@ -666,6 +670,17 @@ function handleMarkdownClick(event: MouseEvent) {
           <!-- Structured Translation Card View -->
           <div v-else-if="parsed" class="translation-view">
             <ReplySteps v-if="allSteps.length" :items="allSteps" @open-url="emit('open-url', $event)" />
+            <WordCard
+              v-if="parsed.word"
+              :entry="parsed.word"
+              :message-id="message.id"
+              :can-paste-back="canPasteBack"
+              :busy="!canLookup"
+              :streaming="Boolean(message.streaming)"
+              @copy="(t) => emit('copy', t)"
+              @paste-back="(t) => emit('paste-back', t)"
+              @lookup="(w) => emit('lookup', w)"
+            />
             <!-- Main Sentence Block -->
             <div v-if="parsed.main" class="trans-main-box">
               <div class="trans-main-text">{{ parsed.main.text }}</div>
@@ -728,7 +743,17 @@ function handleMarkdownClick(event: MouseEvent) {
             <div v-if="parsed.items.length" class="trans-items">
               <div v-for="(item, idx) in parsed.items" :key="idx" class="trans-item-row">
                 <div class="item-info">
-                  <span class="item-term">{{ item.text }}</span>
+                  <button
+                    v-if="isTranslatePreset && !/^zh/i.test(item.lang)"
+                    type="button"
+                    class="item-term item-lookup"
+                    :disabled="!canLookup"
+                    :title="`查「${item.text}」`"
+                    @click="emit('lookup', item.text)"
+                  >
+                    {{ item.text }}
+                  </button>
+                  <span v-else class="item-term">{{ item.text }}</span>
                   <span v-if="item.note" class="item-note">{{ item.note }}</span>
                 </div>
                 <div class="item-actions">
@@ -1340,6 +1365,25 @@ html[data-motion='full'] .assistant-card:hover .edge-light-spot {
   color: var(--text-primary);
   letter-spacing: 0.005em;
   user-select: text;
+}
+
+.item-lookup {
+  align-self: flex-start;
+  padding: 0;
+  border: none;
+  background: none;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: color var(--dur-fast) ease;
+}
+
+.item-lookup:hover:not(:disabled) {
+  color: var(--skin-accent);
+}
+
+.item-lookup:disabled {
+  cursor: default;
 }
 
 .item-note {

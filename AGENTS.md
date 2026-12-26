@@ -30,6 +30,7 @@ flit/
     ├── history.py                   # Local conversation history: <data>/history/YYYY-MM.jsonl, search (rows titled by the first question), retention
     ├── hotkey.py                    # Win32 global hotkeys, clipboard, caret anchor, per-monitor DPI and window placement, paste-back
     ├── inline_text.py               # Toolbar result text: [MAIN]/[ITEM] content kept, cleaned the same way while streaming and when done
+    ├── word_card.py                 # A translated word as a dictionary entry: the format asked for, the answer read into fields, what counts as a word
     ├── job_guard.py                 # Windows Job Object for 操作電腦 sessions: whole process tree ends with it, no clipboard, process cap
     ├── model_store.py               # The model list each engine last reported (model_lists.json); no model name is built in
     ├── notices.py                   # Completion notices: which chat turn ends get a card while Flit is not in front (pure logic)
@@ -63,6 +64,7 @@ flit/
         │   ├── ModelPicker.vue      # Popover body: engine tabs, families, effort, quota
         │   ├── ThemeSkinCard.vue    # Theme preview card (settings + title-bar theme menu)
         │   ├── MessageBubble.vue    # Reply as text runs and step groups, structured translation cards, paste-back, approval card host
+        │   ├── WordCard.vue         # A word's dictionary entry in a translation; its words look themselves up
         │   ├── ReplyMarkdown.vue    # One run of a reply's text: markdown patched by top-level block, ink while it streams
         │   ├── ReplySteps.vue       # A group of a reply's steps (searches, tool calls): one line folded, a thread of rows open, search links
         │   ├── HistoryPanel.vue     # 對話紀錄 sidebar beside the chat (drawer below 700px, Ctrl+H): one-line rows by day; a click switches the chat
@@ -104,7 +106,7 @@ flit/
             ├── markdown.ts          # Marked + highlight.js (core + the languages registered there) renderer by top-level block, XSS-hardened
             ├── bridge.ts            # callApi(): the only way to call pywebview.api (catches + reports failures)
             ├── quota.ts             # Quota group lookup / tone helpers
-            ├── translationParser.ts # [MAIN]/[ITEM]/[ALT] structured translation parser
+            ├── translationParser.ts # [MAIN]/[ITEM]/[ALT] structured translation parser and the [WORD] dictionary entry
             ├── tts.ts               # Speech in the page: plays Python synthesize_speech part by part, two fetched ahead
             └── __tests__/           # vitest: localTools, translationParser, webShortcuts, webSearch, toolCalls, replySteps, replyTable, replyChart, codeBlock, unread, outputComponents, settingsSearch, dom, tooltip, conversationMarkdown, modelFamilies, quotaRefresh, quote, tts, markdown XSS, motion, windowMatch, gpu, framePacing, consistency (DESIGN.md rules checked on the source)
 ```
@@ -130,7 +132,7 @@ Runtime locations: program `%LOCALAPPDATA%\Programs\Flit\app` (with its `.venv`)
 - Python 3.12 runs from the `uv`-managed `app\.venv` of the installed copy; dependencies are pinned in `app/requirements.txt`.
 - Always run bytecode syntax check (from `app\`) before finishing:
   ```powershell
-  python -m py_compile launcher.py brand.py install_support.py app.py storage.py hotkey.py agy_bridge.py engines.py model_store.py tts_engine.py selection_tooltip.py plugin_loader.py plugin_runner.py history.py window_switcher.py inline_text.py tool_policy.py job_guard.py notices.py screen_capture.py capture_look.py capture_motion.py capture_marks.py private_text.py screen_text.py fine_text.py fine_text_worker.py speech_player.py
+  python -m py_compile launcher.py brand.py install_support.py app.py storage.py hotkey.py agy_bridge.py engines.py model_store.py tts_engine.py selection_tooltip.py plugin_loader.py plugin_runner.py history.py window_switcher.py inline_text.py tool_policy.py job_guard.py notices.py screen_capture.py capture_look.py capture_motion.py capture_marks.py private_text.py screen_text.py fine_text.py fine_text_worker.py speech_player.py word_card.py
   ```
 - Run the unit tests from the repo root (`conftest.py` points every test at its own temp data dir; no pywebview needed):
   ```powershell
@@ -212,6 +214,7 @@ Run `install.ps1` and `deploy-local.ps1` from the user's real terminal: an agent
   - `numpy` reserves 400 MB for its threads unless `OPENBLAS_NUM_THREADS=1` is set before the import.
 - **What a capture leaves behind** (measured: 200 MB after three 4K boxes, 118 MB now): `read_lines` disposes its `SoftwareBitmap` once every reading of it is over (also when one failed), and `free_memory()` runs on a worker after the picker closes, or after a reading that outlived it. It takes two collections with a pause between them: the first only lets the finalizers unpin the pixel arrays. Never `WaitForPendingFinalizers` (it waits without a limit), never on the UI thread. The languages are read at the same time from 8 processors up (`OCR_TOGETHER`), one by one below that.
 - **The words in the capture panel** are drawn in one font that has all their characters (`Look.font_for`; Windows drew only the missing Simplified ones in another, thinner one). They are laid out by `capture_look.TextLayout` (its own line breaks, from `GetTextExtentExPointW`), never by `DrawText`: selecting needs to know where each character is. Two pages are drawn once, plain and selected, and copied in parts (`_words_page`). A .NET enum of 0 is true in Python (`bool(Control.ModifierKeys & Keys.Shift)` always was): compare it.
+- **Dictionary entries** (`word_card.py`, `utils/translationParser.ts` `parseWord`): two readers of one format, kept in step (both test files use the same answer). `FlitApp` asks for one only for a read-only selection that `looks_like_word`, with the 翻譯 action as shipped (`_translates_by_default`); the prompt still lets the model answer a sentence with `[MAIN]`. `ACTION_TRANSLATE_PROMPT` must name no tag: the same text drives in-place replacement, where a tag would land in the user's document. A changed default prompt goes on the upgrade lists (`V3_TRANSLATE_PROMPT`, `V2_ACTION_TRANSLATE_PROMPT`); a prompt the user edited is never touched. In the toolbar the entry is drawn (`_word_ops` and buttons in `_rects`), not put in the TextBox, and `_result_text` is the one term 複製 and 貼回 take.
 - **Toolbar speech** is cut by `tts_engine.speech_parts` and starts with a small first part while the next are made (700 Chinese characters: 1.3 s instead of 47 s). An English voice leaves out every Chinese character, so each line goes to a voice that can say it; never pick one voice for a mixed text. The page gets the same parts one at a time (`speech_clip`, `synthesize_speech(..., index)`) and fetches two ahead while one plays (`utils/tts.ts`); what cannot be made or played is left to the browser's own voice, from that part on. The toolbar plays through winmm, not the page: WebView2 refuses sound in a page nobody has clicked. An MCI device belongs to the thread that opened it, so one thread opens, plays and closes a clip. Hiding the toolbar, a new selection or a new run stops it.
 
 ### Win32 `ctypes` & Focus Safety (`hotkey.py`, `app.py`)
