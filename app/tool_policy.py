@@ -453,7 +453,8 @@ def validate_work_folder(path: str | Path) -> tuple[str, str]:
     system_roots = [windows, _env_path("ProgramFiles"), _env_path("ProgramFiles(x86)"), _env_path("ProgramW6432"),
                     _env_path("PROGRAMDATA")]
     appdata = home / "AppData"
-    temp = Path(tempfile.gettempdir())
+    # Windows gives %TEMP% as an 8.3 name for some accounts (C:\Users\RUNNER~1\...).
+    temp = Path(_strip_extended(os.path.realpath(tempfile.gettempdir())))
     flit_dirs = [_program_dir()]
     data = _data_dir()
     if data is not None:

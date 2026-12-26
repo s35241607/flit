@@ -15,6 +15,7 @@ flit/
 ├── install.ps1                      # Install / update into %LOCALAPPDATA%\Programs\Flit: uv venv, data migration, old plugin removal, Start Menu shortcut, autostart
 ├── uninstall.ps1                    # Remove program, shortcut and autostart (-RemoveData also deletes %LOCALAPPDATA%\Flit)
 ├── assets/                          # logo.svg (README) and brand/: flit-mark*.svg (icon sources), flit-wordmark*.svg (for light / dark grounds)
+├── .github/workflows/test.yml       # GitHub Actions: the pytest suite on Windows; type check, vitest and build of the page
 ├── scripts/deploy-local.ps1         # Sync app\ into the installed copy, restart Flit, confirm boot
 ├── scripts/build-icons.py           # Render app/assets/app.ico and tray.png from the brand marks
 ├── docs/video/                      # README intro: intro.html (deterministic render(t)), build_audio.py, render.py
@@ -139,6 +140,7 @@ Runtime locations: program `%LOCALAPPDATA%\Programs\Flit\app` (with its `.venv`)
   ```powershell
   uv run --no-project --with pytest python -m pytest app/tests -q
   ```
+- GitHub Actions runs the same suite on Windows for every pull request and push to `main` (`.github/workflows/test.yml`); on Linux most of its files cannot even be imported (`ctypes.WinDLL`). Nothing there shows a window: what is seen on the screen still has to be checked on a real desktop.
 - For an import-level smoke test use the installed venv (it has `pywebview` / `pythonnet`) from `app\`, with a throwaway data dir so the real settings and log are untouched:
   ```powershell
   $env:FLIT_DATA_DIR = (New-Item -ItemType Directory -Force "$env:TEMP\flit-smoke").FullName

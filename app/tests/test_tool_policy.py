@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import os
 from pathlib import Path
 
@@ -183,6 +184,23 @@ def test_work_folder_checks(work: Path, data_dir: Path) -> None:
     assert tp.validate_work_folder("\\\\server\\share")[1]
     appdata = Path(os.environ["APPDATA"])
     assert tp.validate_work_folder(str(appdata))[1]
+
+
+def test_a_temp_folder_given_by_its_short_name_is_still_temp(
+    tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """%TEMP% is C:\\Users\\RUNNER~1\\AppData\\Local\\Temp for an account with a longer name."""
+    home = tmp_path_factory.mktemp("a long account name")
+    temp = home / "AppData" / "Local" / "Temp"
+    (temp / "work").mkdir(parents=True)
+    (home / "AppData" / "Local" / "Other").mkdir()
+    short = ctypes.create_unicode_buffer(1024)
+    assert ctypes.windll.kernel32.GetShortPathNameW(str(temp), short, 1024)
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setattr(tp.tempfile, "gettempdir", lambda: short.value)
+    assert tp.validate_work_folder(str(temp / "work"))[0]
+    assert tp.validate_work_folder(str(temp))[1]
+    assert tp.validate_work_folder(str(home / "AppData" / "Local" / "Other"))[1]
 
 
 def test_describe_and_summary(work: Path) -> None:
