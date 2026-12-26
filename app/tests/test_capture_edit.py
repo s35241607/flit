@@ -60,6 +60,29 @@ def test_changing_the_box() -> None:
     ]
 
 
+@pytest.mark.parametrize("new", [
+    (100, 100, 350, 200), (100, 100, 260, 230), (140, 90, 340, 190), (100, 150, 300, 200), (290, 190, 310, 260),
+])
+def test_only_what_a_drag_changes_is_painted(new: sc.Rect) -> None:
+    old, out, corner = (100, 100, 300, 200), 4, 24
+    parts = sc.moved_sides(old, new, out, corner)
+
+    def looks(box: sc.Rect, x: int, y: int) -> str:
+        l, t, r, b = box
+        if l <= x < r and t <= y < b:
+            return "bright"
+        near = (x < l + corner - out or x >= r - corner + out) and (y < t + corner - out or y >= b - corner + out)
+        if l - 1 <= x < r + 1 and t - 1 <= y < b + 1 or (near and l - out <= x < r + out and t - out <= y < b + out):
+            return "line"
+        return "dim"
+
+    for x in range(80, 380, 3):
+        for y in range(80, 280, 3):
+            if looks(old, x, y) != looks(new, x, y):
+                assert any(p[0] <= x < p[2] and p[1] <= y < p[3] for p in parts), (x, y)
+    assert sc.moved_sides(old, old, out, corner) == []
+
+
 @pytest.mark.parametrize("scale", [1.0, 1.25, 1.5, 2.0])
 @pytest.mark.parametrize("work", [(0, 0, 1366, 728), (-1920, -300, 0, 740), (2560, -400, 3640, 1472), (0, 0, 3840, 2088)])
 def test_panel_stays_on_the_monitor_and_off_the_box(work: sc.Rect, scale: float) -> None:

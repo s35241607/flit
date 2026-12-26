@@ -15,6 +15,7 @@ import os
 import re
 import threading
 import time
+from collections.abc import Callable
 from difflib import SequenceMatcher
 from typing import TYPE_CHECKING, Any
 
@@ -90,6 +91,10 @@ _winrt: dict[str, Any] | None = None
 
 class OcrUnavailable(Exception):
     """This Windows has no OCR language Flit can use."""
+
+
+class NotWanted(Exception):
+    """The reading was given up: nobody needs what it would find any more."""
 
 
 def tidy_line(line: str) -> str:
@@ -271,16 +276,21 @@ def free_memory() -> None:
         log.debug("collection failed", exc_info=True)
 
 
-def read_lines(image: Image.Image) -> list[Line]:
+def read_lines(image: Image.Image, wanted: Callable[[], bool] = lambda: True) -> list[Line]:
     """The words in `image`, by line, with where each one is ([] when there are none).
-    Raises OcrUnavailable when Windows has none of the languages. Never call it on the UI
-    thread."""
+    Raises OcrUnavailable when Windows has none of the languages, and NotWanted soon after
+    `wanted` has turned False: the work between the engine's readings holds the GIL. Never
+    call it on the UI thread."""
     import System  # type: ignore  # noqa: F401  (pythonnet is loaded by pywebview)
     from PIL import Image
 
     with _lock:
         rt = _load()
         from System import Array, Enum, IDisposable, Int32, Object  # type: ignore
+
+        def go_on() -> None:
+            if not wanted():
+                raise NotWanted
 
         def call(method: Any, target: Any, *args: Any) -> Any:
             return method.Invoke(target, Array[Object](list(args)))
@@ -325,6 +335,7 @@ def read_lines(image: Image.Image) -> list[Line]:
         def words_of(lines: list[Any], scale: float) -> list[Line]:
             out: list[Line] = []
             for line in lines:
+                go_on()
                 words: Line = []
                 for word in call(rt["words_to_array"], None, rt["words"].GetValue(line)):
                     r = rt["word_rect"].GetValue(word)
@@ -338,6 +349,7 @@ def read_lines(image: Image.Image) -> list[Line]:
             return out
 
         def read_at(scale: float, twice: bool = False) -> tuple[str, list[Line], float]:
+            go_on()
             size = max(1, round(image.width * scale)), max(1, round(image.height * scale))
             img = image.convert("RGB")
             if size != img.size:
@@ -350,6 +362,7 @@ def read_lines(image: Image.Image) -> list[Line]:
             bitmap = as_bitmap(img)
             del img  # some 30 MB of a 4K screen, not needed while it is read
             found = look(bitmap, OCR_LANGUAGES)
+            go_on()
             readings = {
                 key: "\n".join(str(rt["text"].GetValue(line)) for line in lines) for key, lines in found.items()
             }
@@ -368,10 +381,12 @@ def read_lines(image: Image.Image) -> list[Line]:
             if key in _HAN_KEYS:
                 others = [k for k in _HAN_KEYS if k != key and readings.get(k)]
                 lines = with_own_language(lines, key, {k: words(k) for k in others})
+            go_on()
             if key != "en" and readings.get("en"):
                 lines = with_missing_words(with_english_lines(lines, words("en")), words("en"), cjk=False)
             if key in ("zh", "cn"):
                 for other in others:  # the other Chinese one first
+                    go_on()
                     lines = with_missing_words(lines, words(other), cjk=True)
             # With one engine for Han characters there is nothing to compare.
             alone = sum(k in found for k in _HAN_KEYS) < 2
@@ -391,6 +406,7 @@ def read_lines(image: Image.Image) -> list[Line]:
                 key, lines, agreed = again
             if agreed >= enough:
                 break
+        go_on()
         lines = reading_order(lines)
         if key not in ("zh", "cn"):
             return lines
@@ -398,11 +414,14 @@ def read_lines(image: Image.Image) -> list[Line]:
         try:
             gray = image.convert("L")
             gaps = find_gaps(gray, lines)
+            go_on()
             if gaps:
                 sheet, places = gap_sheet(gray, lines, gaps)
                 reread = look(as_bitmap(sheet), {key: OCR_LANGUAGES[key]})
                 words = [w for line in words_of(reread.get(key, []), 1.0) for w in line]
                 lines = fill_gaps(lines, places, words)
+        except NotWanted:
+            raise
         except Exception:  # what was read stands without them
             log.warning("reading the gaps again failed", exc_info=True)
         return lines

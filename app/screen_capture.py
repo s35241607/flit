@@ -79,7 +79,7 @@ from hotkey import (
 )
 from private_text import find_private
 from fine_text import FineText, better_reading
-from screen_text import OcrUnavailable, count_words, free_memory, lines_text, read_lines
+from screen_text import NotWanted, OcrUnavailable, count_words, free_memory, lines_text, read_lines
 from selection_tooltip import (
     _BLENDFUNCTION,
     BEAM_LEN,
@@ -129,6 +129,8 @@ MAX_SIDE = 2400  # a longer picture is scaled down before it is sent (engines do
 MAX_BYTES = 3_500_000  # a PNG over this is sent as JPEG
 DIM = 0.45
 HINT = "拖曳框選，或點一下選整個視窗　Esc 取消"
+CUT_ROWS = 64
+REST_S = 0.08  # the drag has paused: the words are read before the button is let go
 BEAM_AREA = 700_000  # a box this large takes long enough to read for the light to run
 SPRING_SOFT = (300.0, 32.0)  # the light between windows: no overshoot past an edge
 WINDOW_FILLS = 0.8  # of its monitor: a window this large is not lit, or nothing would dim
@@ -519,6 +521,28 @@ def panel_unfold(
     return (x, max(work[1] + gap, min(work[3] - gap - tall, new)) if tall > h else y), tall
 
 
+def moved_sides(old: Rect, new: Rect, out: int, corner: int) -> list[Rect]:
+    """What looks different once the box went from `old` to `new`: for each side that moved,
+    all between its two places, with the outline (`out` past the box) and its corners."""
+    left, top, right, bottom = dirty_rect(old, new, out) or old
+    parts = []
+    for i in range(4):
+        if old[i] == new[i]:
+            continue
+        a, b = min(old[i], new[i]), max(old[i], new[i])
+        a, b = (a - out, b + corner) if i < 2 else (a - corner, b + out)
+        parts.append((a, top, b, bottom) if i in (0, 2) else (left, a, right, b))
+    return parts
+
+
+def _overlaps(a: Rect, b: Rect) -> bool:
+    return a[0] < b[2] and a[2] > b[0] and a[1] < b[3] and a[3] > b[1]
+
+
+def _holds(outer: Rect, inner: Rect) -> bool:
+    return outer[0] <= inner[0] and outer[1] <= inner[1] and inner[2] <= outer[2] and inner[3] <= outer[3]
+
+
 def _placed(lines: list[Any], area: Rect) -> tuple[list[Any], list[Any]]:
     """(the lines where they are on the screen, what looks private in them)."""
     placed = [
@@ -550,7 +574,7 @@ class RegionPicker:
     handles to change it, tools to draw on it and a panel with what to do with it."""
 
     def __init__(
-        self, get_host_form: Callable[[], Any], read_lines: Callable[[Any], list[Any]] = read_lines,
+        self, get_host_form: Callable[[], Any], read_lines: Callable[..., list[Any]] = read_lines,
         fine: FineText | None = None,
     ) -> None:
         self._get_host_form = get_host_form
@@ -582,10 +606,13 @@ class RegionPicker:
         self._pump = _FramePump(get_host_form, self._frame)
         self._on_pick: Callable[[Picked], None] | None = None
         self._on_cancel: Callable[[], None] | None = None
+        self._cutting = threading.Lock()  # held while a worker copies from a surface
         self._reset()
 
     def _reset(self) -> None:
         self._box: Rect | None = None
+        self._changed = 0.0  # when the drag last changed it, until its words are being read
+        self._drawn_box: Rect | None = None  # the box on the screen, while a frame is due for a newer one
         self._editing = False
         # What the pressed button does: ("new" | "move" | "size" | "mark", start, box, edges),
         # ("panel", start, where the panel was, "" until it moves), ("shift", start, box,
@@ -804,6 +831,10 @@ class RegionPicker:
         )
         if prop is not None:
             prop.SetValue(form, True, None)
+        # _paint covers all it is asked for: no black under it first (3 ms at 4K).
+        style = form.GetType().GetMethod("SetStyle", Reflection.BindingFlags.Instance | Reflection.BindingFlags.NonPublic)
+        if style is not None:
+            style.Invoke(form, [WF.ControlStyles.Opaque, True])
 
         @_guarded
         def _on_paint(_sender: Any, e: Any) -> None:
@@ -936,6 +967,7 @@ class RegionPicker:
             self._drag = ("new", p, None, "")
             self._invalidate_hint()
             return
+        self._calm()
         button = self._button_at(p)
         if button:
             if self._on_words(p):
@@ -1081,8 +1113,9 @@ class RegionPicker:
         if self._drag is None:
             return
         self._move_to(p)
+        self._slide_box()
         what, _start, was, how = self._drag
-        self._drag = None
+        self._drag, self._changed = None, 0.0  # read below, not by a frame
         if what == "panel":
             if not how:
                 self._select(0, 0)  # a click beside the words
@@ -1728,23 +1761,36 @@ class RegionPicker:
     # ---- the words in the box -------------------------------------------------------
 
     def _read_words(self) -> None:
-        """Read the newest box on a worker thread, one at a time; what is found is marked
-        while the user still drags. Only the box and a margin are read: a word the edge
+        """Read the newest box on a worker thread, one at a time; what is found is marked as
+        soon as the drag rests, also with the button still down. Not while it moves: the
+        reading kept the drag waiting for up to 60 ms at a time, so one that has begun is
+        given up once the box changes. Only the box and a margin are read: a word the edge
         cuts through is then read whole."""
         box = self._box
         if box is None or self._reading is not None or box == self._read_box or not is_box(box):
             return
         area = self._read_area(box)
-        picture = self._cut(self._bright, area)  # a copy: the surface may go meanwhile
-        form = self._form
+        surf, form = self._bright, self._form
         self._reading = box
 
         def _read() -> None:
             lines: list[Any] = []
             none = False
             t0 = _now()
+
+            def wanted() -> bool:
+                return self._form is form and self._box == box
+
             try:
-                lines = self._read_lines(picture)
+                picture = self._cut_beside(surf, form, area)
+                if picture is None:
+                    return
+                lines = self._read_lines(picture, wanted)
+            except NotWanted:
+                self._post(_given_up)
+                if self._form is not form:
+                    free_memory()
+                return
             except OcrUnavailable:
                 none = True
             except Exception:
@@ -1754,6 +1800,13 @@ class RegionPicker:
             self._post(lambda: _done(placed, found, none))
             if self._form is not form:
                 free_memory()  # closed meanwhile: _close came too early for this picture
+
+        def _given_up() -> None:
+            if self._form is not form or form is None:
+                return
+            self._reading = None
+            if not self._changed:
+                self._read_words()
 
         def _done(placed: list[Any], found: list[Any], none: bool) -> None:
             if self._form is not form or form is None:
@@ -1766,7 +1819,7 @@ class RegionPicker:
             self._lines, self._found = placed, found
             self._mark_words()
             self._draw_panel()
-            if not none:
+            if not none and not self._changed:
                 self._read_words()  # the box has changed since
             self._refine()
 
@@ -1794,12 +1847,19 @@ class RegionPicker:
         area = self._read_area(box)
         if not fine.takes(area[2] - area[0], area[3] - area[1]):
             return
-        picture = self._cut(self._bright, area)
+        surf = self._bright
         self._refining = box
         self._draw_panel()
 
         def _read() -> None:
-            lines = fine.read(picture)
+            lines = None
+            try:
+                picture = self._cut_beside(surf, form, area)
+                if picture is None:
+                    return
+                lines = fine.read(picture)
+            except Exception:  # Windows' reading stands, and what waits for this one goes on
+                log.exception("screen capture: reading the text again failed")
             placed, found = _placed(lines or [], area)
             self._post(lambda: _done(placed, found))
 
@@ -1863,6 +1923,16 @@ class RegionPicker:
         now = _now()
         old = self._box if self._box is not None else self._window_now(now)
         dirty = dirty_rect(self._around(old), self._around(box), 0)
+        # Dragged: the next frame paints what differs, not all of a box that may be the screen.
+        edges_only = (
+            self._box is not None and box is not None and self._drag is not None
+            and not (self._scan_t0 or self._beam_t0 or self._handles_t0)
+        )
+        if edges_only and self._drawn_box is None:
+            self._drawn_box = self._box
+        for r in (self._frame_room(self._chosen) if self._chosen is not None else None, *self._aim):
+            self._invalidate(r)
+        self._aim = []
         self._scan_t0 = self._beam_t0 = self._beam_done = self._handles_t0 = 0.0
         self._box = box
         self._unfolded, self._scroll = False, 0  # other words
@@ -1871,8 +1941,16 @@ class RegionPicker:
         self._glide = None
         self._glide_shown = self._window
         self._mark_words()
-        self._invalidate(dirty)
-        if box is not None:
+        if edges_only:
+            self._pump.start()
+        else:
+            self._drawn_box = None
+            self._invalidate(dirty)
+        dragged = box is not None and self._drag is not None
+        self._changed = now if dragged else 0.0
+        if dragged:
+            self._pump.start()  # it reads them once the drag rests (_animate)
+        elif box is not None:
             self._read_words()
 
     def _paint(self, g: Any, clip: Any) -> None:
@@ -2177,7 +2255,24 @@ class RegionPicker:
         return x0, y0, max(x0 + 1, x1), max(y0 + 1, y1)
 
     def _frame(self) -> bool:
-        """One animation frame: repaint what moves, forget what has arrived."""
+        """One animation frame. Frames are posted, and Windows hands a window its posted
+        messages before the mouse's: effects that take a whole refresh to paint (a box over
+        a 4K screen) kept every drag out until they ended. They get half of the time."""
+        started = _now()
+        moving = self._animate()
+        spent = _now() - started
+        self._pump.min_interval = 1.9 * spent if spent > 0.002 else 0.0
+        return moving
+
+    def _calm(self) -> None:
+        """End what plays along a new box: the user goes on already."""
+        if self._box is None or not (self._scan_t0 or self._beam_t0 or self._handles_t0):
+            return
+        self._scan_t0 = self._beam_t0 = self._beam_done = self._handles_t0 = 0.0
+        self._invalidate(self._around(self._box))
+
+    def _animate(self) -> bool:
+        """Repaint what moves, forget what has arrived."""
         form = self._form
         if form is None:
             return False
@@ -2213,6 +2308,15 @@ class RegionPicker:
             else:
                 moving = True
         box = self._box
+        if self._drawn_box is not None and box is not None:
+            self._slide_box()
+            moving = True  # until a frame finds nothing new
+        if self._changed:
+            if now - self._changed < REST_S:
+                moving = True
+            else:
+                self._changed = 0.0
+                self._read_words()
         if box is not None:
             wiping = [bar for bar, (t0, _x) in self._wipes.items() if now - t0 < WIPE_S + 0.05]
             if wiping:
@@ -2290,6 +2394,24 @@ class RegionPicker:
                 _combine(region, _gdi32.CreateRectRgn(*part), RGN_OR)
             _combine(region, _gdi32.CreateRectRgn(*self._size_rect((l, t, r, b))), RGN_OR)
         self._paint_region(region)
+
+    def _slide_box(self) -> None:
+        """The same for a box being dragged, up to where it is now. Each part is painted for
+        itself: Windows prepares all that lies between them, and between the edges of a
+        large box that is most of a 4K screen."""
+        old, new, self._drawn_box = self._drawn_box, self._box, None
+        if old is None or new is None or old == new:
+            return
+        self._form.Update()
+        parts = moved_sides(old, new, self._border + 1, self._sc(14) + self._border)
+        parts += [r for r in self._private if any(_overlaps(r, b) and not _holds(b, r) for b in (old, new))]
+        tags = self._size_rect(old), self._size_rect(new)
+        parts.append(dirty_rect(*tags, 0) or tags[0]) if _overlaps(*tags) else parts.extend(tags)
+        whole = dirty_rect(self._around(old), self._around(new), 0)  # a tag is wider than a narrow box
+        if whole is not None and sum(_area(r) for r in parts) >= _area(whole):
+            parts = [whole]
+        for r in parts:
+            self._paint_region(_gdi32.CreateRectRgn(*r))
 
     def _paint_region(self, region: Any) -> None:
         """Paint exactly this region now, and free it."""
@@ -3056,6 +3178,21 @@ class RegionPicker:
         rows = Image.frombuffer("RGB", (surf.w, h), raw, "raw", "BGRX", surf.w * 4, 1)
         return rows.crop((r[0], 0, r[2], h))
 
+    def _cut_beside(self, surf: _Surface | None, form: Any, r: Rect) -> Image.Image | None:
+        """_cut on a worker thread, in pieces: on the UI thread a large box took 20 ms, and
+        in one piece it would hold the GIL as long. None once the picker has closed."""
+        from PIL import Image
+
+        picture = Image.new("RGB", (r[2] - r[0], r[3] - r[1]))
+        for top in range(r[1], r[3], CUT_ROWS):
+            with self._cutting:
+                if self._form is not form or surf is None:
+                    return None
+                piece = self._cut(surf, (r[0], top, r[2], min(r[3], top + CUT_ROWS)))
+            picture.paste(piece, (0, top - r[1]))
+            time.sleep(0)
+        return picture
+
     def _save(self) -> None:
         import System.Windows.Forms as WF  # type: ignore
 
@@ -3159,9 +3296,10 @@ class RegionPicker:
             except Exception:
                 log.exception("screen capture: closing the picker failed")
         self._handlers = ()
-        for surf in surfaces:
-            if surf is not None:
-                surf.dispose()
+        with self._cutting:  # self._form is None by now: no worker starts another piece
+            for surf in surfaces:
+                if surf is not None:
+                    surf.dispose()
         if form is None:
             return
 

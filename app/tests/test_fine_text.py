@@ -7,6 +7,7 @@ import io
 import re
 import threading
 import zipfile
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -291,7 +292,7 @@ def _picker(monkeypatch: pytest.MonkeyPatch, fine: _Fine) -> sc.RegionPicker:
     picker._editing = True
     picker._lines = [_line("我叁加")]
     monkeypatch.setattr(picker, "_local_bounds", lambda: (0, 0, 400, 100))
-    monkeypatch.setattr(picker, "_cut", lambda *_: None)
+    monkeypatch.setattr(picker, "_cut_beside", lambda *_: object())
     monkeypatch.setattr(picker, "_draw_panel", lambda: None)
     monkeypatch.setattr(picker, "_invalidate", lambda _r: None)
     monkeypatch.setattr(picker, "_post", lambda fn: fn())
@@ -318,6 +319,41 @@ def test_the_better_reading_takes_the_first_ones_place(monkeypatch: pytest.Monke
     picker._mark_words()
     picker._refine()
     assert picker._text == "我叁加"
+
+
+def test_a_reading_is_given_up_once_the_box_changes(monkeypatch: pytest.MonkeyPatch) -> None:
+    picker = _picker(monkeypatch, _Fine(None))
+    read: list[sc.Rect] = []
+    first = picker._box
+    assert first is not None
+    other = (first[0], first[1], first[2] + 40, first[3])
+
+    def reading(_picture: object, wanted: Callable[[], bool]) -> list[object]:
+        assert picker._box is not None and wanted()
+        read.append(picker._box)
+        if len(read) == 1:
+            picker._box = other  # dragged on meanwhile
+        if not wanted():
+            raise screen_text.NotWanted
+        return [_line("我参加")]
+
+    picker._read_lines = reading
+    picker._read_box = None
+    picker._read_words()
+    assert read == [first, other]  # the newest one is read instead
+    assert picker._read_box == other and picker._reading is None
+
+
+def test_a_picture_that_cannot_be_copied_leaves_the_first_reading(monkeypatch: pytest.MonkeyPatch) -> None:
+    picker = _picker(monkeypatch, _Fine([_line("我参加")]))
+
+    def fail(*_: object) -> None:
+        raise OSError("no memory")
+
+    monkeypatch.setattr(picker, "_cut_beside", fail)
+    picker._mark_words()
+    picker._refine()
+    assert picker._text == "我叁加" and picker._refining is None
 
 
 def test_selected_words_are_not_changed_under_the_user(monkeypatch: pytest.MonkeyPatch) -> None:
