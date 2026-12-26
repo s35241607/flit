@@ -57,8 +57,8 @@ flit/
         ├── src/defaults.ts          # Settings used until the host sends the saved ones (and in the browser dev preview)
         ├── src/styles/main.css      # 18 theme skins, global base styles, motion levels, shared popup openings (qc-pop), glass
         ├── src/components/
-        │   ├── SettingsModal.vue    # Settings shell: left rail, draft state, save / cancel
-        │   ├── settings/            # One pane per tab (*Pane.vue), MotionPreview / GlassPreview thumbnails, PromptComponents (reply component chips + help), shared context.ts, unscoped settings.css
+        │   ├── SettingsModal.vue    # Settings shell: left rail with search and grouped pages, draft state, save / cancel
+        │   ├── settings/            # One pane per page (*Pane.vue; SlashPane holds ToolsPane and ShortcutsPane, SelectionPane holds CapturePart), nav.ts (what the search finds), SetSwitch / PartTabs, MotionPreview / GlassPreview thumbnails, PromptComponents (reply component chips + help), shared context.ts, unscoped settings.css
         │   ├── ModelSelect.vue      # Model selector trigger + teleported popover (composer tool row & settings field variants)
         │   ├── ModelPicker.vue      # Popover body: engine tabs, families, effort, quota
         │   ├── ThemeSkinCard.vue    # Theme preview card (settings + title-bar theme menu)
@@ -106,7 +106,7 @@ flit/
             ├── quota.ts             # Quota group lookup / tone helpers
             ├── translationParser.ts # [MAIN]/[ITEM]/[ALT] structured translation parser
             ├── tts.ts               # Speech in the page: plays Python synthesize_speech part by part, two fetched ahead
-            └── __tests__/           # vitest: localTools, translationParser, webShortcuts, webSearch, toolCalls, replySteps, replyTable, replyChart, codeBlock, unread, outputComponents, dom, tooltip, conversationMarkdown, modelFamilies, quotaRefresh, quote, tts, markdown XSS, motion, windowMatch, gpu, framePacing, consistency (DESIGN.md rules checked on the source)
+            └── __tests__/           # vitest: localTools, translationParser, webShortcuts, webSearch, toolCalls, replySteps, replyTable, replyChart, codeBlock, unread, outputComponents, settingsSearch, dom, tooltip, conversationMarkdown, modelFamilies, quotaRefresh, quote, tts, markdown XSS, motion, windowMatch, gpu, framePacing, consistency (DESIGN.md rules checked on the source)
 ```
 
 Runtime locations: program `%LOCALAPPDATA%\Programs\Flit\app` (with its `.venv`), data `%LOCALAPPDATA%\Flit` (`settings.json`, `history\`, `plugins\`, `webview\` (WebView2's profile, kept for its GPU shader cache), `fine_text\` (加強文字辨識, once downloaded), `flit.log`, `launcher.log`, `crash.log`).

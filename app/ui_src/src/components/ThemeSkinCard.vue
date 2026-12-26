@@ -2,7 +2,7 @@
 import { Check } from 'lucide-vue-next'
 import type { SkinMeta } from '../types'
 
-// Theme preview card shared by Settings → 外觀與縮放 and the title-bar theme menu.
+// Theme preview card shared by Settings → 外觀 and the title-bar theme menu.
 defineProps<{
   skin: SkinMeta
   selected?: boolean

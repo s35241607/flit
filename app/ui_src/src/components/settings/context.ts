@@ -42,7 +42,7 @@ export interface SettingsContext {
   savedPresetIds: ComputedRef<Set<string>>
   /** The host saved a preset's work folder at once (outside the draft's save / cancel). */
   workFolderPicked: (presetId: string, folder: string) => void
-  /** All saved history was cleared from Settings → 熱鍵與效能. */
+  /** All saved history was cleared from Settings → 紀錄與備份. */
   historyCleared: () => void
 }
 

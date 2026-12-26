@@ -70,7 +70,7 @@
 
 6. **External Plugins**
    - Python plugins in the `plugins` folder run in a separate `python -I` process with a timeout, and only
-     after you trust the file in Settings → 斜線工具與擴充. Trust is tied to the file's SHA-256: editing the
+     after you trust the file in Settings → 斜線指令 → 外掛. Trust is tied to the file's SHA-256: editing the
      file requires trusting it again. An untrusted file is never imported, not even to read its name.
      A trusted plugin still runs with your full user rights; it is not sandboxed.
 

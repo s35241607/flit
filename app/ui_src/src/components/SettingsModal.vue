@@ -1,11 +1,9 @@
 <script setup lang="ts">
-import { ref, computed, watch, onUnmounted } from 'vue'
-import { X, Check, Sliders, Layers, Palette, Globe, Puzzle, Sparkles } from 'lucide-vue-next'
+import { ref, computed, watch, onUnmounted, type Component } from 'vue'
+import { X, Check, Search, AppWindow, Palette, Keyboard, MessagesSquare, Cpu, Crop, Slash, Database } from 'lucide-vue-next'
 import type { SelectOption } from './CustomSelect.vue'
-import { LOCAL_SLASH_COMMANDS } from '../utils/localTools'
 import { DEFAULT_SELECTION_ACTIONS, DEFAULT_WEB_SHORTCUTS } from '../utils/webShortcuts'
 import {
-  THEME_SKINS,
   type AppSettings,
   type ExternalPluginMeta,
   type ModelOption,
@@ -16,11 +14,14 @@ import {
 import { provideSettingsContext } from './settings/context'
 import FlitMark from './FlitMark.vue'
 import PresetsPane from './settings/PresetsPane.vue'
-import ShortcutsPane from './settings/ShortcutsPane.vue'
-import ToolsPane from './settings/ToolsPane.vue'
+import SlashPane from './settings/SlashPane.vue'
+import WindowPane from './settings/WindowPane.vue'
+import HotkeysPane from './settings/HotkeysPane.vue'
+import { ENTRIES, part, pointAt, resetParts, type Entry, type NavSection } from './settings/nav'
 import SelectionPane from './settings/SelectionPane.vue'
 import AppearancePane from './settings/AppearancePane.vue'
-import GeneralPane from './settings/GeneralPane.vue'
+import ModelPane from './settings/ModelPane.vue'
+import DataPane from './settings/DataPane.vue'
 
 const props = defineProps<{
   settings: AppSettings
@@ -35,10 +36,10 @@ const props = defineProps<{
   switchHotkeyError: string | null
   captureHotkeyError: string | null
   glassSupported?: boolean
+  /** The page to open on: 視窗 when none is asked for. */
+  initialPage?: NavSection
   /** Flit's version, shown under the rail. */
   appVersion?: string
-  /** Optional starting tab when opened from a specific link (e.g. 'general' or 'presets'). */
-  initialTab?: 'presets' | 'shortcuts' | 'tools' | 'selection' | 'appearance' | 'general'
 }>()
 
 const emit = defineEmits<{
@@ -55,9 +56,43 @@ const emit = defineEmits<{
   (e: 'history-cleared'): void
 }>()
 
-type NavSection = 'presets' | 'shortcuts' | 'tools' | 'selection' | 'appearance' | 'general'
+const NAV = [
+  { label: '一般', items: [{ id: 'window', title: '視窗', icon: AppWindow }, { id: 'appearance', title: '外觀', icon: Palette }, { id: 'hotkeys', title: '快捷鍵', icon: Keyboard }] },
+  { label: 'AI', items: [{ id: 'presets', title: '對話分頁', icon: MessagesSquare }, { id: 'model', title: '模型與金鑰', icon: Cpu }] },
+  { label: '工具', items: [{ id: 'selection', title: '反白與框選', icon: Crop }, { id: 'slash', title: '斜線指令', icon: Slash }] },
+  { label: '資料', items: [{ id: 'data', title: '紀錄與備份', icon: Database }] },
+] as { label: string; items: { id: NavSection; title: string; icon: Component }[] }[]
+const TITLES = Object.fromEntries(NAV.flatMap((g) => g.items.map((i) => [i.id, i.title]))) as Record<NavSection, string>
+const activeTab = ref<NavSection>(props.initialPage || 'window')
+resetParts()
 
-const activeTab = ref<NavSection>(props.initialTab || 'presets')
+// Search: every setting by its name and other words for it; a result opens its page.
+const query = ref('')
+const paneEl = ref<HTMLElement | null>(null)
+const results = computed(() => {
+  const words = query.value.trim().toLowerCase().split(/\s+/).filter(Boolean)
+  return words.length ? ENTRIES.filter((e) => words.every((w) => `${e.label} ${e.words || ''} ${TITLES[e.page]}`.toLowerCase().includes(w))) : []
+})
+function openPage(id: NavSection) {
+  query.value = ''
+  activeTab.value = id
+}
+function openEntry(e: Entry) {
+  openPage(e.page)
+  if (e.part) part[e.page] = e.part
+  void pointAt(paneEl.value, e.key)
+}
+function onSearchKey(e: KeyboardEvent) {
+  // An Enter or Esc that belongs to the input method is not for the list.
+  if (e.isComposing) return
+  if (e.key === 'Enter' && results.value[0]) {
+    e.preventDefault()
+    openEntry(results.value[0])
+  } else if (e.key === 'Escape' && query.value) {
+    e.stopPropagation()
+    query.value = ''
+  }
+}
 const draft = ref<AppSettings>(JSON.parse(JSON.stringify(props.settings)))
 if (typeof draft.value.uiZoom !== 'number') draft.value.uiZoom = 100
 if (typeof draft.value.scaleWindowWithZoom !== 'boolean') draft.value.scaleWindowWithZoom = true
@@ -94,46 +129,9 @@ watch(
 )
 onUnmounted(() => window.clearTimeout(dirtyTimer))
 
-const navMeta: Record<NavSection, { title: string; subtitle: string }> = {
-  presets: {
-    title: '主題與角色',
-    subtitle: '為不同工作場景建立獨立對話分頁與專屬 System Prompt',
-  },
-  shortcuts: {
-    title: '快捷網址',
-    subtitle: '輸入 /關鍵字 搜尋詞，按 Enter 直接在瀏覽器開啟（零 AI 額度消耗）',
-  },
-  tools: {
-    title: '斜線工具與擴充',
-    subtitle: '開關內建轉換工具，並自訂 AI 指令、文字片段或載入 Python / JSON 外掛',
-  },
-  selection: {
-    title: '反白動作',
-    subtitle: '在任何視窗反白文字後按熱鍵，快速翻譯、潤飾或除錯，結果可一鍵貼回原視窗',
-  },
-  appearance: {
-    title: '外觀與縮放',
-    subtitle: `即時預覽介面縮放、動畫、視窗背景與 ${THEME_SKINS.length} 款風格主題`,
-  },
-  general: {
-    title: '熱鍵與效能',
-    subtitle: '設定全域快捷鍵、視窗收合行為、預設模型與預熱加速',
-  },
-}
-
 const actionPresetOptions = computed<SelectOption[]>(() =>
   draft.value.presets.map((p) => ({ value: p.id, label: p.name || p.id }))
 )
-
-const enabledToolCount = computed(() => {
-  const dis = new Set((draft.value.disabledLocalTools || []).map((x) => x.toLowerCase()))
-  const builtInOn = LOCAL_SLASH_COMMANDS.filter((t) => !dis.has(t.cmd)).length
-  const customOn = draft.value.customPlugins.filter((p) => p.enabled).length
-  const extOn = (props.externalPlugins || []).filter(
-    (e) => !e.error && !dis.has(e.id.toLowerCase())
-  ).length
-  return builtInOn + customOn + extOn
-})
 
 const menuCloseTick = ref(0)
 
@@ -178,7 +176,7 @@ function handleSave() {
     p.name = (p.name || '').trim() || p.cmd || '自訂指令'
   }
   for (const pr of clean.presets || []) {
-    pr.name = (pr.name || '').trim() || '未命名主題'
+    pr.name = (pr.name || '').trim() || '未命名分頁'
   }
   emit('save', clean)
 }
@@ -194,65 +192,18 @@ function handleSave() {
       <div class="modal-shell">
         <!-- Left Navigation Rail -->
         <aside class="nav-rail">
-          <div class="nav-brand">設定</div>
+          <label class="nav-search">
+            <Search :size="13" />
+            <input v-model="query" type="text" placeholder="搜尋設定" aria-label="搜尋設定" @keydown="onSearchKey" />
+          </label>
           <nav class="nav-list">
-            <button
-              type="button"
-              class="nav-item"
-              :class="{ active: activeTab === 'presets' }"
-              @click="activeTab = 'presets'"
-            >
-              <Layers :size="14" />
-              <span>主題與角色</span>
-            </button>
-            <button
-              type="button"
-              class="nav-item"
-              :class="{ active: activeTab === 'shortcuts' }"
-              @click="activeTab = 'shortcuts'"
-            >
-              <Globe :size="14" />
-              <span>快捷網址</span>
-              <span class="nav-count">{{ draft.webShortcuts.length }}</span>
-            </button>
-            <button
-              type="button"
-              class="nav-item"
-              :class="{ active: activeTab === 'tools' }"
-              @click="activeTab = 'tools'"
-            >
-              <Puzzle :size="14" />
-              <span>工具與擴充</span>
-              <span class="nav-count">{{ enabledToolCount }}</span>
-            </button>
-            <button
-              type="button"
-              class="nav-item"
-              :class="{ active: activeTab === 'selection' }"
-              @click="activeTab = 'selection'"
-            >
-              <Sparkles :size="14" />
-              <span>反白動作</span>
-              <span class="nav-count">{{ draft.selectionActions.length }}</span>
-            </button>
-            <button
-              type="button"
-              class="nav-item"
-              :class="{ active: activeTab === 'appearance' }"
-              @click="activeTab = 'appearance'"
-            >
-              <Palette :size="14" />
-              <span>外觀與縮放</span>
-            </button>
-            <button
-              type="button"
-              class="nav-item"
-              :class="{ active: activeTab === 'general' }"
-              @click="activeTab = 'general'"
-            >
-              <Sliders :size="14" />
-              <span>熱鍵與效能</span>
-            </button>
+            <template v-for="g in NAV" :key="g.label">
+              <div class="nav-group">{{ g.label }}</div>
+              <button v-for="i in g.items" :key="i.id" type="button" class="nav-item" :class="{ active: !query.trim() && activeTab === i.id }" @click="openPage(i.id)">
+                <component :is="i.icon" :size="14" />
+                <span>{{ i.title }}</span>
+              </button>
+            </template>
           </nav>
           <div class="nav-about" :title="appVersion ? `Flit ${appVersion}` : 'Flit'">
             <FlitMark :size="18" />
@@ -262,11 +213,10 @@ function handleSave() {
         </aside>
 
         <!-- Right Content Pane -->
-        <div class="content-pane">
+        <div ref="paneEl" class="content-pane">
           <header class="pane-header">
             <div class="pane-heading">
-              <h2 class="qc-modal-title">{{ navMeta[activeTab].title }}</h2>
-              <p>{{ navMeta[activeTab].subtitle }}</p>
+              <h2 class="qc-modal-title">{{ query.trim() ? '搜尋結果' : TITLES[activeTab] }}</h2>
             </div>
             <button type="button" class="qc-close" @click="emit('close')" title="關閉 (Esc)">
               <X :size="15" />
@@ -276,13 +226,23 @@ function handleSave() {
 
           <!-- Each tab is its own component (settings/*Pane.vue); KeepAlive keeps a
                pane's selection / scroll state while switching tabs. -->
-          <KeepAlive>
-            <PresetsPane v-if="activeTab === 'presets'" />
-            <ShortcutsPane v-else-if="activeTab === 'shortcuts'" />
-            <ToolsPane v-else-if="activeTab === 'tools'" />
-            <SelectionPane v-else-if="activeTab === 'selection'" />
+          <div v-if="query.trim()" class="pane-body">
+            <div v-if="results.length" class="set-card">
+              <button v-for="e in results" :key="e.label" type="button" class="set-row press result" @click="openEntry(e)">
+                <span class="toggle-title">{{ e.label }}</span><span class="set-value">{{ TITLES[e.page] }}</span>
+              </button>
+            </div>
+            <div v-else class="empty-editor">找不到「{{ query.trim() }}」</div>
+          </div>
+          <KeepAlive v-else>
+            <WindowPane v-if="activeTab === 'window'" />
             <AppearancePane v-else-if="activeTab === 'appearance'" />
-            <GeneralPane v-else />
+            <HotkeysPane v-else-if="activeTab === 'hotkeys'" />
+            <PresetsPane v-else-if="activeTab === 'presets'" />
+            <SelectionPane v-else-if="activeTab === 'selection'" />
+            <SlashPane v-else-if="activeTab === 'slash'" />
+            <ModelPane v-else-if="activeTab === 'model'" />
+            <DataPane v-else />
           </KeepAlive>
 
           <footer class="modal-footer">

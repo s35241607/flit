@@ -59,15 +59,6 @@
   text-overflow: ellipsis;
 }
 
-.qc-settings .nav-brand {
-  font-family: var(--font-display);
-  font-size: 14px;
-  font-weight: 700;
-  color: var(--text-primary);
-  padding: 0 8px 4px;
-  letter-spacing: 0.01em;
-}
-
 .qc-settings .nav-list {
   display: flex;
   flex-direction: column;
@@ -109,22 +100,6 @@
   font-weight: 600;
 }
 
-.qc-settings .nav-count {
-  /* Room for two digits: 10 to 9 moves nothing beside it. */
-  box-sizing: border-box;
-  min-width: 23px;
-  text-align: center;
-  margin-left: auto;
-  font-family: var(--font-mono);
-  font-size: 10px;
-  padding: 1px 5px;
-  border-radius: 999px;
-  background: var(--bg-elevated);
-  color: var(--text-muted);
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-
 /* Right Content Pane */
 .qc-settings .content-pane {
   flex: 1;
@@ -145,13 +120,6 @@
 
 .qc-settings .pane-heading h2 {
   line-height: 1.3;
-}
-
-.qc-settings .pane-heading p {
-  font-size: 11.5px;
-  color: var(--text-muted);
-  margin-top: 2px;
-  line-height: 1.4;
 }
 
 .qc-settings .pane-body {
@@ -243,12 +211,6 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
-}
-
-.qc-settings .tpl-head {
-  font-size: 10.5px;
-  color: var(--text-muted);
-  padding: 4px 7px 5px;
 }
 
 .qc-settings .tpl-item {
@@ -395,12 +357,6 @@
 .qc-settings .token-pill:hover {
   border-color: var(--skin-accent);
   background: var(--skin-accent-soft);
-}
-
-.qc-settings .label-inline {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
 }
 
 .qc-settings .field input[type='text'],
@@ -631,26 +587,13 @@
   color: var(--skin-accent);
 }
 
-.qc-settings .rec-tag {
-  margin-left: auto;
-  font-size: 10px;
-  line-height: 1.2;
-  padding: 2px 6px;
-  border-radius: 999px;
-  background: var(--skin-accent);
-  color: var(--skin-accent-fg);
-  font-weight: 700;
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-
 .qc-settings .mode-card p {
   font-size: 11px;
   color: var(--text-secondary);
   line-height: 1.45;
 }
 
-/* Cards with a thumbnail on top, like the theme cards (外觀與縮放: the motion levels
+/* Cards with a thumbnail on top, like the theme cards (外觀: the motion levels
    and the background effects). The thumbnail runs edge to edge; text sits below. */
 .qc-settings .section-head-row {
   display: flex;
@@ -951,14 +894,6 @@
   background: var(--danger-soft);
 }
 
-.qc-settings .chip-hint {
-  margin-left: auto;
-  font-size: 11px;
-  color: var(--text-muted);
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-
 .qc-settings .delete-btn {
   display: inline-flex;
   align-items: center;
@@ -1085,21 +1020,6 @@
   border-color: var(--border-subtle);
   color: var(--skin-accent);
   font-weight: 600;
-}
-
-.qc-settings .subtab-count {
-  /* Room for two digits: 10 to 9 moves nothing beside it. */
-  box-sizing: border-box;
-  min-width: 23px;
-  text-align: center;
-  font-family: var(--font-mono);
-  font-size: 10px;
-  padding: 1px 5px;
-  border-radius: 999px;
-  background: var(--bg-elevated);
-  color: var(--text-muted);
-  white-space: nowrap;
-  flex-shrink: 0;
 }
 
 .qc-settings .bulk-btns {
@@ -1355,18 +1275,9 @@
   color: var(--danger);
 }
 
-.qc-settings .history-row {
-  margin-top: 10px;
-}
-
 .qc-settings .history-clear-btn {
   height: 32px;
   align-self: flex-start;
-}
-
-.qc-settings .history-note {
-  font-size: 11px;
-  color: var(--text-muted);
 }
 
 .qc-settings .history-clear-btn.armed {
@@ -1428,59 +1339,16 @@
   font-weight: 600;
 }
 
-.qc-settings .zoom-toggle-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding-top: 9px;
-  border-top: 1px solid var(--border-subtle);
-  cursor: pointer;
-}
-
 .qc-settings .skin-section {
   display: flex;
   flex-direction: column;
   gap: 8px;
 }
 
-.qc-settings .skin-section-head {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--text-secondary);
-}
-
 .qc-settings .skin-grid {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
   gap: 8px;
-}
-
-/* General Groups */
-.qc-settings .general-layout {
-  gap: 16px;
-}
-
-.qc-settings .settings-group {
-  display: flex;
-  flex-direction: column;
-  gap: 9px;
-}
-
-.qc-settings .group-label {
-  font-size: 11px;
-  font-weight: 700;
-  color: var(--skin-accent);
-  letter-spacing: 0.04em;
-}
-
-.qc-settings .toggle-list {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
 }
 
 .qc-settings .toggle-row {
@@ -1501,30 +1369,6 @@
   color: var(--text-primary);
 }
 
-/* A setting that is kept but would not take effect right now (its note says why). */
-.qc-settings .fine-text-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  /* Room for a note of two lines: the row keeps its height while the note changes. */
-  min-height: 78px;
-  padding: 8px 11px;
-  border-radius: 9px;
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-subtle);
-}
-
-.qc-settings .fine-text-row .toggle-desc {
-  font-variant-numeric: tabular-nums;
-}
-
-.qc-settings .fine-text-row .btn-secondary {
-  width: 64px;
-  justify-content: center;
-  text-align: center;
-}
-
 .qc-settings .toggle-row.muted .toggle-title {
   color: var(--text-secondary);
 }
@@ -1536,17 +1380,6 @@
 .qc-settings .toggle-desc {
   font-size: 11px;
   color: var(--text-secondary);
-}
-
-/* 操作電腦's work folder, under its switch. */
-.qc-settings .folder-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 11px;
-  border-radius: 9px;
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-subtle);
 }
 
 .qc-settings .folder-label {
@@ -1598,13 +1431,6 @@
   background: var(--skin-accent-fg);
 }
 
-.qc-settings .api-box {
-  padding: 9px 11px;
-  border-radius: 9px;
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-subtle);
-}
-
 .qc-settings .api-input-row {
   display: flex;
   align-items: center;
@@ -1621,10 +1447,6 @@
   padding: 0 10px;
   white-space: nowrap;
   flex-shrink: 0;
-}
-
-.qc-settings .transfer-row .api-input-row {
-  flex-wrap: wrap;
 }
 
 .qc-settings .hint-error {
@@ -1697,3 +1519,44 @@
 .qc-settings .btn-primary:hover {
   filter: brightness(1.06);
 }
+
+/* Pages, search and rows of settings */
+.qc-settings .nav-rail { gap: 6px; }
+.qc-settings .nav-list { gap: 2px; flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: none; }
+.qc-settings .nav-about { margin-top: 0; }
+.qc-settings .nav-item { padding: 7px 10px; }
+.qc-settings .nav-group { font-size: 11px; color: var(--text-muted); padding: 8px 10px 2px; white-space: nowrap; }
+.qc-settings .nav-group:first-child { padding-top: 4px; }
+.qc-settings .nav-search { display: flex; align-items: center; gap: 6px; height: 30px; padding: 0 8px; border-radius: 8px; background: var(--bg-surface); border: 1px solid var(--border-subtle); color: var(--text-muted); flex-shrink: 0; }
+.qc-settings .nav-search:focus-within { border-color: var(--skin-accent); }
+.qc-settings .nav-search svg { flex-shrink: 0; }
+.qc-settings .nav-search input { all: unset; flex: 1; min-width: 0; font-size: 12px; color: var(--text-primary); }
+.qc-settings .nav-search input::placeholder { color: var(--text-muted); }
+.qc-settings .pane-header { align-items: center; }
+.qc-settings .part-tabs { align-self: flex-start; }
+.qc-settings .part-body { display: flex; flex-direction: column; gap: 13px; }
+.qc-settings .set-group { display: flex; flex-direction: column; gap: 7px; }
+.qc-settings .set-title { font-size: 11.5px; font-weight: 600; color: var(--text-secondary); white-space: nowrap; }
+.qc-settings .set-card { border-radius: 9px; background: var(--bg-elevated); border: 1px solid var(--border-subtle); }
+.qc-settings .set-row { display: flex; align-items: center; gap: 10px; min-height: 44px; box-sizing: border-box; padding: 6px 12px; width: 100%; }
+.qc-settings .set-row + .set-row { border-top: 1px solid var(--border-subtle); }
+.qc-settings .set-row.press { cursor: pointer; }
+.qc-settings .set-row > div:first-child:not(.set-control), .qc-settings .set-text { flex: 1; min-width: 0; }
+.qc-settings .set-row.muted .toggle-title { color: var(--text-secondary); }
+.qc-settings .set-row.muted .switch { opacity: 0.6; }
+.qc-settings .set-row.fine { min-height: 56px; }
+.qc-settings .set-row.folder { min-height: 40px; }
+.qc-settings .set-row.found, .qc-settings .found { outline: 2px solid var(--skin-accent); outline-offset: -1px; border-radius: 9px; }
+.qc-settings button.set-row { background: none; border: 0; border-radius: 0; color: inherit; text-align: left; justify-content: space-between; }
+.qc-settings button.set-row + .set-row { border-top: 1px solid var(--border-subtle); }
+.qc-settings button.set-row:hover { background: var(--bg-hover); }
+.qc-settings .set-control { width: 190px; flex-shrink: 0; }
+.qc-settings .set-control.wide { width: 260px; }
+.qc-settings .set-value { font-size: 11.5px; color: var(--text-secondary); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.qc-settings .set-btn { width: 72px; display: inline-flex; align-items: center; justify-content: center; }
+.qc-settings .set-key { font-family: var(--font-mono); font-size: 10.5px; color: var(--text-secondary); white-space: nowrap; }
+.qc-settings .zoom-name { display: flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 600; color: var(--text-primary); }
+@container settingsmodal (max-width: 560px) {
+  .qc-settings .set-control, .qc-settings .set-control.wide { width: 170px; }
+}
+.qc-settings .api-input-row.field { flex-direction: row; }

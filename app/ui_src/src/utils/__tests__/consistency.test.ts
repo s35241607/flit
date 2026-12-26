@@ -59,14 +59,14 @@ describe('one way of doing each thing', () => {
         .map((m) => `${file}: ${m[0]}`)
     )
     // Captions of a field or a row, not a control's own label.
-    expect(swaps.filter((s) => !/Prompt 內容模板|執行所屬分頁|'Python'/.test(s))).toEqual([])
+    expect(swaps.filter((s) => !/'Prompt' : '內容'|'Python'/.test(s))).toEqual([])
     expect(hits(/act-label">(已)?複製/g, withoutComments)).toEqual([])
   })
 
   it('keeps the room of a scrollbar that can appear', () => {
     // Otherwise the text beside it wraps anew the moment it does. Left out: popups and
     // help whose content is fixed while they are up, and a strip whose bar is hidden.
-    const FIXED = /preset-strip|skin-menu|tpl-dropdown|(ComputerAccessIntro|ShortcutsHelp|CustomSelect)\.vue/
+    const FIXED = /preset-strip|nav-list|skin-menu|tpl-dropdown|(ComputerAccessIntro|ShortcutsHelp|CustomSelect)\.vue/
     const scrollers = Object.entries(sources).flatMap(([file, text]) =>
       [...styleOf(file, text).matchAll(/([^{}]*)\{([^{}]*overflow-y: *auto;[^{}]*)\}/g)]
         .filter(([, , body]) => !body.includes('scrollbar-gutter: stable'))

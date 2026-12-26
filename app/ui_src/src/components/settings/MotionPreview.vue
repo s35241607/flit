@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /**
- * Thumbnail of one motion level (Settings → 外觀與縮放 → 動畫效果): a tab highlight that
+ * Thumbnail of one motion level (Settings → 外觀 → 動畫與背景): a tab highlight that
  * moves, a popover that opens and closes, and a composer whose reply is generating.
  * It holds a still frame until `playing` (card hovered or keyboard-focused), so the
  * page runs nothing on its own. The still frame already hints at the level: a motion

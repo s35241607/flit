@@ -87,8 +87,8 @@ watch(
 </script>
 
 <template>
-  <div class="pane-body">
-    <div class="chip-bar">
+  <div class="part-body">
+    <div class="chip-bar" data-set="urls">
       <button
         v-for="sc in draft.webShortcuts"
         :key="sc.id"
@@ -103,7 +103,7 @@ watch(
 
       <button type="button" class="entity-chip add" @click="addWebShortcut()">
         <Plus :size="12" />
-        <span>自訂新增</span>
+        <span>新增網址</span>
       </button>
 
       <div class="tpl-anchor" @click.stop>
@@ -113,12 +113,11 @@ watch(
           :class="{ active: showTemplateMenu }"
           @click="showTemplateMenu = !showTemplateMenu"
         >
-          <span>常用範本</span>
+          <span>範本</span>
           <ChevronDown :size="12" />
         </button>
         <Transition name="qc-pop">
           <div v-if="showTemplateMenu" class="tpl-dropdown">
-            <div class="tpl-head">點選即可加入並自訂公司網域</div>
             <button
               v-for="tpl in COMPANY_SHORTCUT_TEMPLATES"
               :key="tpl.keyword"
@@ -137,7 +136,7 @@ watch(
     <div v-if="selectedShortcut" class="editor-stack">
       <div class="two-col">
         <label class="field">
-          <span>顯示名稱</span>
+          <span>名稱</span>
           <input
             v-model="selectedShortcut.name"
             type="text"
@@ -145,7 +144,7 @@ watch(
           />
         </label>
         <label class="field">
-          <span>觸發指令</span>
+          <span>指令</span>
           <div class="prefix-input">
             <span class="input-prefix">/</span>
             <input
@@ -159,7 +158,7 @@ watch(
 
       <div class="field">
         <div class="field-head-row">
-          <span>搜尋網址模板</span>
+          <span>網址</span>
           <div class="token-helpers">
             <button
               type="button"
@@ -190,7 +189,7 @@ watch(
       <div class="preview-card">
         <div class="preview-top">
           <span class="preview-cmd-label">
-            即時預覽：<code>/{{ selectedShortcut.keyword || 'kw' }}</code>
+            試試看 <code>/{{ selectedShortcut.keyword || 'kw' }}</code>
           </span>
           <input
             v-model="testQuery"
@@ -205,7 +204,7 @@ watch(
             @click="testOpenShortcut"
           >
             <ExternalLink :size="11" />
-            <span>測試開啟</span>
+            <span>開啟</span>
           </button>
         </div>
         <div class="preview-url">{{ selectedShortcutPreview }}</div>
@@ -218,21 +217,21 @@ watch(
           class="adv-toggle"
           @click="showShortcutAdvanced = !showShortcutAdvanced"
         >
-          <span>進階選項（空白首頁・單號自動辨識）</span>
+          <span>進階</span>
           <ChevronDown :size="13" :class="{ rotated: showShortcutAdvanced }" />
         </button>
         <div v-if="showShortcutAdvanced" class="adv-body">
           <label class="field">
-            <span>只打 /{{ selectedShortcut.keyword || '指令' }} 不帶字詞時開啟（選填）</span>
+            <span>沒有輸入關鍵字時開啟</span>
             <input
               v-model="selectedShortcut.homeUrl"
               type="text"
-              placeholder="留空會自動開啟該網站首頁"
+              placeholder="留空則開啟網站首頁"
             />
           </label>
           <div class="field">
             <div class="field-head-row">
-              <span>貼上文字自動偵測（正規表示式，選填）</span>
+              <span>貼上符合的文字時自動提示（正規表示式）</span>
               <div class="token-helpers">
                 <button
                   type="button"
@@ -253,7 +252,7 @@ watch(
             <input
               v-model="selectedShortcut.autoPattern"
               type="text"
-              placeholder="設定後，直接貼上 PROJ-123 免打指令就會出現開啟提示"
+              placeholder="例如：PROJ-123 這類單號"
             />
           </div>
         </div>
@@ -266,12 +265,12 @@ watch(
           @click="deleteWebShortcut(selectedShortcut.id)"
         >
           <Trash2 :size="12" />
-          <span>刪除此捷徑</span>
+          <span>刪除網址</span>
         </button>
       </div>
     </div>
     <div v-else class="empty-editor">
-      尚無快捷網址，請點上方「自訂新增」或「常用範本」建立。
+      還沒有快捷網址，按「新增網址」或從範本加入。
     </div>
   </div>
 </template>

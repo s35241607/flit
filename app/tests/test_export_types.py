@@ -24,9 +24,8 @@ def test_messages_name_settings_tabs_that_exist() -> None:
     if not src.exists():
         return
     modal = (src / "components" / "SettingsModal.vue").read_text(encoding="utf-8")
-    tabs = re.findall(r"^    title: '(.+)',$", modal, re.M)
-    tabs += [t for t in re.findall(r"<span>(.+)</span>", modal) if any(title.endswith(t) for title in tabs)]
-    assert "熱鍵與效能" in tabs
+    tabs = re.findall(r"id: '\w+', title: '([^']+)'", modal)
+    assert len(tabs) == 8 and "模型與金鑰" in tabs
     files = [*APP.glob("*.py"), *src.rglob("*.vue"), *(f for f in src.rglob("*.ts") if "__tests__" not in f.parts)]
     files += [APP.parent / "README.md", APP.parent / "SECURITY.md"]
     named = [(f.name, m) for f in files if f.exists()

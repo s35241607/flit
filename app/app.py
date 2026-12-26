@@ -1331,7 +1331,7 @@ class FlitApp:
         want = on is True
         preset = next((p for p in self.settings.get("presets") or [] if p.get("id") == preset_id), None)
         if preset is None:
-            return {"ok": False, "error": "找不到這個主題"}
+            return {"ok": False, "error": "找不到這個分頁"}
         if want:
             folder, reason = validate_work_folder(str(preset.get("workFolder") or ""))
             if not folder:
@@ -1352,7 +1352,7 @@ class FlitApp:
         tool_policy.validate_work_folder."""
         preset = next((p for p in self.settings.get("presets") or [] if p.get("id") == preset_id), None)
         if preset is None:
-            return {"ok": False, "error": "請先儲存這個主題，再選擇工作資料夾"}
+            return {"ok": False, "error": "請先儲存這個分頁，再選擇工作資料夾"}
         try:
             picked = self._pick_file(webview.FileDialog.FOLDER)
         except Exception as exc:
@@ -1384,7 +1384,7 @@ class FlitApp:
         want = on is True
         preset = next((p for p in self.settings.get("presets") or [] if p.get("id") == preset_id), None)
         if preset is None:
-            return {"ok": False, "error": "找不到這個主題"}
+            return {"ok": False, "error": "找不到這個分頁"}
         if preset.get("webSearch") is not want:
             preset["webSearch"] = want
             self.settings = save_settings(self.settings)

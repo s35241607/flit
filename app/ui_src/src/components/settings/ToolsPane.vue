@@ -13,10 +13,9 @@ import { LOCAL_SLASH_COMMANDS, STARTER_CUSTOM_PLUGINS } from '../../utils/localT
 import { type CustomSlashPlugin } from '../../types'
 import { useSettingsContext } from './context'
 import { callApi } from '../../utils/bridge'
+import { part } from './nav'
 
 const { draft, externalPlugins, pluginsDir, actionPresetOptions, menuCloseTick, reloadPlugins } = useSettingsContext()
-
-const toolsSubTab = ref<'builtin' | 'plugins'>('builtin')
 
 const selectedPluginId = ref<string>(draft.value.customPlugins[0]?.id || '')
 
@@ -117,38 +116,18 @@ watch(
 </script>
 
 <template>
-  <div class="pane-body">
-    <div class="subtab-bar">
-      <div class="subtab-pills">
-        <button
-          type="button"
-          class="subtab-btn"
-          :class="{ active: toolsSubTab === 'builtin' }"
-          @click="toolsSubTab = 'builtin'"
-        >
-          <span>內建斜線工具</span>
-          <span class="subtab-count" :style="{ minWidth: `calc(${String(LOCAL_SLASH_COMMANDS.length).length * 2 + 3}ch + 12px)` }">{{ LOCAL_SLASH_COMMANDS.filter((t) => isToolEnabled(t.cmd)).length }} / {{ LOCAL_SLASH_COMMANDS.length }}</span>
-        </button>
-        <button
-          type="button"
-          class="subtab-btn"
-          :class="{ active: toolsSubTab === 'plugins' }"
-          @click="toolsSubTab = 'plugins'"
-        >
-          <span>自訂擴充</span>
-          <span class="subtab-count">{{ draft.customPlugins.length + (externalPlugins?.length || 0) }}</span>
-        </button>
-      </div>
-
-      <div v-if="toolsSubTab === 'builtin'" class="bulk-btns">
+  <div class="part-body">
+    <div v-if="part.slash === 'builtin'" class="subtab-bar" data-set="builtin">
+      <span class="set-value">已開啟 {{ LOCAL_SLASH_COMMANDS.filter((t) => isToolEnabled(t.cmd)).length }} / {{ LOCAL_SLASH_COMMANDS.length }}</span>
+      <div class="bulk-btns">
         <button type="button" class="token-pill" @click="setBuiltInToolsPreset('all')">全部開啟</button>
-        <button type="button" class="token-pill" @click="setBuiltInToolsPreset('essential')">精簡常用</button>
+        <button type="button" class="token-pill" @click="setBuiltInToolsPreset('essential')">只開常用</button>
         <button type="button" class="token-pill" @click="setBuiltInToolsPreset('none')">全部關閉</button>
       </div>
     </div>
 
     <!-- Built-in 15 Local Tools Switch Grid -->
-    <div v-if="toolsSubTab === 'builtin'" class="tools-grid">
+    <div v-if="part.slash === 'builtin'" class="tools-grid">
       <div
         v-for="tool in LOCAL_SLASH_COMMANDS"
         :key="tool.cmd"
@@ -175,177 +154,178 @@ watch(
 
     <!-- Custom Plugins & External Plugins Folder -->
     <div v-else class="plugins-section">
-      <div class="chip-bar">
-        <button
-          v-for="plug in draft.customPlugins"
-          :key="plug.id"
-          type="button"
-          class="entity-chip"
-          :class="{ active: plug.id === selectedPluginId, muted: !plug.enabled }"
-          @click="selectedPluginId = plug.id"
-        >
-          <span class="kw-badge">/{{ plug.cmd || '?' }}</span>
-          <span>{{ plug.name || '未命名' }}</span>
-        </button>
-
-        <button type="button" class="entity-chip add" @click="addCustomPlugin()">
-          <Plus :size="12" />
-          <span>新增自訂指令</span>
-        </button>
-
-        <div class="tpl-anchor" @click.stop>
+      <template v-if="part.slash === 'custom'">
+        <div class="chip-bar" data-set="custom">
           <button
+            v-for="plug in draft.customPlugins"
+            :key="plug.id"
             type="button"
-            class="entity-chip tpl-trigger"
-            :class="{ active: showPluginTemplateMenu }"
-            @click="showPluginTemplateMenu = !showPluginTemplateMenu"
+            class="entity-chip"
+            :class="{ active: plug.id === selectedPluginId, muted: !plug.enabled }"
+            @click="selectedPluginId = plug.id"
           >
-            <span>範本</span>
-            <ChevronDown :size="12" />
+            <span class="kw-badge">/{{ plug.cmd || '?' }}</span>
+            <span>{{ plug.name || '未命名' }}</span>
           </button>
-          <Transition name="qc-pop">
-            <div v-if="showPluginTemplateMenu" class="tpl-dropdown">
-              <div class="tpl-head">一鍵加入常用職場擴充</div>
+
+          <button type="button" class="entity-chip add" @click="addCustomPlugin()">
+            <Plus :size="12" />
+            <span>新增指令</span>
+          </button>
+
+          <div class="tpl-anchor" @click.stop>
+            <button
+              type="button"
+              class="entity-chip tpl-trigger"
+              :class="{ active: showPluginTemplateMenu }"
+              @click="showPluginTemplateMenu = !showPluginTemplateMenu"
+            >
+              <span>範本</span>
+              <ChevronDown :size="12" />
+            </button>
+            <Transition name="qc-pop">
+              <div v-if="showPluginTemplateMenu" class="tpl-dropdown">
+                <button
+                  v-for="tpl in STARTER_CUSTOM_PLUGINS"
+                  :key="tpl.cmd"
+                  type="button"
+                  class="tpl-item"
+                  @click="addCustomPlugin(tpl)"
+                >
+                  <span class="kw-badge">/{{ tpl.cmd }}</span>
+                  <span class="tpl-name">{{ tpl.name }}</span>
+                </button>
+              </div>
+            </Transition>
+          </div>
+        </div>
+
+        <div v-if="selectedPlugin" class="editor-stack">
+          <div class="plugin-meta-bar">
+            <div class="kind-switch">
               <button
-                v-for="tpl in STARTER_CUSTOM_PLUGINS"
-                :key="tpl.cmd"
                 type="button"
-                class="tpl-item"
-                @click="addCustomPlugin(tpl)"
+                class="kind-pill"
+                :class="{ active: selectedPlugin.kind === 'prompt' }"
+                @click="selectedPlugin.kind = 'prompt'"
               >
-                <span class="kw-badge">/{{ tpl.cmd }}</span>
-                <span class="tpl-name">{{ tpl.name }}</span>
+                交給 AI
+              </button>
+              <button
+                type="button"
+                class="kind-pill"
+                :class="{ active: selectedPlugin.kind === 'snippet' }"
+                @click="selectedPlugin.kind = 'snippet'"
+              >
+                貼上固定文字
               </button>
             </div>
-          </Transition>
-        </div>
-      </div>
 
-      <div v-if="selectedPlugin" class="editor-stack">
-        <div class="plugin-meta-bar">
-          <div class="kind-switch">
-            <button
-              type="button"
-              class="kind-pill"
-              :class="{ active: selectedPlugin.kind === 'prompt' }"
-              @click="selectedPlugin.kind = 'prompt'"
-            >
-              AI 提示詞指令
-            </button>
-            <button
-              type="button"
-              class="kind-pill"
-              :class="{ active: selectedPlugin.kind === 'snippet' }"
-              @click="selectedPlugin.kind = 'snippet'"
-            >
-              本地文字片段（零額度）
-            </button>
-          </div>
-
-          <div class="inline-switch" @click="selectedPlugin.enabled = !selectedPlugin.enabled">
-            <span>啟用</span>
-            <button
-              type="button"
-              class="switch sm"
-              :class="{ on: selectedPlugin.enabled }"
-              role="switch"
-              aria-label="啟用"
-              :aria-checked="selectedPlugin.enabled"
-            >
-              <span class="switch-thumb" />
-            </button>
-          </div>
-        </div>
-
-        <div class="two-col">
-          <label class="field">
-            <span>顯示名稱</span>
-            <input v-model="selectedPlugin.name" type="text" placeholder="例如：週報模板、商務英文信" />
-          </label>
-          <label class="field">
-            <span>觸發指令</span>
-            <div class="prefix-input">
-              <span class="input-prefix">/</span>
-              <input v-model="selectedPlugin.cmd" type="text" placeholder="weekly、mail、pr" />
-            </div>
-          </label>
-        </div>
-
-        <div class="two-col">
-          <label class="field">
-            <span>簡短說明</span>
-            <input v-model="selectedPlugin.description" type="text" placeholder="顯示於斜線選單右側" />
-          </label>
-
-          <div v-if="selectedPlugin.kind === 'prompt'" class="field">
-            <span>執行所屬分頁</span>
-            <CustomSelect
-              :model-value="selectedPlugin.presetId"
-              :options="actionPresetOptions"
-              @update:model-value="(v) => (selectedPlugin!.presetId = String(v))"
-            />
-          </div>
-          <div v-else class="field">
-            <span>執行後自動複製</span>
-            <div
-              class="toggle-row compact"
-              @click="selectedPlugin.autoCopy = !selectedPlugin.autoCopy"
-            >
-              <span class="toggle-desc">產出片段立即複製到剪貼簿</span>
+            <div class="inline-switch" @click="selectedPlugin.enabled = !selectedPlugin.enabled">
+              <span>啟用</span>
               <button
                 type="button"
                 class="switch sm"
-                :class="{ on: selectedPlugin.autoCopy }"
+                :class="{ on: selectedPlugin.enabled }"
                 role="switch"
-                aria-label="執行後自動複製"
-                :aria-checked="selectedPlugin.autoCopy"
+                aria-label="啟用"
+                :aria-checked="selectedPlugin.enabled"
               >
                 <span class="switch-thumb" />
               </button>
             </div>
           </div>
-        </div>
 
-        <div class="field">
-          <div class="field-head-row">
-            <span>{{ selectedPlugin.kind === 'prompt' ? 'Prompt 內容模板' : '文字片段內容' }}</span>
-            <div class="token-helpers">
-              <button type="button" class="token-pill" @click="appendPluginToken('{{input}}')">
-                + &#123;&#123;input&#125;&#125;
-              </button>
-              <button type="button" class="token-pill" @click="appendPluginToken('{{date}}')">
-                + &#123;&#123;date&#125;&#125;
-              </button>
-              <button type="button" class="token-pill" @click="appendPluginToken('{{datetime}}')">
-                + &#123;&#123;datetime&#125;&#125;
-              </button>
+          <div class="two-col">
+            <label class="field">
+              <span>名稱</span>
+              <input v-model="selectedPlugin.name" type="text" placeholder="例如：週報模板、商務英文信" />
+            </label>
+            <label class="field">
+              <span>指令</span>
+              <div class="prefix-input">
+                <span class="input-prefix">/</span>
+                <input v-model="selectedPlugin.cmd" type="text" placeholder="weekly、mail、pr" />
+              </div>
+            </label>
+          </div>
+
+          <div class="two-col">
+            <label class="field">
+              <span>說明</span>
+              <input v-model="selectedPlugin.description" type="text" placeholder="顯示於斜線選單右側" />
+            </label>
+
+            <div v-if="selectedPlugin.kind === 'prompt'" class="field">
+              <span>使用的分頁</span>
+              <CustomSelect
+                :model-value="selectedPlugin.presetId"
+                :options="actionPresetOptions"
+                @update:model-value="(v) => (selectedPlugin!.presetId = String(v))"
+              />
+            </div>
+            <div v-else class="field">
+              <span>執行後自動複製</span>
+              <div
+                class="toggle-row compact"
+                @click="selectedPlugin.autoCopy = !selectedPlugin.autoCopy"
+              >
+                <span class="toggle-desc">複製到剪貼簿</span>
+                <button
+                  type="button"
+                  class="switch sm"
+                  :class="{ on: selectedPlugin.autoCopy }"
+                  role="switch"
+                  aria-label="執行後自動複製"
+                  :aria-checked="selectedPlugin.autoCopy"
+                >
+                  <span class="switch-thumb" />
+                </button>
+              </div>
             </div>
           </div>
-          <textarea
-            v-model="selectedPlugin.template"
-            rows="3"
-            placeholder="輸入提示詞或文字片段內容，可使用 {{input}}、{{date}}、{{datetime}} 變數…"
-          />
+
+          <div class="field">
+            <div class="field-head-row">
+              <span>{{ selectedPlugin.kind === 'prompt' ? 'Prompt' : '內容' }}</span>
+              <div class="token-helpers">
+                <button type="button" class="token-pill" @click="appendPluginToken('{{input}}')">
+                  + &#123;&#123;input&#125;&#125;
+                </button>
+                <button type="button" class="token-pill" @click="appendPluginToken('{{date}}')">
+                  + &#123;&#123;date&#125;&#125;
+                </button>
+                <button type="button" class="token-pill" @click="appendPluginToken('{{datetime}}')">
+                  + &#123;&#123;datetime&#125;&#125;
+                </button>
+              </div>
+            </div>
+            <textarea
+              v-model="selectedPlugin.template"
+              rows="3"
+              placeholder="輸入內容"
+            />
+          </div>
+
+          <div class="editor-footer">
+            <button
+              type="button"
+              class="delete-btn"
+              @click="deleteCustomPlugin(selectedPlugin.id)"
+            >
+              <Trash2 :size="12" />
+              <span>刪除指令</span>
+            </button>
+          </div>
         </div>
 
-        <div class="editor-footer">
-          <button
-            type="button"
-            class="delete-btn"
-            @click="deleteCustomPlugin(selectedPlugin.id)"
-          >
-            <Trash2 :size="12" />
-            <span>刪除此擴充</span>
-          </button>
-        </div>
-      </div>
-
-      <!-- External Python / JSON Plugins Folder -->
-      <div class="ext-plugins-box">
+        <div v-else class="empty-editor">還沒有自訂指令，按「新增指令」或從範本加入。</div>
+      </template>
+      <div v-else class="ext-plugins-box" data-set="ext">
         <div class="ext-head">
           <div class="ext-title-row">
             <FileCode2 :size="13" />
-            <span>外掛資料夾（支援 .py / .json）</span>
+            <span>外掛資料夾</span>
           </div>
           <div class="ext-actions">
             <button
@@ -412,7 +392,7 @@ watch(
           </div>
         </div>
         <div v-else class="ext-empty">
-          尚無外掛。點擊上方「範例外掛」可立即建立示範用的 <code>/sys</code> Python 外掛，或將自寫的 <code>.py</code> / <code>.json</code> 放入資料夾後按「重新載入」。
+          還沒有外掛。把 <code>.py</code> 或 <code>.json</code> 放進資料夾，再按「重新載入」。
         </div>
       </div>
     </div>

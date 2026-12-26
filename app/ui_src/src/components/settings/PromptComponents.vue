@@ -68,7 +68,7 @@ function toggle(c: OutputComponent) {
         @click="helpOpen = !helpOpen"
       >
         <ChevronRight :size="12" class="pc-chevron" :class="{ open: helpOpen }" />
-        <span>哪些回覆會變成元件？</span>
+        <span>說明</span>
       </button>
     </div>
 

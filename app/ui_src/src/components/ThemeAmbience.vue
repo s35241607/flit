@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /**
- * Optional background mood per theme (Settings → 外觀與縮放 → 主題氛圍特效), drawn
+ * Optional background mood per theme (Settings → 外觀 → 動畫與背景), drawn
  * behind every surface. Budget (DESIGN.md "Motion"): only transform / opacity animate,
  * soft edges come from gradients (no filter / backdrop-filter), large areas stay at or
  * below 0.25 opacity, and nothing runs while the window is hidden (html[data-paused])

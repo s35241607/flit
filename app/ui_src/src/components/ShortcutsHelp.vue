@@ -29,7 +29,7 @@ const split = (combo: string) =>
 const groups = computed<{ title: string; note?: string; rows: Row[] }[]>(() => [
   {
     title: '全域熱鍵',
-    note: '在任何程式中都有效，可在設定 → 熱鍵與效能修改',
+    note: '在任何程式中都有效，可在設定 → 快捷鍵修改',
     rows: [
       { keys: [split(props.hotkey || 'Alt+Space')], label: '喚出 / 隱藏 Flit' },
       ...(props.translateHotkey
@@ -101,7 +101,7 @@ const groups = computed<{ title: string; note?: string; rows: Row[] }[]>(() => [
     rows: [
       {
         keys: [['Ctrl', props.presetCount > 1 ? `1–${Math.min(9, props.presetCount)}` : '1']],
-        label: '切換到第 N 個主題分頁',
+        label: '切換到第 N 個分頁',
       },
       { keys: [['Ctrl', 'M']], label: '開啟模型選單' },
       { keys: [['Ctrl', 'Shift', 'E']], label: '切換思考強度' },

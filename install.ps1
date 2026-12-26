@@ -12,7 +12,7 @@
   不需要系統管理員權限：程式與資料都裝在目前使用者底下。
 
 .PARAMETER NoAutoStart
-  不要開機自動啟動（之後可在 設定 → 熱鍵與效能 開啟）。
+  不要開機自動啟動（之後可在 設定 → 視窗 開啟）。
 
 .PARAMETER NoLaunch
   安裝完不要立即啟動 Flit。
@@ -212,7 +212,7 @@ Write-Host "  $Shortcut"
 
 Write-Step '開機自動啟動'
 $state = (Invoke-AppPython @('install_support.py', 'autostart', $(if ($NoAutoStart) { 'off' } elseif ($Update) { 'keep' } else { 'on' }))) -join ''
-Write-Host $(if ($state -eq 'on') { '  已開啟（可在 設定 → 熱鍵與效能 關閉）' } else { '  未開啟' })
+Write-Host $(if ($state -eq 'on') { '  已開啟（可在 設定 → 視窗 關閉）' } else { '  未開啟' })
 
 Write-Step '偵測 AI 引擎'
 $engines = @(Invoke-AppPython @('install_support.py', 'engines'))

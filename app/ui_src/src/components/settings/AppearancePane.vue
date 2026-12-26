@@ -13,6 +13,9 @@ import {
 import { THEME_SKINS, type MotionLevel, type ThemeSkin } from '../../types'
 import { graphicsCap } from '../../utils/gpu'
 import { useSettingsContext } from './context'
+import SetSwitch from './SetSwitch.vue'
+import PartTabs from './PartTabs.vue'
+import { part } from './nav'
 import ThemeSkinCard from '../ThemeSkinCard.vue'
 import ThemeAmbience from '../ThemeAmbience.vue'
 import MotionPreview from './MotionPreview.vue'
@@ -139,210 +142,183 @@ function toggleScaleWindowWithZoom() {
 
 <template>
   <div class="pane-body appearance-body">
-    <div class="zoom-card">
-      <div class="zoom-card-head">
-        <div class="skin-section-head">
-          <ZoomIn :size="13" />
-          <span>介面縮放</span>
-          <span class="count-pill">{{ draft.uiZoom }}%</span>
-        </div>
-        <button
-          v-if="draft.uiZoom !== 100"
-          type="button"
-          class="zoom-reset-link"
-          @click="updateDraftZoom(100)"
-        >
-          <RotateCcw :size="11" />
-          <span>重設 100%</span>
-        </button>
-      </div>
-
-      <div class="zoom-slider-row">
-        <span class="zoom-bound">70%</span>
-        <input
-          type="range"
-          class="zoom-slider"
-          min="70"
-          max="150"
-          step="5"
-          :value="draft.uiZoom"
-          @input="onZoomSliderInput"
-          @change="onZoomSliderCommit"
-        />
-        <span class="zoom-bound">150%</span>
-      </div>
-
-      <div class="zoom-presets">
-        <button
-          v-for="pct in zoomPresets"
-          :key="pct"
-          type="button"
-          class="zoom-preset-btn"
-          :class="{ active: draft.uiZoom === pct }"
-          @click="updateDraftZoom(pct)"
-        >
-          {{ pct }}%
-        </button>
-      </div>
-
-      <div class="zoom-toggle-row" @click="toggleScaleWindowWithZoom">
-        <div>
-          <div class="toggle-title">視窗隨縮放等比調整尺寸</div>
-          <div class="toggle-desc">
-            縮放時以視窗中心等比調整大小，並自動限制在目前螢幕工作區內
-          </div>
-        </div>
-        <button
-          type="button"
-          class="switch"
-          :class="{ on: draft.scaleWindowWithZoom }"
-          role="switch"
-          aria-label="視窗隨縮放等比調整尺寸"
-          :aria-checked="draft.scaleWindowWithZoom"
-        >
-          <span class="switch-thumb" />
-        </button>
-      </div>
-    </div>
-
-    <div class="skin-section">
-      <div class="section-head-row">
-        <div class="skin-section-head">
-          <Sparkles :size="13" />
-          <span>動畫效果</span>
-        </div>
-        <span class="section-hint">移到卡片上預覽</span>
-      </div>
-      <div class="mode-grid">
-        <button
-          v-for="opt in motionOptions"
-          :key="opt.value"
-          type="button"
-          class="mode-card has-preview"
-          :class="{ active: draft.motionLevel === opt.value }"
-          :aria-pressed="draft.motionLevel === opt.value"
-          @click="pickMotion(opt.value)"
-          @mouseenter="motionHover = opt.value"
-          @mouseleave="motionHover = null"
-          @focus="onMotionFocus($event, opt.value)"
-          @blur="motionFocus = null"
-        >
-          <MotionPreview
-            :level="opt.value"
-            :playing="motionHover === opt.value || motionFocus === opt.value"
+    <PartTabs page="appearance" :tabs="[{ id: 'theme', label: '主題' }, { id: 'effects', label: '動畫與背景' }, { id: 'zoom', label: '縮放' }]" />
+    <template v-if="part.appearance === 'theme'">
+      <div class="skin-section" data-set="dark">
+        <div class="set-title">暗色</div>
+        <div class="skin-grid">
+          <ThemeSkinCard
+            v-for="skin in darkSkins"
+            :key="skin.id"
+            :skin="skin"
+            :selected="draft.theme === skin.id"
+            @pick="pickTheme(skin.id)"
           />
-          <div class="mode-card-body">
-            <div class="mode-head">
-              <component :is="opt.icon" :size="14" class="mode-icon" />
-              <span class="mode-title">{{ opt.label }}</span>
-            </div>
-            <p>{{ opt.desc }}</p>
-          </div>
-        </button>
+        </div>
       </div>
-      <p v-if="motionCapNote" class="toggle-desc">{{ motionCapNote }}</p>
-    </div>
 
-    <div class="skin-section">
-      <div class="skin-section-head">
-        <Layers :size="13" />
-        <span>背景效果</span>
+      <div class="skin-section" data-set="light">
+        <div class="set-title">亮色</div>
+        <div class="skin-grid">
+          <ThemeSkinCard
+            v-for="skin in lightSkins"
+            :key="skin.id"
+            :skin="skin"
+            :selected="draft.theme === skin.id"
+            @pick="pickTheme(skin.id)"
+          />
+        </div>
       </div>
-      <div class="fx-grid">
-        <div
-          class="fx-card"
-          :class="{ on: draft.ambientEffects, muted: Boolean(ambienceBlocker) }"
-          @click="toggleAmbience"
-          @mouseenter="ambHover = true"
-          @mouseleave="ambHover = false"
-          @focusin="ambFocus = isFocusVisible($event)"
-          @focusout="ambFocus = false"
-        >
-          <div class="amb-thumb" aria-hidden="true">
-            <ThemeAmbience :skin="draft.theme" :active="ambHover || ambFocus" preview />
-            <span class="amb-ui"><i /><i /></span>
-          </div>
-          <div class="fx-body">
-            <div class="fx-head">
-              <span class="toggle-title">主題氛圍特效</span>
-              <button
-                type="button"
-                class="switch"
-                :class="{ on: draft.ambientEffects }"
-                role="switch"
-                :aria-checked="draft.ambientEffects"
-                aria-label="主題氛圍特效"
-              >
-                <span class="switch-thumb" />
-              </button>
+    </template>
+    <template v-else-if="part.appearance === 'effects'">
+      <div class="skin-section" data-set="motion">
+        <div class="section-head-row">
+          <div class="set-title">動畫</div>
+          <span class="section-hint">移到卡片上預覽</span>
+        </div>
+        <div class="mode-grid">
+          <button
+            v-for="opt in motionOptions"
+            :key="opt.value"
+            type="button"
+            class="mode-card has-preview"
+            :class="{ active: draft.motionLevel === opt.value }"
+            :aria-pressed="draft.motionLevel === opt.value"
+            @click="pickMotion(opt.value)"
+            @mouseenter="motionHover = opt.value"
+            @mouseleave="motionHover = null"
+            @focus="onMotionFocus($event, opt.value)"
+            @blur="motionFocus = null"
+          >
+            <MotionPreview
+              :level="opt.value"
+              :playing="motionHover === opt.value || motionFocus === opt.value"
+            />
+            <div class="mode-card-body">
+              <div class="mode-head">
+                <component :is="opt.icon" :size="14" class="mode-icon" />
+                <span class="mode-title">{{ opt.label }}</span>
+              </div>
+              <p>{{ opt.desc }}</p>
             </div>
-            <div class="toggle-desc">
-              {{ ambienceBlocker || '依主題飄落櫻花、閃爍星空或流動極光；收起視窗即停止' }}
+          </button>
+        </div>
+        <p v-if="motionCapNote" class="toggle-desc">{{ motionCapNote }}</p>
+      </div>
+
+      <div class="skin-section" data-set="fx">
+        <div class="set-title">背景</div>
+        <div class="fx-grid">
+          <div
+            class="fx-card"
+            :class="{ on: draft.ambientEffects, muted: Boolean(ambienceBlocker) }"
+            @click="toggleAmbience"
+            @mouseenter="ambHover = true"
+            @mouseleave="ambHover = false"
+            @focusin="ambFocus = isFocusVisible($event)"
+            @focusout="ambFocus = false"
+          >
+            <div class="amb-thumb" aria-hidden="true">
+              <ThemeAmbience :skin="draft.theme" :active="ambHover || ambFocus" preview />
+              <span class="amb-ui"><i /><i /></span>
+            </div>
+            <div class="fx-body">
+              <div class="fx-head">
+                <span class="toggle-title">氛圍特效</span>
+                <button
+                  type="button"
+                  class="switch"
+                  :class="{ on: draft.ambientEffects }"
+                  role="switch"
+                  :aria-checked="draft.ambientEffects"
+                  aria-label="氛圍特效"
+                >
+                  <span class="switch-thumb" />
+                </button>
+              </div>
+              <div class="toggle-desc">
+                {{ ambienceBlocker || '櫻花、星空或極光，依主題而定' }}
+              </div>
+            </div>
+          </div>
+
+          <div
+            class="fx-card"
+            :class="{ on: draft.glassBackdrop, muted: Boolean(glassBlocker) }"
+            @click="toggleGlass"
+          >
+            <GlassPreview :on="draft.glassBackdrop && !glassBlocker" />
+            <div class="fx-body">
+              <div class="fx-head">
+                <span class="toggle-title">毛玻璃</span>
+                <button
+                  type="button"
+                  class="switch"
+                  :class="{ on: draft.glassBackdrop }"
+                  role="switch"
+                  :aria-checked="draft.glassBackdrop"
+                  aria-label="毛玻璃"
+                >
+                  <span class="switch-thumb" />
+                </button>
+              </div>
+              <div class="toggle-desc">
+                {{ glassBlocker || '透出桌面的顏色' }}
+              </div>
             </div>
           </div>
         </div>
+      </div>
 
-        <div
-          class="fx-card"
-          :class="{ on: draft.glassBackdrop, muted: Boolean(glassBlocker) }"
-          title="只在視窗使用中顯示"
-          @click="toggleGlass"
-        >
-          <GlassPreview :on="draft.glassBackdrop && !glassBlocker" />
-          <div class="fx-body">
-            <div class="fx-head">
-              <span class="toggle-title">毛玻璃背景</span>
-              <button
-                type="button"
-                class="switch"
-                :class="{ on: draft.glassBackdrop }"
-                role="switch"
-                :aria-checked="draft.glassBackdrop"
-                aria-label="毛玻璃背景"
-              >
-                <span class="switch-thumb" />
-              </button>
-            </div>
-            <div class="toggle-desc">
-              {{ glassBlocker || '透出桌面色彩，卡片維持不透明；文字邊緣略柔和' }}
-            </div>
+    </template>
+    <template v-else>
+      <div class="zoom-card" data-set="zoom">
+        <div class="zoom-card-head">
+          <div class="zoom-name">
+            <span>介面縮放</span>
+            <span class="count-pill">{{ draft.uiZoom }}%</span>
           </div>
+          <button
+            v-if="draft.uiZoom !== 100"
+            type="button"
+            class="zoom-reset-link"
+            @click="updateDraftZoom(100)"
+          >
+            <RotateCcw :size="11" />
+            <span>重設 100%</span>
+          </button>
         </div>
-      </div>
-    </div>
 
-    <div class="skin-section">
-      <div class="skin-section-head">
-        <Moon :size="13" />
-        <span>暗色系</span>
-        <span class="count-pill">{{ darkSkins.length }}</span>
-      </div>
-      <div class="skin-grid">
-        <ThemeSkinCard
-          v-for="skin in darkSkins"
-          :key="skin.id"
-          :skin="skin"
-          :selected="draft.theme === skin.id"
-          @pick="pickTheme(skin.id)"
-        />
-      </div>
-    </div>
+        <div class="zoom-slider-row">
+          <span class="zoom-bound">70%</span>
+          <input
+            type="range"
+            class="zoom-slider"
+            min="70"
+            max="150"
+            step="5"
+            :value="draft.uiZoom"
+            @input="onZoomSliderInput"
+            @change="onZoomSliderCommit"
+          />
+          <span class="zoom-bound">150%</span>
+        </div>
 
-    <div class="skin-section">
-      <div class="skin-section-head">
-        <Sun :size="13" />
-        <span>亮色系</span>
-        <span class="count-pill">{{ lightSkins.length }}</span>
+        <div class="zoom-presets">
+          <button
+            v-for="pct in zoomPresets"
+            :key="pct"
+            type="button"
+            class="zoom-preset-btn"
+            :class="{ active: draft.uiZoom === pct }"
+            @click="updateDraftZoom(pct)"
+          >
+            {{ pct }}%
+          </button>
+        </div>
+
       </div>
-      <div class="skin-grid">
-        <ThemeSkinCard
-          v-for="skin in lightSkins"
-          :key="skin.id"
-          :skin="skin"
-          :selected="draft.theme === skin.id"
-          @pick="pickTheme(skin.id)"
-        />
-      </div>
-    </div>
+      <div class="set-card"><SetSwitch :model-value="draft.scaleWindowWithZoom" data-set="scaleWindow" label="視窗跟著縮放" @update:model-value="toggleScaleWindowWithZoom" /></div>
+    </template>
   </div>
 </template>

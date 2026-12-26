@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /**
- * Thumbnail for the glass setting (Settings → 外觀與縮放 → 背景效果): a small window
+ * Thumbnail for the glass setting (Settings → 外觀 → 動畫與背景): a small window
  * over a colourful desktop. With `on` its background lets the desktop through,
  * blurred, while its card stays opaque, as in the app (DESIGN.md "Glass"). Nothing
  * here animates except the one fade when the switch flips.

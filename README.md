@@ -46,7 +46,7 @@ Flit 原名 **Antigravity Quick Chat**，以前是 Antigravity 的外掛；現�
   - **遮住個資**：在本機找出畫面裡像電話、Email、卡號、身分證字號、金鑰的文字並標成黃色，按 `H` 一次蓋上馬賽克。文字辨識可能漏掉（字越小越容易漏），分享前請再看一次。
   - **翻譯**：AI 直接看圖，譯文顯示在浮動結果卡片，可對照與朗讀原文。
   - **朗讀**、**複製文字**：用 Windows 內建的文字辨識在本機讀出文字，截圖不會送給 AI。支援**繁體中文、簡體中文、英文、日文**，同一張圖混用也能讀；需要 Windows 已安裝該語言的文字辨識（設定會列出缺少的語言）。很小的字或書法字體仍可能認錯。
-  - **加強文字辨識（選填）**：在「設定 → 熱鍵與效能」下載 PP-OCRv6 模型後，藝術字、小字和混合語言會準很多，同樣在本機辨識、不送出圖片。框選後先顯示 Windows 的結果，再換成更準的；文字很多的大範圍仍用 Windows。下載 60 MB，安裝後約 105 MB，隨時可以移除。
+  - **加強文字辨識（選填）**：在「設定 → 反白與框選 → 框選畫面」下載 PP-OCRv6 模型後，藝術字、小字和混合語言會準很多，同樣在本機辨識、不送出圖片。框選後先顯示 Windows 的結果，再換成更準的；文字很多的大範圍仍用 Windows。下載 60 MB，安裝後約 105 MB，隨時可以移除。
   - **提問**：**解釋畫面**與**抓重點**直接在浮動卡片回答，**整理成表格**在主視窗回答（可排序、匯出），或附上圖片自己輸入問題。這幾項會把框選的圖片交給 AI。
 - **打字切換視窗（`Alt + W`）**：列出所有開著的視窗，用標題、程式名稱、字首縮寫或中文搜尋。`Enter` 切換、`Ctrl + Enter` 切過去並**貼上最新回覆**、`Shift + Enter` 把視窗**拉到目前的螢幕**、`Alt + 1` ~ `9` 直選。視窗標題只留在記憶體裡，不寫入磁碟；使用統計只記程式名稱。
 - **接上你已有的 AI（5 種引擎）**：在模型選單（`Ctrl + M`）切換分頁即可換引擎，`Ctrl + Shift + E` 調整思考強度；換引擎或模型後，對話會接著原本的內容繼續。模型清單直接向各引擎查詢，新模型推出不必等 Flit 更新。
@@ -56,7 +56,7 @@ Flit 原名 **Antigravity Quick Chat**，以前是 Antigravity 的外掛；現�
   | **Antigravity** | `agy` CLI 並登入過一次；模型選單顯示 5 小時與每週額度 |
   | **Claude**（Claude Code） | `claude` CLI 並登入；模型選單同樣顯示額度。預設只開放 Read 工具，**網路搜尋**與**操作電腦**要逐分頁開啟 |
   | **Codex** | `codex` CLI 或 Codex App 並登入（唯讀沙箱） |
-  | **Claude API** / **Gemini API** | 在「設定 → 熱鍵與效能」填入 Anthropic / Gemini API Key（以 Windows DPAPI 加密保存） |
+  | **Claude API** / **Gemini API** | 在「設定 → 模型與金鑰」填入 Anthropic / Gemini API Key（以 Windows DPAPI 加密保存） |
 
 - **網路搜尋（Claude Code 專用，`Ctrl + Shift + S`）**：在分頁上開啟後，Claude 會自己上網查，回覆中列出搜尋過程和可點開的來源。搜尋字詞由模型撰寫並送到搜尋服務，所以預設關閉。需要 Claude Code 2.1.259 以上。
 - **操作電腦（Claude Code 專用，`Ctrl + Shift + D`）**：選一個工作資料夾，Claude 就能讀寫檔案、執行 PowerShell 指令。
@@ -74,7 +74,7 @@ Flit 原名 **Antigravity Quick Chat**，以前是 Antigravity 的外掛；現�
   - **程式碼**：語法高亮、行號、長內容摺疊，一鍵複製或存檔。
 - **完成通知**：Flit 不在前景時，回覆好了、失敗或等待你允許，會在螢幕右下角提示，點一下就打開；沒看過的回覆會在左側分頁圖示標上小點。可以在設定中關閉。
 - **對話紀錄（`Ctrl + H`）**：側欄依日期列出過去的對話，可以搜尋，點一下就切換過去接著問（空白分頁也會提供「繼續上次對話」），或匯出成 Markdown 檔；只存在本機，保留期間可設定，總量上限 100 MB，也可以完全關閉。
-- **備份設定**：「設定 → 熱鍵與效能」可以匯出、匯入設定檔（不含 API 金鑰、外掛信任與操作電腦的授權）。
+- **備份設定**：「設定 → 紀錄與備份」可以匯出、匯入設定檔（不含 API 金鑰、外掛信任與操作電腦的授權）。
 - **角色分頁（Presets）**：左側列內建**翻譯**、**閒聊**、**程式快問**，`Ctrl + 1` ~ `9` 秒切；每個分頁可設定自己的 System Prompt、圖示、模型，以及是否開啟網路搜尋與操作電腦。
 - **18 套暗色與亮色風格**：午夜藍調、夜櫻微醺、賽博龐克、抹茶靜謐、焦糖拿鐵、深海極光、純黑極簡、復古終端、酒紅絲絨、春櫻粉白、北歐純白、奶霜燕麥、晴空薄荷、薰衣草霧、日落暖橘、紙本墨韻、高對比、莫蘭迪。點擊即時預覽，並同步 Windows 11 圓角與邊框顏色。
 - **毛玻璃背景與動畫等級**：Windows 11 22H2 以上可開啟毛玻璃背景；動畫可選「完整」「精簡」「關閉」，並遵循 Windows 的「動畫效果」設定；電腦跟不上時會自動改用較省資源的動畫。
@@ -107,11 +107,11 @@ Flit 原名 **Antigravity Quick Chat**，以前是 Antigravity 的外掛；現�
 | :---: | :---: |
 | <img src="docs/screenshot-cyberpunk-code.png" alt="Cyberpunk Code Q&A" width="420" /> | <img src="docs/screenshot-quota.png" alt="Model Quota Popover" width="420" /> |
 
-| 反白動作設定：拖曳排序與執行方式（薰衣草霧） | 介面縮放與風格即時預覽（午夜藍調） |
+| 反白動作設定：拖曳排序與結果顯示方式（薰衣草霧） | 18 款風格主題即時預覽（午夜藍調） |
 | :---: | :---: |
 | <img src="docs/screenshot-selection-actions.png" alt="Selection Action Settings" width="420" /> | <img src="docs/screenshot-themes.png" alt="Appearance and Themes" width="420" /> |
 
-| 表格直接畫成圖表（北歐純白） | 熱鍵錄製與視窗行為設定（奶霜燕麥） |
+| 表格直接畫成圖表（北歐純白） | 分組的設定與搜尋（奶霜燕麥） |
 | :---: | :---: |
 | <img src="docs/screenshot-table-chart.png" alt="Reply Table as a Chart" width="420" /> | <img src="docs/screenshot-settings.png" alt="Hotkey Recorder and Settings" width="420" /> |
 
@@ -148,7 +148,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 
 | 參數 | 作用 |
 | :--- | :--- |
-| `-NoAutoStart` | 不要開機自動啟動（之後可在「設定 → 熱鍵與效能」開啟） |
+| `-NoAutoStart` | 不要開機自動啟動（之後可在「設定 → 視窗」開啟） |
 | `-NoLaunch` | 裝完不要立即啟動 |
 | `-KeepOldPlugin` | 保留舊的 Antigravity 外掛（兩個版本會搶同一組熱鍵） |
 | `-InstallDir <路徑>` | 改變安裝位置，預設 `%LOCALAPPDATA%\Programs\Flit` |

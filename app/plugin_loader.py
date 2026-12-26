@@ -133,7 +133,7 @@ class PluginManager:
 
     Python plugins never run inside this process: each metadata read and each run is a
     separate `python -I plugin_runner.py` with a timeout, and only files whose SHA-256
-    the user trusted (Settings → 斜線工具與擴充) are executed at all.
+    the user trusted (Settings → 斜線指令 → 外掛) are executed at all.
     """
 
     def __init__(

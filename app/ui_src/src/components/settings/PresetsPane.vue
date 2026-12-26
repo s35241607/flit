@@ -3,6 +3,7 @@ import { ref, computed, watch } from 'vue'
 import {
   Plus,
   Trash2,
+  ChevronDown,
 } from 'lucide-vue-next'
 import PresetIcon from '../PresetIcon.vue'
 import PromptComponents from './PromptComponents.vue'
@@ -44,6 +45,7 @@ const iconOptions = [
   'wand-2',
 ]
 
+const lookOpen = ref(false)
 const selectedPresetId = ref<string>(draft.value.presets[0]?.id || '')
 
 const selectedPreset = computed<Preset | undefined>(() =>
@@ -65,9 +67,9 @@ const computerReason = computed(() => {
 const presetSaved = computed(() => Boolean(selectedPreset.value && savedPresetIds.value.has(selectedPreset.value.id)))
 const computerDesc = computed(() => {
   if (computerReason.value) return computerReason.value
-  if (!presetSaved.value) return '先儲存這個主題，再選擇工作資料夾'
-  if (!selectedPreset.value?.workFolder) return '讓 Claude 在你選的資料夾裡執行指令、建立和修改檔案；可能有影響的動作都先問你。開啟時會先選資料夾'
-  return '讓 Claude 在工作資料夾裡執行指令、建立和修改檔案；可能有影響的指令、寫入檔案、連網前都先問你'
+  if (!presetSaved.value) return '先儲存這個分頁，再選擇工作資料夾'
+  if (!selectedPreset.value?.workFolder) return '在你選的資料夾裡執行指令、修改檔案，有影響的動作先問你'
+  return '在工作資料夾裡執行指令、修改檔案，有影響的動作先問你'
 })
 const pickingFolder = ref(false)
 const folderError = ref('')
@@ -150,10 +152,10 @@ function addPreset() {
   const id = `preset-${Date.now()}`
   draft.value.presets.push({
     id,
-    name: '新主題',
+    name: '新分頁',
     icon: 'sparkles',
     accent: accentPalette[draft.value.presets.length % accentPalette.length],
-    description: '自訂快速提問主題',
+    description: '自訂分頁',
     systemPrompt: '你是一位簡潔、專業且樂於助人的繁體中文助手。請直接針對重點回答。',
     model: '',
     starters: ['幫我整理這段重點', '用簡單的方式解釋這個概念'],
@@ -204,90 +206,59 @@ function deletePreset(id: string) {
       </button>
       <button type="button" class="entity-chip add" @click="addPreset">
         <Plus :size="12" />
-        <span>新增主題</span>
+        <span>新增分頁</span>
       </button>
     </div>
 
     <div v-if="selectedPreset" class="editor-stack">
-      <div class="two-col">
+      <div class="two-col" data-set="presetName">
         <label class="field">
-          <span>主題名稱</span>
+          <span>名稱</span>
           <input v-model="selectedPreset.name" type="text" placeholder="例如：翻譯、閒聊" />
         </label>
         <label class="field">
-          <span>一句話簡介</span>
+          <span>簡介</span>
           <input v-model="selectedPreset.description" type="text" placeholder="顯示於空白起始頁" />
         </label>
       </div>
 
-      <div class="field">
-        <span>圖示</span>
-        <div class="icon-grid">
-          <button
-            v-for="ic in iconOptions"
-            :key="ic"
-            type="button"
-            class="icon-choice"
-            :class="{ selected: selectedPreset.icon === ic }"
-            :aria-label="ic"
-            :aria-pressed="selectedPreset.icon === ic"
-            :style="
-              selectedPreset.icon === ic
-                ? {
-                    color: selectedPreset.accent,
-                    borderColor: selectedPreset.accent + '80',
-                    background: selectedPreset.accent + '1a',
-                  }
-                : {}
-            "
-            @click="selectedPreset.icon = ic"
-          >
-            <PresetIcon :name="ic" :size="14" />
-          </button>
-        </div>
+      <div class="field" data-set="presetModel">
+        <span>模型</span>
+        <ModelSelect
+          :model-value="selectedPreset.model || ''"
+          :models="models"
+          :quota-groups="quotaGroups"
+          :engine-icons="engineIcons"
+          :follow-default="draft.defaultModel"
+          refreshable
+          :refreshing="refreshingQuota"
+          @update:model-value="(v) => (selectedPreset!.model = v)"
+          @refresh="refreshModels"
+        />
       </div>
 
-      <div class="two-col">
-        <div class="field">
-          <span>徽章色</span>
-          <div class="swatch-row">
-            <button
-              v-for="color in accentPalette"
-              :key="color"
-              type="button"
-              class="swatch"
-              :class="{ selected: selectedPreset.accent === color }"
-              :style="{ background: color }"
-              @click="selectedPreset.accent = color"
-            />
-          </div>
-        </div>
-        <div class="field">
-          <span>專屬模型</span>
-          <ModelSelect
-            :model-value="selectedPreset.model || ''"
-            :models="models"
-            :quota-groups="quotaGroups"
-            :engine-icons="engineIcons"
-            :follow-default="draft.defaultModel"
-            refreshable
-            :refreshing="refreshingQuota"
-            @update:model-value="(v) => (selectedPreset!.model = v)"
-            @refresh="refreshModels"
-          />
-        </div>
+      <div class="field" data-set="prompt">
+        <span id="preset-prompt-label">System Prompt</span>
+        <textarea
+          aria-labelledby="preset-prompt-label"
+          v-model="selectedPreset.systemPrompt"
+          rows="4"
+          placeholder="回答的風格與規則"
+        />
+        <PromptComponents v-model="selectedPreset.systemPrompt" />
       </div>
 
-      <div class="toggle-list">
+      <div class="set-title">能力</div>
+      <div class="set-card">
         <div
-          class="toggle-row"
+          data-set="webSearch" class="set-row press"
           :class="{ muted: webSearchReason }"
           @click="selectedPreset.webSearch = !selectedPreset.webSearch"
         >
           <div>
             <div class="toggle-title">網路搜尋</div>
             <div class="toggle-desc">
-              {{ webSearchReason || '需要最新資訊時，Claude 會先上網查再回答，回覆最後附來源' }}
+              {{ webSearchReason || '需要時先上網查，回覆附來源' }}
             </div>
           </div>
           <button
@@ -302,7 +273,7 @@ function deletePreset(id: string) {
           </button>
         </div>
         <div
-          class="toggle-row"
+          data-set="computer" class="set-row press"
           :class="{ muted: computerReason || !presetSaved }"
           @click="toggleComputer"
         >
@@ -321,7 +292,7 @@ function deletePreset(id: string) {
             <span class="switch-thumb" />
           </button>
         </div>
-        <div v-if="presetSaved" class="folder-row">
+        <div v-if="presetSaved" class="set-row folder">
           <span class="folder-label">工作資料夾</span>
           <span class="ext-path folder-path" :title="selectedPreset.workFolder || undefined">
             {{ selectedPreset.workFolder || '尚未選擇' }}
@@ -333,32 +304,71 @@ function deletePreset(id: string) {
         <div v-if="folderError" class="hint-error">{{ folderError }}</div>
       </div>
 
-      <div class="field">
-        <span id="preset-prompt-label">System Prompt（角色與回覆規則）</span>
-        <textarea
-          aria-labelledby="preset-prompt-label"
-          v-model="selectedPreset.systemPrompt"
-          rows="4"
-          placeholder="設定這個主題的回答風格與規則…"
-        />
-        <PromptComponents v-model="selectedPreset.systemPrompt" />
-      </div>
-
-      <label class="field">
-        <span>快速範例指令（每行一則，最多 4 則）</span>
+      <label class="field" data-set="starters">
+        <span>範例問題（每行一則，最多 4 則）</span>
         <textarea
           :value="startersDraft"
-          rows="2"
+          rows="4"
           placeholder="翻成自然英文：…&#10;幫我潤飾這句話：…"
           @input="onStartersInput(($event.target as HTMLTextAreaElement).value)"
           @blur="onStartersBlur"
         />
       </label>
 
+      <div class="adv-box" data-set="look">
+        <button type="button" class="adv-toggle" @click="lookOpen = !lookOpen">
+          <span>圖示與顏色</span>
+          <ChevronDown :size="13" :class="{ rotated: lookOpen }" />
+        </button>
+        <div v-if="lookOpen" class="adv-body">
+          <div class="field">
+            <span>圖示</span>
+            <div class="icon-grid">
+              <button
+                v-for="ic in iconOptions"
+                :key="ic"
+                type="button"
+                class="icon-choice"
+                :class="{ selected: selectedPreset.icon === ic }"
+                :aria-label="ic"
+                :aria-pressed="selectedPreset.icon === ic"
+                :style="
+                  selectedPreset.icon === ic
+                    ? {
+                        color: selectedPreset.accent,
+                        borderColor: selectedPreset.accent + '80',
+                        background: selectedPreset.accent + '1a',
+                      }
+                    : {}
+                "
+                @click="selectedPreset.icon = ic"
+              >
+                <PresetIcon :name="ic" :size="14" />
+              </button>
+            </div>
+          </div>
+
+          <div class="field">
+            <span>顏色</span>
+            <div class="swatch-row">
+              <button
+                v-for="color in accentPalette"
+                :key="color"
+                type="button"
+                class="swatch"
+                :class="{ selected: selectedPreset.accent === color }"
+                :style="{ background: color }"
+                @click="selectedPreset.accent = color"
+              />
+            </div>
+          </div>
+        </div>
+      </div>
+
       <div v-if="draft.presets.length > 1" class="editor-footer">
         <button type="button" class="delete-btn" @click="deletePreset(selectedPreset.id)">
           <Trash2 :size="12" />
-          <span>刪除此主題</span>
+          <span>刪除分頁</span>
         </button>
       </div>
     </div>

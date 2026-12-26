@@ -42,6 +42,7 @@ import RollingNumber from './components/RollingNumber.vue'
 import QuoteButton from './components/QuoteButton.vue'
 import SelectionActionBar from './components/SelectionActionBar.vue'
 import SettingsModal from './components/SettingsModal.vue'
+import type { NavSection } from './components/settings/nav'
 import ThemeAmbience from './components/ThemeAmbience.vue'
 import WindowSwitcherList from './components/WindowSwitcherList.vue'
 import { DEFAULT_SETTINGS, PREVIEW_MODELS } from './defaults'
@@ -154,6 +155,11 @@ const {
 } = useImageAttachments({ showToast, focusInput })
 const isMultiline = ref(false)
 const showSettings = ref(false)
+const settingsPage = ref<NavSection>('window')
+function openSettings(page: NavSection = 'window') {
+  settingsPage.value = page
+  showSettings.value = true
+}
 const modelSelectRef = ref<InstanceType<typeof ModelSelect> | null>(null)
 const showSkinMenu = ref(false)
 // 對話紀錄 sidebar: beside the chat when the window is wide enough (remembered in
@@ -1306,7 +1312,7 @@ function turnsToMessages(turns: HistoryTurn[]): ChatMessage[] {
 async function continueConversation(conv: string, presetId: string, quiet = false) {
   const pid = settings.value.presets.some((p) => p.id === presetId) ? presetId : activePreset.value.id
   if (streamingByPreset[pid]) {
-    showToast('這個主題仍在回覆中，請稍候或先停止')
+    showToast('這個分頁仍在回覆中，請稍候或先停止')
     return
   }
   const res = await callApi('restore_context', pid, conv)
@@ -1997,7 +2003,7 @@ function handleHostAction(payload: HostActionPayload) {
   }
   if (payload.type === 'openSettings') {
     historyOverlay.value = false
-    showSettings.value = true
+    openSettings()
     return
   }
   if (payload.type === 'openPreset') {
@@ -2756,7 +2762,7 @@ onUnmounted(() => {
   >
     <!-- Skin Ambient Glow -->
     <div class="ambient-glow" />
-    <!-- Optional per-theme background effects (Settings → 外觀與縮放). Held still under
+    <!-- Optional per-theme background effects (Settings → 外觀 → 動畫與背景). Held still under
          the Settings modal: its blurred backdrop would be redrawn on every frame, and
          the Settings card plays the effect instead. -->
     <ThemeAmbience
@@ -2779,7 +2785,7 @@ onUnmounted(() => {
     <!-- The window is a row (DESIGN.md "Rail"): the rail, 對話紀錄 when open, then the
          chat column with its title bar. The status bar runs under all of it. -->
     <div class="shell-body">
-      <!-- Rail: 對話紀錄's toggle, one button per preset, 管理主題 and 設定. A press on it
+      <!-- Rail: 對話紀錄's toggle, one button per preset, 管理分頁 and 設定. A press on it
            moves the window like one on the title bar; its hints open to its right. -->
       <nav class="rail" data-hint-side="right" @mousedown="handleTopbarMousedown">
         <div class="rail-head">
@@ -2825,10 +2831,10 @@ onUnmounted(() => {
           </button>
         </div>
         <!-- Outside the list, which scrolls: when the presets do not fit it would clip this. -->
-        <button type="button" class="icon-btn rail-btn add-btn" title="管理主題" @click="showSettings = true">
+        <button type="button" class="icon-btn rail-btn add-btn" title="管理分頁" @click="openSettings('presets')">
           <Plus :size="15" />
         </button>
-        <button type="button" class="icon-btn rail-btn rail-settings" title="設定" @click="showSettings = true">
+        <button type="button" class="icon-btn rail-btn rail-settings" title="設定" @click="openSettings()">
           <Settings :size="16" />
         </button>
       </nav>
@@ -3001,7 +3007,7 @@ onUnmounted(() => {
     <!-- Banners -->
     <div v-if="hotkeyError || translateHotkeyError || switchHotkeyError || captureHotkeyError" class="banner">
       <span>{{ hotkeyError || translateHotkeyError || switchHotkeyError || captureHotkeyError }}</span>
-      <button type="button" @click="showSettings = true">更改熱鍵</button>
+      <button type="button" @click="openSettings('hotkeys')">更改熱鍵</button>
     </div>
 
     <div v-if="needsLogin" class="banner">
@@ -3533,6 +3539,7 @@ onUnmounted(() => {
       :capture-hotkey-error="captureHotkeyError"
       :glass-supported="glassSupported"
       :app-version="appVersion"
+      :initial-page="settingsPage"
       @close="handleCloseSettings"
       @save="handleSaveSettings"
       @preview-theme="handlePreviewTheme"
@@ -3715,7 +3722,7 @@ html[data-motion='reduced'][data-enter='run'] .shell {
   overflow-x: hidden;
   overflow-y: auto;
   scrollbar-width: none;
-  /* As tall as its buttons (it shrinks and scrolls when they do not fit), so 管理主題's
+  /* As tall as its buttons (it shrinks and scrolls when they do not fit), so 管理分頁's
      button, outside it, follows the last one. */
   flex: 0 1 auto;
   min-height: 0;
