@@ -2,6 +2,7 @@
 panel goes on any monitor, and what is drawn on the picture."""
 from __future__ import annotations
 
+import ctypes
 import io
 import itertools
 
@@ -234,7 +235,8 @@ def test_size_and_colours_show_only_with_a_tool_they_change() -> None:
         shown[tool] = all(map(picker._offered, ("smaller", "size", "larger", "colour")))
         assert picker._offered("undo") and picker._offered("translate") and not picker._offered("delete")
         assert picker._offered("style") == (tool == "text")
-    assert shown == {"": False, "mosaic": False} | {t: True for t in cm.TOOLS if t != "mosaic"}
+    plain = ("", "mosaic", "spotlight")  # nothing to choose
+    assert shown == {t: t not in plain for t in ("", *cm.TOOLS)}
     picker._tool, picker._chosen = "", _mark("arrow", (0, 0), (50, 0))
     assert picker._offered("size") and picker._offered("colour") and picker._offered("delete")
 
@@ -259,6 +261,16 @@ def test_the_mark_under_the_pointer() -> None:
     assert kind(350, 30) == "mosaic" and kind(50, 204) == "arrow" and kind(50, 215) == ""
     assert kind(320, 215) == "text" and kind(390, 215) == ""
     assert kind(105, 200) == "number"  # the one on top
+
+
+def test_a_spotlight_lies_under_the_other_marks() -> None:
+    marks = cm.Marks()
+    marks.add(_mark("arrow", (20, 50), (90, 50)))
+    marks.add(_mark("spotlight", (10, 10), (210, 110), width=0))  # drawn around the arrow
+    arrow, spot = marks.done
+    assert marks.at((50, 52), 5) is arrow and marks.at((150, 90), 5) is spot and marks.at((300, 50), 5) is None
+    assert marks.dims and marks.spots() == [(10, 10, 210, 110)] and marks.spots(but=spot) == []
+    assert marks.hidden() == []  # words around it can be read
 
 
 def test_moving_changing_and_deleting_are_undone() -> None:
@@ -585,10 +597,11 @@ def test_undo_and_redo() -> None:
 
 
 def test_a_click_draws_nothing() -> None:
-    for kind in ("rect", "arrow", "mosaic"):
+    for kind in ("rect", "arrow", "mosaic", "spotlight"):
         assert not cm.Mark(kind, "#EF4444", 4, [(5, 5)]).drawn()
     assert cm.Mark("arrow", "#EF4444", 4, [(5, 5), (60, 5)]).drawn()
     assert not cm.Mark("mosaic", "#EF4444", 4, [(5, 5), (60, 5)]).drawn()  # no height
+    assert not cm.Mark("spotlight", "#EF4444", 0, [(5, 5), (60, 5)]).drawn()
     assert not cm.Mark("text", "#EF4444", 24, [(5, 5)], "  ").drawn()
 
 
@@ -658,3 +671,136 @@ def test_a_dragged_panel_unfolds_from_its_top_edge() -> None:
     assert sc.panel_unfold(box, (360, 300), 178, 100, work, 8, True) == ((360, 300), 278)
     (_x, y), tall = sc.panel_unfold(box, (360, 854), 178, 100, work, 8, True)  # no room below
     assert y + tall == 1032 and tall == 278
+
+
+class _Pixels:
+    """A surface in plain memory, one grey value a pixel."""
+
+    def __init__(self, w: int, h: int, ground: int = 0) -> None:
+        self.w, self.h, self.hdc, self.gone = w, h, self, False
+        self.data = ctypes.create_string_buffer(bytes([ground]) * (w * h * 4), w * h * 4)
+        self.bits = ctypes.addressof(self.data)
+
+    def at(self, x: int, y: int) -> int:
+        return self.data.raw[(y * self.w + x) * 4]
+
+    def fill(self, r: tuple, value: int) -> None:
+        for y in range(r[1], r[3]):
+            ctypes.memset(self.bits + (y * self.w + r[0]) * 4, value, (r[2] - r[0]) * 4)
+
+    def dispose(self) -> None:
+        self.gone = True
+
+
+class _Gdi:
+    @staticmethod
+    def BitBlt(dst: _Pixels, x: int, y: int, w: int, h: int, src: _Pixels, sx: int, sy: int, _how: int) -> int:
+        for row in range(h):
+            ctypes.memmove(dst.bits + ((y + row) * dst.w + x) * 4, src.bits + ((sy + row) * src.w + sx) * 4, w * 4)
+        return 1
+
+    @staticmethod
+    def GdiFlush() -> int:
+        return 1
+
+
+SCREEN, DIMMED, MARK = 200, 110, 250
+
+
+def _spotlighting(monkeypatch: pytest.MonkeyPatch) -> sc.RegionPicker:
+    """A picker on a small screen in memory; a mark is a flat patch."""
+    monkeypatch.setattr(sc, "_gdi32", _Gdi)
+    monkeypatch.setattr(sc, "_Surface", _Pixels)
+    monkeypatch.setattr(sc, "draw_on_surface", lambda surf, mark, _make: surf.fill(mark.rect, MARK))
+    picker = _picker_with_panel((0, 0, 160, 100), (0, 0))
+    picker._panel_at, picker._box = None, (10, 10, 150, 90)
+    picker._bright, picker._dim, picker._shown = (_Pixels(160, 100, v) for v in (SCREEN, DIMMED, SCREEN))
+    picker._mark_words = lambda: None
+    picker._invalidate = lambda *_a: None
+    return picker
+
+
+def _on_screen(picker: sc.RegionPicker) -> bytes:
+    window = _Pixels(160, 100)
+    picker._paint_picture(window, (0, 0, 160, 100), picker._box)
+    return sc.RegionPicker._cut(window, picker._box).tobytes()
+
+
+def _drag(picker: sc.RegionPicker, *points: tuple[int, int]) -> None:
+    picker._press_at(points[0])
+    for p in points[1:]:
+        picker._move_to(p)
+
+
+def test_a_spotlight_dims_the_rest_in_the_window_and_in_the_picture(monkeypatch: pytest.MonkeyPatch) -> None:
+    pytest.importorskip("PIL.Image")
+    picker = _spotlighting(monkeypatch)
+    picker._marks.add(_mark("rect", (20, 70), (30, 80)))
+    picker._redraw_marks()
+    picker._key("S", ctrl=False, shift=False)
+    assert picker._tool == "spotlight"
+    _drag(picker, (40, 30), (41, 31))
+    assert picker._lit is None  # a click so far: nothing dims
+    picker._move_to((80, 60))
+    dragging = _on_screen(picker)
+    picker._release_at((80, 60))
+    shown = picker._shown
+    assert _on_screen(picker) == dragging  # letting go changes nothing
+    assert [shown.at(*p) for p in ((40, 30), (79, 59), (39, 30), (80, 59), (60, 60))] == [SCREEN] * 2 + [DIMMED] * 3
+    assert shown.at(25, 75) == MARK  # the other marks are not dimmed
+    _drag(picker, (100, 30), (120, 50))  # a second one: both are bright, the rest is dimmed once
+    picker._release_at((120, 50))
+    assert [shown.at(*p) for p in ((50, 40), (110, 40), (90, 40))] == [SCREEN, SCREEN, DIMMED]
+
+    picked: list[sc.Picked] = []
+    picker._on_pick = picked.append
+    monkeypatch.setattr(picker, "_go", lambda then: then())
+    for action in ("image", "save"):  # what is copied and saved is what the window shows
+        picker._finish(action, "x.png")
+    assert [p.picture.size for p in picked] == [(140, 80)] * 2
+    assert all(p.picture.tobytes() == _on_screen(picker) for p in picked)
+    assert picked[0].picture.getpixel((0, 0)) == (DIMMED,) * 3 and picked[0].picture.getpixel((40, 30)) == (SCREEN,) * 3
+
+
+def test_a_spotlight_is_moved_reshaped_and_undone(monkeypatch: pytest.MonkeyPatch) -> None:
+    pytest.importorskip("PIL.Image")
+    picker = _spotlighting(monkeypatch)
+    picker._set_tool("spotlight")
+    _drag(picker, (40, 30), (80, 60))
+    picker._release_at((80, 60))
+    picker._set_tool("")
+    lit, shown = picker._lit, picker._shown
+    _drag(picker, (60, 45), (70, 50))  # taken anywhere in it
+    dragging = _on_screen(picker)
+    picker._release_at((70, 50))
+    assert picker._marks.done[0].rect == (50, 35, 90, 65) and _on_screen(picker) == dragging
+    assert (shown.at(45, 40), shown.at(85, 60)) == (DIMMED, SCREEN)
+    _drag(picker, (90, 65), (100, 75))  # by its corner
+    dragging = _on_screen(picker)
+    picker._release_at((100, 75))
+    assert picker._marks.done[0].rect == (50, 35, 100, 75) and _on_screen(picker) == dragging
+    for rect in ((50, 35, 90, 65), (40, 30, 80, 60)):
+        picker._command("undo")
+        assert picker._marks.done[0].rect == rect and shown.at(rect[0], rect[1]) == SCREEN
+    picker._command("undo")
+    assert _on_screen(picker) == bytes([SCREEN]) * (140 * 80 * 3)
+    assert picker._lit is None and lit.gone  # the second picture is not kept for nothing
+    picker._command("redo")
+    assert (shown.at(50, 40), shown.at(100, 80)) == (SCREEN, DIMMED)
+    picker._choose(picker._marks.done[0])
+    picker._key("Delete", ctrl=False, shift=False)
+    assert shown.at(100, 80) == SCREEN
+
+
+def test_a_spotlight_given_up_leaves_nothing_dimmed(monkeypatch: pytest.MonkeyPatch) -> None:
+    pytest.importorskip("PIL.Image")
+    picker = _spotlighting(monkeypatch)
+    picker._set_tool("spotlight")
+    plain = _on_screen(picker)
+    _drag(picker, (40, 30), (80, 60))
+    assert _on_screen(picker) != plain
+    picker._back()  # Esc while the button is down
+    assert _on_screen(picker) == plain and picker._marks.done == []
+    _drag(picker, (40, 30), (80, 60))
+    picker._release_at((41, 60))  # back to no width
+    assert _on_screen(picker) == plain and picker._marks.done == [] and picker._lit is None

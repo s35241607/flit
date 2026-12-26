@@ -1,5 +1,5 @@
 """Drawing along the words of a boxed picture (screen_capture.py): a highlighter follows
-them like a text selection, a box or mosaic grows until it cuts through none. Pure
+them like a text selection, a box, mosaic or spotlight grows until it cuts through none. Pure
 functions on the lines the OCR read: [[(word, (left, top, right, bottom)), ...], ...]."""
 
 from __future__ import annotations
@@ -11,7 +11,7 @@ from capture_look import _wide
 Rect = tuple[int, int, int, int]
 Point = tuple[int, int]
 
-TOOLS = ("rect", "marker", "mosaic")
+TOOLS = ("rect", "marker", "mosaic", "spotlight")
 TOUCH = 0.3  # of a word's width and height under a box: less only brushes it
 
 
