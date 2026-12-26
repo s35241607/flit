@@ -274,7 +274,6 @@ ICON_GLYPHS = {
     "collapse": "\ue70e",
     "continue": "\ue8a7",
     "warn": "\ue7ba",
-    "enter": "\ue751",
     "speak": "\ue767",
     "stop": "\ue71a",
     "back": "\ue72b",
@@ -371,7 +370,6 @@ CHIP_RISE_DIP = 4.0
 PRESS_IN_S = 0.08  # a pressed chip squeezes in...
 PRESS_HOLD_S = 0.12  # ...stays pressed until here, then springs back (--bouncy)
 PRESS_SCALE = 0.93  # highlight / ghost button
-PRESS_BADGE_SCALE = 0.82  # number badge
 PRESS_S = PRESS_HOLD_S + BOUNCY_S
 XFADE_OUT_S = 0.12  # the old view fades out (ease-in)...
 XFADE_IN_DELAY_S = 0.05  # ...the new one fades in after this, overlapping it (ease-out)...
@@ -380,6 +378,14 @@ VIEW_IN_DELAY_S = 0.06  # ...rising the last few px on the spring
 VIEW_IN_RISE_DIP = 3.0
 VIEW_IN_SCALE = 0.97  # ...from slightly smaller (full)
 XFADE_S = max(XFADE_IN_DELAY_S + XFADE_IN_S, VIEW_IN_DELAY_S + MORPH_S)
+# A button's hint (DESIGN.md "Hints"; the page's utils/tooltip.ts has the same times).
+HINT_DELAY_S = 0.3  # after the pointer settles on a button...
+HINT_WARM_S = 0.4  # ...at once when the last hint closed less than this ago
+HINT_FADE_S = 0.12
+HINT_GAP_DIP = 8.0  # button to bubble
+HINT_MARGIN_DIP = 6.0  # kept from the screen's edges
+HINT_TEXT_DIP = 340.0  # one line: the shipped descriptions fit
+HINT_CORNER_DIP = 7.0
 EXIT_S = 0.18  # the afterimage fades out (ease-in)...
 EXIT_SCALE = 0.94  # ...shrinking to this toward the selection (full)
 SHIMMER_PERIOD_S = 1.6  # busy text: a light sweeps across it
@@ -635,6 +641,28 @@ def exit_frame(t: float, shrink: bool = True) -> tuple[float, float]:
     """(scale, opacity) of the afterimage t seconds after the toolbar hid."""
     e = cubic_bezier(*EASE_IN, t / EXIT_S)
     return (1.0 - (1.0 - EXIT_SCALE) * e) if shrink else 1.0, 1.0 - e
+
+
+def button_hint(item: dict[str, Any]) -> tuple[str, str]:
+    """(what an action bar button does, its key) for its hint; ("", "") for no hint. The key
+    is said here only, never on the button (DESIGN.md "Hints")."""
+    if not item.get("key"):
+        return "", ""
+    text = "停止朗讀" if item.get("icon") == "stop" else str(item.get("hint") or item.get("label") or "")
+    return text, str(item["key"])
+
+
+def place_hint(
+    button: tuple[int, int, int, int], w: int, h: int, work: tuple[int, int, int, int], above: bool, gap: int, margin: int
+) -> tuple[int, int]:
+    """Top-left of a hint `w` x `h` centred on `button` (left, top, right, bottom): on the
+    side away from the selection (`above`: the toolbar stands above it), else the other."""
+    left, top, right, bottom = button
+    over, under = top - gap - h, bottom + gap
+    fits_over, fits_under = over >= work[1] + margin, under + h <= work[3] - margin
+    y = over if (fits_over if above else not fits_under) else under
+    x = min((left + right - w) // 2, work[2] - margin - w)
+    return max(x, work[0] + margin), max(work[1], min(y, work[3] - h))
 
 
 def beam_phase(t: float) -> float:
@@ -1816,7 +1844,10 @@ class _Afterimage:
             _draw_image_rect(g, self._card.bitmap, (fx - left, fy - top, w * scale, h * scale), w, h)
             dst.flush()
             src = dst
-        blend = _BLENDFUNCTION(0, 0, max(0, min(255, int(round(255.0 * alpha * self._alpha0)))), AC_SRC_ALPHA)
+        self._push(src, left, top, sw, sh, alpha * self._alpha0)
+
+    def _push(self, src: _Surface, left: int, top: int, sw: int, sh: int, alpha: float) -> None:
+        blend = _BLENDFUNCTION(0, 0, max(0, min(255, int(round(255.0 * alpha)))), AC_SRC_ALPHA)
         _user32.UpdateLayeredWindow(
             self.hwnd, None, ctypes.byref(wintypes.POINT(left, top)), ctypes.byref(wintypes.SIZE(sw, sh)),
             src.hdc, ctypes.byref(wintypes.POINT(0, 0)), 0, ctypes.byref(blend), ULW_ALPHA,
@@ -1850,6 +1881,25 @@ class _Afterimage:
                 surf.dispose()
         self._src = self._card = self._dst = self._shadow = None
         self._shadow_key = None
+
+
+class _HintBubble(_Afterimage):
+    """A button's hint: the same click-through window that never takes the focus, with its
+    corners, border and shadow, but fading in and staying until stop()."""
+
+    fades = False  # still coming in: it needs frames
+
+    def step(self, now: float) -> bool:
+        if not (self.active and self.fades):
+            return False
+        self.fades = now - self._t0 < HINT_FADE_S
+        self._render(now)
+        return self.fades
+
+    def _render(self, now: float) -> None:
+        alpha = min(1.0, max(0.0, (now - self._t0) / HINT_FADE_S)) if self.fades else 1.0
+        x, y, w, h = self._rect
+        self._push(self._card, x, y, w, h, alpha)
 
 
 class FloatingSelectionTooltip:
@@ -2019,6 +2069,12 @@ class FloatingSelectionTooltip:
         self._box_font: Any = None
         self._box_font_key: tuple[Any, ...] | None = None
         self._ghost: _Afterimage | None = None
+        # The hint of the button under the pointer. The timer runs once per wait, only while
+        # the pointer rests on a button.
+        self._hint: _HintBubble | None = None
+        self._hint_timer: Any = None
+        self._hint_tick: Any = None
+        self._hint_gone: float = -HINT_WARM_S
         # Moved by the user (dragged by any part that is not a button): the top-left it was
         # left at, kept by every later view until a new selection; the work area of the
         # monitor it was left on.
@@ -2446,6 +2502,12 @@ class FloatingSelectionTooltip:
             if self._ghost is not None:
                 self._ghost.dispose()
                 self._ghost = None
+            if self._hint_timer is not None:
+                self._hint_timer.Dispose()
+                self._hint_timer = self._hint_tick = None
+            if self._hint is not None:
+                self._hint.dispose()
+                self._hint = None
             if self._form is not None:
                 try:
                     self._form.Close()
@@ -2525,6 +2587,7 @@ class FloatingSelectionTooltip:
             or self._press is not None
             or self._hl is not None
             or self._hover_moving()
+            or (self._hint is not None and self._hint.active and self._hint.fades)
             or self._needs_progress()
             or self._done is not None
             or bool(self._ink_runs)
@@ -2544,6 +2607,7 @@ class FloatingSelectionTooltip:
             if not ghost:
                 self._release_idle_surfaces()
             return ghost
+        hint = self._hint is not None and self._hint.step(now)
         if self._rebase_clocks:
             # An opening starts with the first frame that can reach the screen: showing
             # and activating the window took ~100 ms in tests, longer than the whole
@@ -2626,8 +2690,8 @@ class FloatingSelectionTooltip:
             form.Invalidate()
         if moving or progress:
             form.Update()  # paint now, inside this compositor frame
-        self._pump.min_interval = 0.0 if (moving or ghost) else PROGRESS_FRAME_S
-        return moving or progress or ghost
+        self._pump.min_interval = 0.0 if (moving or ghost or hint) else PROGRESS_FRAME_S
+        return moving or progress or ghost or hint
 
     # ---- hover, highlight, press ----------------------------------------------------
 
@@ -2685,9 +2749,93 @@ class FloatingSelectionTooltip:
         form = self._form
         if form is None or form.IsDisposed:
             return
+        self._plan_hint()
         if self._motion == "off":
             form.Invalidate()
             return
+        self._sync_pump()
+
+    # ---- the hint of a button ---------------------------------------------------------
+
+    def _hinted(self) -> tuple[str, str]:
+        """The hint of the button under the pointer. Only the action bar's have one."""
+        if self._mode != "actions" or not self._visible or not 0 <= self._hover_idx < len(self._rects):
+            return "", ""
+        return button_hint(self._rects[self._hover_idx][4])
+
+    def _plan_hint(self) -> None:
+        """The pointer is on another button, or on none: its hint after a moment, or at once
+        when it came from a button whose hint was up."""
+        self._drop_hint()
+        if not self._hinted()[1]:
+            return
+        if _now() - self._hint_gone < HINT_WARM_S:
+            self._show_hint()
+            return
+        if self._hint_timer is None:
+            import System.Windows.Forms as WF  # type: ignore
+
+            @_guarded
+            def _on_tick(_sender: Any, _e: Any) -> None:
+                self._hint_timer.Stop()
+                self._show_hint()
+
+            self._hint_timer = WF.Timer()
+            self._hint_timer.Interval = int(HINT_DELAY_S * 1000)
+            self._hint_tick = _on_tick
+            self._hint_timer.Tick += _on_tick
+        self._hint_timer.Start()
+
+    def _drop_hint(self) -> None:
+        """Gone at once: a press, a key, another view or button, hiding."""
+        if self._hint_timer is not None:
+            self._hint_timer.Stop()
+        if self._hint is not None and self._hint.active:
+            self._hint.stop()
+            self._hint_gone = _now()
+
+    def _show_hint(self) -> None:
+        text, key = self._hinted()
+        if not key or self._dragging:
+            return
+        import System.Drawing.Drawing2D as Drawing2D  # type: ignore
+
+        if self._hint is None:
+            self._hint = _HintBubble()
+        bubble = self._hint
+        if not bubble.ensure_window():
+            return
+        res, sc, s = self._paint_resources(), self._sc, self._dpi_scale
+        rgb = res.rgb
+        text_w = min(self._text_w("label", text), sc(HINT_TEXT_DIP))
+        cap = max(sc(18), self._text_w("num", key) + sc(10))  # a digit's keycap is square
+        w, h = sc(9) + text_w + sc(9) + cap + sc(6), sc(30)
+        src = bubble.source(w, h)
+        g = src.graphics
+        g.SmoothingMode = Drawing2D.SmoothingMode.AntiAlias
+        g.Clear(self._gcol(rgb["elev"]))
+        kx, ky = w - sc(6) - cap, (h - sc(18)) // 2
+        res.brush.Color = self._gcol(mix_rgb(rgb["elev"], rgb["accent"], 0.18))
+        g.FillPath(res.brush, self._round_path(float(kx), float(ky), float(cap), float(sc(18)), 4.5 * s))
+        self._draw_texts(g, [
+            ("label", text, sc(9), 0, sc(9) + text_w, h, rgb["text"], DT_LABEL | DT_END_ELLIPSIS, None),
+            ("num", key, kx, ky, kx + cap, ky + sc(18), rgb["accent"], DT_LABEL_CENTER, None),
+        ])
+        src.flush()
+        left, top = self._target_rect[:2]
+        rx, ry, rw, rh, _it = self._rects[self._hover_idx]
+        a = self._anchor
+        work = self._user_work or (
+            int(a.get("workLeft", 0)), int(a.get("workTop", 0)), int(a.get("workRight", 1920)), int(a.get("workBottom", 1080)),
+        )
+        x, y = place_hint(
+            (left + rx, top + ry, left + rx + rw, top + ry + rh), w, h, work, self._above, sc(HINT_GAP_DIP), sc(HINT_MARGIN_DIP),
+        )
+        bubble.fades = self._motion != "off"
+        bubble.start(
+            (x, y, w, h), (0.0, 0.0), shrink=False, alpha0=1.0, corner=HINT_CORNER_DIP * s, border=rgb["border"],
+            now=_now(), scale=self._dpi / 96.0, light=res.light,
+        )
         self._sync_pump()
 
     def _hl_target(self) -> tuple[tuple[str, str], tuple[int, int, int, int]] | None:
@@ -2876,6 +3024,7 @@ class FloatingSelectionTooltip:
 
         @_guarded
         def _on_mouse_down(_sender: Any, e: Any) -> None:
+            self._drop_hint()
             if e.Button != WF.MouseButtons.Left:
                 return
             idx = self._hit_test(int(e.X), int(e.Y))
@@ -2897,6 +3046,7 @@ class FloatingSelectionTooltip:
 
         @_guarded
         def _on_key_down(_sender: Any, e: Any) -> None:
+            self._drop_hint()
             code = int(e.KeyCode)
             if e.KeyCode == WF.Keys.Escape:
                 if self._mode == "busy" and self._on_cancel_busy:
@@ -3295,6 +3445,8 @@ class FloatingSelectionTooltip:
         self._snaps = [None, None]
         if self._ghost is not None and not self._ghost.active:
             self._ghost.release_buffers()
+        if self._hint is not None:
+            self._hint.release_buffers()
 
     def _hide_on_ui_thread(self, restore_prev: bool = False) -> None:
         form = self._form
@@ -3303,6 +3455,7 @@ class FloatingSelectionTooltip:
         # Always cancel an in-flight stream when the tooltip is dismissed (including
         # blur-hide), so late chunks cannot pop the dismissed card back on screen; a
         # partial already waiting for this thread is dropped with it.
+        self._drop_hint()
         self._drop_pending_stream()
         self._cancel_if_streaming()
         self._stop_speech()
@@ -3813,6 +3966,7 @@ class FloatingSelectionTooltip:
         import System.Drawing as Drawing  # type: ignore
 
         form = self._ensure_form()
+        self._drop_hint()
         was_shown = self._is_shown()
         if self._dragging:
             self._win_rect = self._real_rect()
@@ -4579,7 +4733,8 @@ class FloatingSelectionTooltip:
                 {
                     "kind": "action",
                     "id": str(act.get("id", "")),
-                    "num": str(idx + 1),
+                    "key": str(idx + 1) if idx else "Enter",
+                    "hint": str(act.get("description") or "").strip(),
                     "label": str(act.get("name", "")).strip() or f"動作 {idx + 1}",
                     "glyph": action_glyph(act.get("icon"), fluent),
                     # The first action stands out and Enter runs it.
@@ -4589,11 +4744,11 @@ class FloatingSelectionTooltip:
             )
         if text.strip() and self._on_speak is not None and self._show_custom:  # (a capture has its own)
             # The selected text itself, read at once: no model is asked.
-            items.append({"kind": "speak_sel", "id": "__speak__", "num": "S", "clickable": True,
+            items.append({"kind": "speak_sel", "id": "__speak__", "key": "S", "hint": "朗讀反白的文字", "clickable": True,
                           **self._speak_look("speak_sel")})
         if self._show_custom:
-            items.append({"kind": "custom", "id": "__custom__", "num": "", "label": "自訂…", "clickable": True})
-        items.append({"kind": "close", "id": "__close__", "num": "", "label": "×", "clickable": True})
+            items.append({"kind": "custom", "id": "__custom__", "label": "自訂…", "clickable": True})
+        items.append({"kind": "close", "id": "__close__", "key": "Esc", "hint": "關閉", "label": "×", "clickable": True})
         self._items = items
 
         work_left = int(anchor.get("workLeft", 0))
@@ -4605,7 +4760,6 @@ class FloatingSelectionTooltip:
         gap_x = sc(5)
         gap_y = sc(5)
         btn_h = sc(30)
-        badge_w = sc(18)
 
         has_icon = bool(self._res is not None and self._res.hfonts.get("icon"))
         widths: list[int] = []
@@ -4615,9 +4769,9 @@ class FloatingSelectionTooltip:
                 continue
             text_w = self._text_w("label", it["label"])
             if it["kind"] in ("action", "speak_sel"):
-                # icon, name, then its key (↵ / 1-9) on the right.
+                # icon and name; the key is in its hint.
                 lead = sc(9) + (sc(13) + sc(6) if has_icon else 0)
-                widths.append(lead + text_w + sc(8) + badge_w + sc(6))
+                widths.append(lead + text_w + sc(9))
             else:
                 widths.append(sc(10) + text_w + sc(10))
         widths = [min(w, max_bar_w - 2 * pad_x) for w in widths]  # a very long action name
@@ -4796,7 +4950,7 @@ class FloatingSelectionTooltip:
         box_text: bool = False,
     ) -> None:
         """The current view at w x h. Shapes first (GDI+), the gliding highlight over the
-        chips, badges and dots, then every label in one GDI pass (ClearType text exactly
+        chips and dots, then every label in one GDI pass (ClearType text exactly
         like TextRenderer's) and the busy text's shimmer (GDI+)."""
         import System.Drawing.Drawing2D as Drawing2D  # type: ignore
 
@@ -4818,7 +4972,6 @@ class FloatingSelectionTooltip:
         chips_elapsed = (now - self._chips_t0) if self._chips_t0 else None
         has_icon = bool(res.hfonts.get("icon"))
         texts: list[tuple[Any, ...]] = []
-        badges: list[tuple[float, float, float, float, float, tuple[int, int, int], float]] = []
         dots: list[tuple[float, float, float, tuple[int, int, int], int]] = []
         # The primary chip's fill goes over the gliding highlight (it has its own hover).
         late: list[tuple[float, float, float, float, float, tuple[int, int, int]]] = []
@@ -5006,22 +5159,12 @@ class FloatingSelectionTooltip:
             # Buttons with no border at rest grow one out of their own fill on hover.
             has_border = outlined or (hf > 0.0 and not primary)
             border = mix_rgb(rest_border, c_accent, hf)
-            if primary:
-                badge_bg = mix_rgb(fill, c_accent_fg, 0.2)
-                num_c = c_accent_fg
-            else:
-                badge_bg = mix_rgb(c_bg, c_accent, hv)
-                # The digit switches colour halfway through the badge fill: blended, both
-                # would pass through the same mid colour and the digit would vanish.
-                num_c = c_bg if hv >= 0.5 else c_accent
             if appear < 1.0:
                 fill = mix_rgb(c_bg, fill, appear)
                 txt = mix_rgb(fill, txt, appear)
                 if icon_c is not None:
                     icon_c = mix_rgb(fill, icon_c, appear)
                 border = mix_rgb(c_bg, border, appear)
-                badge_bg = mix_rgb(fill, badge_bg, appear)
-                num_c = mix_rgb(badge_bg, num_c, appear)
 
             bx, by, bw, bh = _scaled(float(rx), float(ry), float(rw), float(rh), ps)
             if primary:
@@ -5044,17 +5187,7 @@ class FloatingSelectionTooltip:
                     texts.append(("icon", str(it.get("glyph") or ICON_GLYPHS.get(str(it.get("icon", "")), "")), lx, int(ry), lx + isz, int(ry + rh),
                                   icon_c or txt, DT_LABEL_CENTER, None))
                     lx += isz + int(round(6 * s))
-                kw = int(round(18 * s))
-                kx = int(round(rx + rw - 6 * s)) - kw
-                ky = int(round(ry + (rh - kw) / 2.0))
-                badges.append((float(kx), float(ky), float(kw), float(kw), 4.5 * s, badge_bg,
-                               self._press_scale_of(it, PRESS_BADGE_SCALE, now, pressed_pose)))
-                if primary and has_icon:
-                    texts.append(("icon", ICON_GLYPHS["enter"], kx, ky, kx + kw, ky + kw, num_c, DT_LABEL_CENTER, None))
-                else:
-                    texts.append(("num", "↵" if primary else str(it["num"]), kx, ky, kx + kw, ky + kw, num_c,
-                                  DT_LABEL_CENTER, None))
-                texts.append(("label", str(it["label"]), lx, int(ry), max(lx + 1, kx - int(round(6 * s))),
+                texts.append(("label", str(it["label"]), lx, int(ry), max(lx + 1, int(rx + rw - 6 * s)),
                               int(ry + rh), txt, DT_LABEL | DT_END_ELLIPSIS, None))
             else:
                 texts.append(("label", str(it["label"]), int(rx), int(ry), int(rx + rw), int(ry + rh), txt,
@@ -5065,10 +5198,6 @@ class FloatingSelectionTooltip:
         for bx, by, bw, bh, br, colour in late:
             brush.Color = gcol(colour)
             g.FillPath(brush, self._round_path(bx, by, bw, bh, br))
-        for bx, by, bw, bh, br, colour, bs in badges:
-            bx, by, bw, bh = _scaled(bx, by, bw, bh, bs)
-            brush.Color = gcol(colour)
-            g.FillPath(brush, self._round_path(bx, by, bw, bh, br * bs))
         for dx, dy, dd, colour, alpha in dots:
             brush.Color = gcol(colour, alpha)
             ov["fill_ellipse"](g, brush, dx, dy, dd, dd)
