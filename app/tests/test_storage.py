@@ -281,3 +281,39 @@ def test_half_an_emoji_does_not_stop_a_save() -> None:
     storage.save_settings(settings)
     assert storage.load_settings()["presets"][0]["systemPrompt"] == "x?"
     assert storage.whole_text("好😀\ude00") == "好😀?"
+
+
+def test_a_bom_from_an_editor_is_not_a_damaged_file(data_dir: Path) -> None:
+    (data_dir / "settings.json").write_text(json.dumps({"theme": "nordic"}), encoding="utf-8-sig")
+    assert storage.load_settings()["theme"] == "nordic"
+    assert not list(data_dir.glob("settings.corrupt-*.json"))
+
+
+def test_a_file_held_for_a_moment_is_read_again(data_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (data_dir / "settings.json").write_text(json.dumps({"theme": "nordic"}), encoding="utf-8")
+    real, tries = Path.read_text, []
+
+    def held(self: Path, *args: object, **kwargs: object) -> str:
+        if self.name == "settings.json" and len(tries) < 2:
+            tries.append(1)
+            raise PermissionError("in use")
+        return real(self, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(Path, "read_text", held)
+    monkeypatch.setattr(storage.time, "sleep", lambda s: None)
+    assert storage.load_settings()["theme"] == "nordic"
+    assert len(tries) == 2
+
+
+@pytest.mark.parametrize("was_on", [True, False])
+def test_an_update_keeps_the_login_start_as_it_was(was_on: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+    import hotkey
+    import install_support
+
+    asked: list[bool] = []
+    monkeypatch.setattr(hotkey, "retire_legacy_startup", lambda *a: False)
+    monkeypatch.setattr(hotkey, "get_startup_enabled", lambda: was_on)
+    monkeypatch.setattr(hotkey, "set_startup_enabled", lambda on, *a: asked.append(on) or on)
+    assert install_support.main(["x", "autostart", "keep"]) == 0
+    assert install_support.main(["x", "autostart", "on"]) == 0
+    assert asked == [was_on, True]

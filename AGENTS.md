@@ -220,6 +220,7 @@ Run `install.ps1` and `deploy-local.ps1` from the user's real terminal: an agent
   2. Call `self._suppress_blur(2.0+)` on message send, window zoom, and tooltip-to-window handoff.
   3. Ignore spurious focus bounces from `agy.exe` or its child/console processes.
   4. Never overwrite another app's `TopMost` flag when restoring focus via `activate_window(hwnd)`.
+- **Signing out**: the window's close is refused (it only hides), and WinForms answers `WM_QUERYENDSESSION` with that refusal, which holds up a shutdown. `_hook_session_end` lifts it for `CloseReason.WindowsShutDown`; keep it subscribed after pywebview's own handler.
 - **Subprocess focus hygiene** (`agy_bridge.py`): Every background `subprocess.Popen` / `subprocess.run` MUST pass BOTH `creationflags=CREATE_NO_WINDOW` AND `startupinfo=_hidden_startupinfo()` (`STARTF_USESHOWWINDOW`, `wShowWindow=0`).
 
 ### Stability (`agy_bridge.py`, `app.py`)

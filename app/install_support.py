@@ -2,7 +2,7 @@ r"""The steps of install.ps1 that need Flit's own code. Run from app\ with the v
 python (the installer does):
 
     python install_support.py migrate          -> copied | none | present | failed: <reason>
-    python install_support.py autostart on|off -> on | off
+    python install_support.py autostart on|off|keep -> on | off
     python install_support.py engines          -> "+ name" / "- name" per engine, then ready | none
 
 Output is ASCII: PowerShell decodes it with the console code page.
@@ -24,11 +24,14 @@ def migrate() -> str:
     return storage.migrate_legacy_data()
 
 
-def autostart(on: bool) -> str:
+def autostart(on: bool | None) -> str:
+    """None keeps what the user chose (an update)."""
     import hotkey
 
     # The old entry starts the removed plugin copy: replace it whatever is asked for.
     hotkey.retire_legacy_startup(PYTHONW, LAUNCHER)
+    if on is None:
+        on = hotkey.get_startup_enabled()
     return "on" if hotkey.set_startup_enabled(on, PYTHONW, LAUNCHER) else "off"
 
 
@@ -50,8 +53,8 @@ def main(argv: list[str]) -> int:
     cmd = argv[1] if len(argv) > 1 else ""
     if cmd == "migrate":
         print(migrate())
-    elif cmd == "autostart" and len(argv) > 2 and argv[2] in ("on", "off"):
-        print(autostart(argv[2] == "on"))
+    elif cmd == "autostart" and len(argv) > 2 and argv[2] in ("on", "off", "keep"):
+        print(autostart(None if argv[2] == "keep" else argv[2] == "on"))
     elif cmd == "engines":
         print("\n".join(engines()))
     else:

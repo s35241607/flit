@@ -637,6 +637,7 @@ class FlitApp:
         self._closing = False
         self._blur_hooked = False
         self._deactivate_handler: Any = None
+        self._session_end_handler: Any = None
         self._visibility_gen = 0
         # "normal" | "maximized" (monitor work area) | "fullscreen" (whole monitor).
         # The frameless window has no native maximize, so geometry is managed here.
@@ -1492,7 +1493,7 @@ class FlitApp:
                 return {"ok": False, "error": "檔案太大，不像是 Flit 的設定檔"}
             data = json.loads(path.read_text(encoding="utf-8-sig"))
             picked = importable_settings(self.settings, data)
-        except (OSError, UnicodeDecodeError, ValueError) as exc:
+        except (OSError, ValueError, RecursionError) as exc:
             msg = str(exc) if isinstance(exc, ValueError) and not isinstance(exc, json.JSONDecodeError) else ""
             return {"ok": False, "error": msg or "這不是 Flit 的設定檔"}
         log.info("settings import read: %d fields", len(picked))
@@ -1744,6 +1745,38 @@ class FlitApp:
                     form.Icon = ico_obj
         except Exception:
             pass
+
+    def _hook_session_end(self) -> None:
+        """Let Windows sign out and shut down. Closing the window only hides it
+        (_on_window_closing refuses), and the same refusal answered WM_QUERYENDSESSION:
+        Flit held up the shutdown. This handler runs after pywebview's and lifts it."""
+        native = getattr(self.window, "native", None) if self.window else None
+        if native is None or self._session_end_handler is not None:
+            return
+
+        def _on_form_closing(_sender: Any, args: Any) -> None:
+            try:
+                import System.Windows.Forms as WF  # type: ignore
+
+                if args.CloseReason == WF.CloseReason.WindowsShutDown:
+                    args.Cancel = False
+                    log.info("Windows is ending the session: closing")
+            except Exception:
+                log.exception("session end handler failed")
+
+        def _subscribe() -> None:
+            self._session_end_handler = _on_form_closing
+            native.FormClosing += _on_form_closing
+
+        try:
+            if native.InvokeRequired:
+                from System import Action  # type: ignore
+
+                native.Invoke(Action(_subscribe))
+            else:
+                _subscribe()
+        except Exception:
+            log.exception("session end handler not installed")
 
     def _hook_blur_event(self) -> None:
         if self._blur_hooked:
@@ -2251,8 +2284,7 @@ class FlitApp:
                     f"{first:.2f}s" if first is not None else "n/a",
                     elapsed,
                 )
-                if err:
-                    log.warning("inline replace failed: %s", err)
+                if err:  # logged by the bridge
                     self.selection_tooltip.show_error(err)
                     return
                 cleaned = clean_result(resp_text)
@@ -2752,17 +2784,22 @@ class FlitApp:
         cleaned = (url or "").strip()
         if not cleaned:
             return {"ok": False, "error": "網址不可為空"}
-        parsed = urllib.parse.urlparse(cleaned)
+        try:
+            parsed = urllib.parse.urlparse(cleaned)
+            host = parsed.hostname or ""
+        except ValueError:  # "http://[": not an address
+            return {"ok": False, "error": "網址格式不正確"}
         if parsed.scheme.lower() not in ("http", "https"):
             return {"ok": False, "error": "僅支援 http:// 或 https:// 網址"}
         try:
             os.startfile(cleaned)
-            # Host only: full URLs carry the user's search queries.
-            log.info("open_url -> %s", parsed.netloc)
+            # Host only: full URLs carry the user's search queries (and may carry a login).
+            log.info("open_url -> %s", host)
             return {"ok": True}
         except Exception as exc:
-            log.exception("open_url failed: %s", parsed.netloc)
-            return {"ok": False, "error": str(exc)}
+            # No traceback: the error's own text holds the whole URL.
+            log.warning("open_url failed: %s (%s)", host, type(exc).__name__)
+            return {"ok": False, "error": getattr(exc, "strerror", None) or "無法開啟網址"}
 
     def paste_to_previous(self, text: str) -> dict[str, Any]:
         cleaned = (text or "").strip()
@@ -2952,6 +2989,7 @@ class FlitApp:
             )
             self._apply_native_icon(hwnd)
             self._follow_window_dpi(hwnd)
+            self._hook_session_end()
             # The size for the current zoom at the DPI of the cursor's monitor: pywebview
             # scaled the start position by the DPI of the monitor Windows created it on.
             place_window_on_monitor(

@@ -152,7 +152,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 | `-KeepOldPlugin` | 保留舊的 Antigravity 外掛（兩個版本會搶同一組熱鍵） |
 | `-InstallDir <路徑>` | 改變安裝位置，預設 `%LOCALAPPDATA%\Programs\Flit` |
 
-**更新**：`git pull` 之後再執行一次 `install.ps1`，Python 環境與設定都會保留。
+**更新**：`git pull` 之後再執行一次 `install.ps1`，Python 環境與設定都會保留，開機自動啟動也維持你原本的選擇。
 
 **移除**：
 

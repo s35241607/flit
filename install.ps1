@@ -119,6 +119,10 @@ if ((Test-Path "$AppDir\*") -and -not (Test-Path $Launcher)) {
     throw "$AppDir 已有其他檔案，不是 Flit 的程式資料夾：請用 -InstallDir 指定別的位置。"
 }
 
+# An update keeps the login start as the user set it. (The shortcut is made near the end:
+# without it the first install did not finish.)
+$Update = (Test-Path $Launcher) -and (Test-Path $Shortcut)
+
 Write-Step '檢查 uv'
 if (-not (Get-Command uv -ErrorAction SilentlyContinue)) {
     throw '找不到 uv。請先安裝：powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"，再重新開啟終端機。'
@@ -207,7 +211,7 @@ $lnk.Save()
 Write-Host "  $Shortcut"
 
 Write-Step '開機自動啟動'
-$state = (Invoke-AppPython @('install_support.py', 'autostart', $(if ($NoAutoStart) { 'off' } else { 'on' }))) -join ''
+$state = (Invoke-AppPython @('install_support.py', 'autostart', $(if ($NoAutoStart) { 'off' } elseif ($Update) { 'keep' } else { 'on' }))) -join ''
 Write-Host $(if ($state -eq 'on') { '  已開啟（可在 設定 → 熱鍵與效能 關閉）' } else { '  未開啟' })
 
 Write-Step '偵測 AI 引擎'

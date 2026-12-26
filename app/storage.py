@@ -375,7 +375,7 @@ def migrate_legacy_data(legacy: Path | None = None, target: Path | None = None) 
             if src.is_file() and name != "settings.json":
                 shutil.copy2(src, target / name)
         # settings.json last: its presence marks a finished copy (see the check above).
-        raw = json.loads((legacy / "settings.json").read_text(encoding="utf-8"))
+        raw = json.loads((legacy / "settings.json").read_text(encoding="utf-8-sig"))
         if isinstance(raw, dict) and isinstance(raw.get("trustedPlugins"), dict):
             # Keys are str(get_plugins_dir() / name), as plugin_loader builds them; the
             # plugins folder is flat.
@@ -758,12 +758,24 @@ def importable_settings(current: dict[str, Any], data: Any) -> dict[str, Any]:
     return {k: merged[k] for k in picked}
 
 
+def _read_settings_text(path: Path) -> str:
+    """settings.json as text: an editor may have added a BOM, and a backup or antivirus
+    program may hold the file for a moment. Neither makes it a damaged file (which would
+    be set aside, and the user's settings with it)."""
+    for wait in (0.1, 0.2, 0.4):
+        try:
+            return path.read_text(encoding="utf-8-sig")
+        except OSError:
+            time.sleep(wait)
+    return path.read_text(encoding="utf-8-sig")
+
+
 def load_settings() -> dict[str, Any]:
     path = settings_path()
     data = copy.deepcopy(DEFAULT_SETTINGS)
     if path.exists():
         try:
-            loaded = json.loads(path.read_text(encoding="utf-8"))
+            loaded = json.loads(_read_settings_text(path))
             if not isinstance(loaded, dict):
                 raise ValueError("settings.json is not a JSON object")
         except Exception as exc:

@@ -523,6 +523,8 @@ class PresetSession:
     lock: threading.Lock = field(default_factory=threading.Lock)
     engine: str = ENGINE_AGY
     last_assistant_text: str = ""
+    # The turn's error is the model's own text: never logged.
+    private_error: bool = False
     # The user's text of the running turn, kept so a finished turn can join the transcript.
     current_user_text: str = ""
     # What the session was started with (Claude Code only; see engines.SessionCaps).
@@ -1673,6 +1675,7 @@ class AgyBridge:
                 raw = text
                 if not raw and session.last_assistant_text:
                     raw = session.last_assistant_text
+                    session.private_error = True
                     self._turn_log.make_private(session.current_message_id)
                 raw = raw or "; ".join(map(str, event.get("errors") or []))
                 self._turn_finished(
@@ -2760,6 +2763,15 @@ class AgyBridge:
         there (Claude Code answers about 1 s sooner than when it reads a file first)."""
         pictures = list(images or [])
         prompt_text, system_prompt = whole_text(prompt_text), whole_text(system_prompt)
+        served: dict[str, PresetSession] = {}
+        report = on_complete
+
+        def on_complete(text: str, err: str | None) -> None:
+            if err:
+                sess = served.get("session")
+                private = sess is not None and sess.private_error
+                log.warning("inline run failed: %s", f"({len(err)} chars, not logged)" if private else _one_line(err))
+            report(text, err)
 
         engine = split_engine(model)[0]
         if engine in (ENGINE_CLAUDE_API, ENGINE_CODEX):
@@ -2810,8 +2822,6 @@ class AgyBridge:
             return
 
         msg_id = f"inline-{int(time.time() * 1000)}-{secrets.token_hex(3)}"
-
-        served: dict[str, PresetSession] = {}
 
         def _cb(resp_text: str, err: str | None) -> None:
             # The run session is single-use: discard it once the turn is over.

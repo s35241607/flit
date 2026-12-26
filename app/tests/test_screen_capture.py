@@ -472,3 +472,26 @@ def test_the_second_picture_stays_small():
     sheet, places = screen_text.gap_sheet(gray, [line], [(0, i % 189, [(5.0, 9.0)]) for i in range(4000)])
     assert 0 < len(places) < 8000
     assert sheet.width * sheet.height < 1.3 * screen_text.GAP_AREA and max(sheet.size) <= screen_text.OCR_MAX_SIDE
+
+
+@pytest.mark.parametrize("own_words", [True, False])
+def test_a_failed_run_is_logged_without_the_models_words(
+    bridge: AgyBridge, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, own_words: bool
+) -> None:
+    from test_bridge_dispatch import _new
+
+    session = _new("__inline_run__", "cc:some-model")
+    session.engine = agy_bridge.split_engine("cc:some-model")[0]
+    monkeypatch.setattr(bridge, "_start_session", lambda *_a, **_k: session)
+    monkeypatch.setattr(bridge, "_retire_inline_run", lambda _s: None)
+    errors: list[str | None] = []
+    bridge.run_inline_oneshot(
+        "翻譯", "", "cc:some-model", "", threading.Event(), lambda _t, e: errors.append(e), keep_standby=False
+    )
+    _until(lambda: session.proc.stdin.getvalue())  # type: ignore[attr-defined]
+    session.last_assistant_text = "秘密譯文" if own_words else ""
+    result = "" if own_words else "Overloaded"
+    bridge._handle_claude_code_event(session, {"type": "result", "subtype": "error", "is_error": True, "result": result})
+    assert len(errors) == 1 and errors[0]
+    assert "inline run failed" in caplog.text
+    assert ("not logged" in caplog.text) is own_words and "秘密" not in caplog.text
