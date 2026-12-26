@@ -1,9 +1,10 @@
-"""加強文字辨識: an optional second reading of a boxed picture with PP-OCRv6 (small), which
-reads artistic lettering, small text and mixed languages that Windows' own OCR gets wrong.
+"""加強文字辨識: an optional second reading of a boxed picture with PP-OCRv6 (small, and
+medium for the lines in doubt), which reads artistic lettering, small text and mixed
+languages that Windows' own OCR gets wrong.
 
 It is downloaded only when the user asks for it in Settings: two packages from PyPI and
-the two models from PaddlePaddle's own Hugging Face repositories, each pinned to one file
-by its SHA-256 (`FILES`). Reading happens on this machine, in a process of its own
+the models from PaddlePaddle's own Hugging Face repositories, each pinned to one file
+by its SHA-256 (`FILES`, `CAREFUL`). Reading happens on this machine, in a process of its own
 (fine_text_worker.py) that starts when the picker opens and ends IDLE_S after the last
 picture. Without it, or when it fails, Windows' reading stands.
 """
@@ -28,6 +29,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, NamedTuple
 
 from screen_text import _HANGUL, Line, OcrUnavailable, lines_text, read_lines, reading_order
+from storage import TEXT_MODELS
 
 if TYPE_CHECKING:
     from PIL import Image
@@ -36,10 +38,10 @@ log = logging.getLogger("flit.fine_text")
 
 WORKER = Path(__file__).with_name("fine_text_worker.py")
 VERSION = "ppocrv6-small-1"  # the folder; another one when FILES changes
-FINE = "small"  # the setting `textModel` (storage.TEXT_MODELS) that asks for this one
+WINDOWS, SMALL, MEDIUM = TEXT_MODELS  # the setting `textModel`
 PYTHON = (3, 12)  # what the packages below are built for (install.ps1 sets it up)
 READ_AREA = 9_000_000  # pixels at most (a 4K screen); how much text is read is the worker's REC_LENGTH
-READ_TIMEOUT_S = 12.0
+READ_TIMEOUT_S = 16.0  # over the worker's READ_BUDGET_S and CAREFUL_BUDGET_S
 START_TIMEOUT_S = 20.0
 IDLE_S = 30.0
 BELOW_NORMAL_PRIORITY_CLASS = 0x00004000
@@ -78,7 +80,13 @@ FILES = (
         150_579, "ab078671bb49f06228eadccd34f1bb501e157f7a047095ffb943ba81512c77d1",
     ),
 )
-DOWNLOAD_SIZE = sum(f.size for f in FILES)
+# 高精度: the larger model of the same family, for the lines the small one is not sure of
+# (it takes five times as long, too long for a page). It lies beside the others.
+CAREFUL = Pinned(
+    "careful-1.onnx",
+    "https://huggingface.co/PaddlePaddle/PP-OCRv6_medium_rec_onnx/resolve/50c7eacafc52fa7bcf4194e8cd08e46f8558504b/inference.onnx",
+    76_554_979, "9c09abf0957f7968c7586464b7397b84ad2387a0497a351af40e9acc71b673ba",
+)
 # Parts of the packages reading needs nothing of: tests, headers, converters.
 _LEFT_OUT = re.compile(
     r"/tests?/|\.(?:pyi|h|lib)$|^onnxruntime/(?:transformers|quantization|tools|datasets)/|^numpy/(?:f2py|typing)/"
@@ -169,9 +177,14 @@ def read_best(image: Image.Image, fine: FineText | None) -> list[Line]:
 
 
 class FineText:
-    def __init__(self, get_base: Callable[[], Path], get_choice: Callable[[], str] = lambda: FINE) -> None:
+    def __init__(self, get_base: Callable[[], Path], get_choice: Callable[[], str] = lambda: SMALL,
+                 on_installed: Callable[[str], None] = lambda _name: None) -> None:
         self._get_base = get_base
-        self._get_choice = get_choice  # the model picked in Settings: FINE, or Windows' own
+        self._get_choice = get_choice  # the model picked in Settings
+        self._on_installed = on_installed
+        self._careful = False  # the process has the larger model too
+        self._target = ""  # what is being installed
+        self._total = 0
         self._lock = threading.Lock()  # the process: one picture at a time
         self._state = threading.Lock()  # the fields below: never held while waiting
         self._proc: subprocess.Popen[bytes] | None = None
@@ -194,20 +207,34 @@ class FineText:
     def installed(self) -> bool:
         return supported() and (self.folder / "rec.yml").is_file()
 
+    def careful_installed(self) -> bool:
+        return self.installed() and (self.folder / CAREFUL.name).is_file()
+
+    def _wants_careful(self) -> bool:
+        return self._get_choice() == MEDIUM and self.careful_installed()
+
+    def _needed(self, name: str) -> list[Pinned]:
+        """What has to be downloaded for a model."""
+        base = [] if name == MEDIUM and self.installed() else list(FILES)
+        return [*base, CAREFUL] if name == MEDIUM else base
+
     def status(self) -> dict[str, Any]:
         with self._state:
-            step, done, error = self._step, self._done, self._error
+            step, done, error, target, total = self._step, self._done, self._error, self._target, self._total
         return {
-            "supported": supported(), "installed": self.installed(), "step": step,
-            "done": done, "total": DOWNLOAD_SIZE, "error": error, "chosen": self._get_choice(),
+            "supported": supported(), "step": step,
+            "installed": [n for n, there in ((SMALL, self.installed()), (MEDIUM, self.careful_installed())) if there],
+            "sizes": {n: sum(f.size for f in self._needed(n)) for n in (SMALL, MEDIUM)},
+            "target": target, "done": done, "total": total, "error": error, "chosen": self._get_choice(),
         }
 
-    def install(self) -> dict[str, Any]:
+    def install(self, name: str = SMALL) -> dict[str, Any]:
         with self._state:
-            if supported() and not self._step and not self._closed:
+            if name in (SMALL, MEDIUM) and supported() and not self._step and not self._closed:
                 self._step, self._done, self._error = "download", 0, ""
+                self._target, self._total = name, sum(f.size for f in self._needed(name))
                 self._stop.clear()
-                self._installer = threading.Thread(target=self._install, daemon=True, name="FineTextInstall")
+                self._installer = threading.Thread(target=self._install, args=(name,), daemon=True, name="FineTextInstall")
                 self._installer.start()
         return self.status()
 
@@ -215,7 +242,7 @@ class FineText:
         self._stop.set()
         return self.status()
 
-    def _install(self) -> None:
+    def _install(self, name: str) -> None:
         error = ""
         base = self._get_base() / "fine_text"
         part = base / f".part-{os.getpid()}"
@@ -224,14 +251,18 @@ class FineText:
             for old in base.glob(".part-*"):  # of a download that was cut off
                 _remove_tree(old)
             part.mkdir()
-            for file in FILES:
+            files = self._needed(name)
+            for file in files:
                 fetch(file, part / file.name, self._count, self._stop)
             with self._state:
                 self._step = "install"
             for wheel in part.glob("*.whl"):
                 unpack(wheel, part / "lib")
                 wheel.unlink()
-            self._try_out(part)
+            if files == [CAREFUL]:
+                self._add_careful(part)
+                return
+            self._try_out(part, careful=name == MEDIUM)
             if self._stop.is_set():
                 raise Cancelled
             self.close_worker()
@@ -249,7 +280,8 @@ class FineText:
                 if old.name != VERSION:
                     _remove_tree(old)
             self._broken = False
-            log.info("fine text: installed")
+            log.info("fine text: installed (%s)", name)
+            self._on_installed(name)
         except Cancelled:
             log.info("fine text: download cancelled")
         except InstallError as exc:
@@ -273,18 +305,34 @@ class FineText:
         with self._state:
             self._done += size
 
-    def _try_out(self, folder: Path) -> None:
+    def _add_careful(self, part: Path) -> None:
+        """The larger model, to the ones that are installed already."""
+        target = self.folder / CAREFUL.name
+        self.close_worker()
+        if self._stop.is_set():
+            raise Cancelled
+        os.replace(part / CAREFUL.name, target)
+        try:
+            self._try_out(self.folder, careful=True)
+        except BaseException:
+            target.unlink(missing_ok=True)
+            raise
+        log.info("fine text: installed (%s)", MEDIUM)
+        self._on_installed(MEDIUM)
+
+    def _try_out(self, folder: Path, careful: bool = False) -> None:
         """It has to run on this computer before it counts as installed."""
         with self._lock:
             self._end()
             try:
-                started = self._start(folder)
+                started = self._start(folder, careful)
             finally:
                 self._end()
         if not started:
             raise InstallError("這台電腦無法執行加強辨識，可能缺少 Microsoft Visual C++ 可轉散發套件")
 
-    def remove(self) -> dict[str, Any]:
+    def remove(self, name: str = SMALL) -> dict[str, Any]:
+        """MEDIUM leaves the small model; SMALL takes both, one needs the other."""
         with self._state:
             busy = bool(self._step)
             self._error = ""
@@ -293,11 +341,13 @@ class FineText:
             # Renamed first: half a folder would count as installed.
             gone = self.folder.with_name(f".part-{os.getpid()}")
             try:
-                if self.folder.exists():
+                if name == MEDIUM:
+                    (self.folder / CAREFUL.name).unlink(missing_ok=True)
+                elif self.folder.exists():
                     _remove_tree(gone)
                     self.folder.rename(gone)
                     _remove_tree(gone)
-                log.info("fine text: removed")
+                log.info("fine text: removed (%s)", name)
             except OSError as exc:
                 log.warning("fine text: removing failed (%s)", exc.strerror)
                 with self._state:
@@ -308,7 +358,7 @@ class FineText:
 
     def takes(self, width: int, height: int) -> bool:
         return (
-            self._get_choice() == FINE and not self._broken and not self._closed
+            self._get_choice() != WINDOWS and not self._broken and not self._closed
             and width * height <= READ_AREA and self.installed()
         )
 
@@ -356,28 +406,30 @@ class FineText:
                 self._rest()
 
     def _ensure(self) -> bool:
-        if self._proc is not None and self._proc.poll() is None:
+        careful = self._wants_careful()
+        if self._proc is not None and self._proc.poll() is None and self._careful == careful:
             return True
         self._end()
         if self._closed or self._broken or not self.installed():
             return False
-        if self._start(self.folder):
+        if self._start(self.folder, careful):
             return True
         self._broken = not self._closed
         self._end()
         return False
 
-    def _start(self, folder: Path) -> bool:
+    def _start(self, folder: Path, careful: bool = False) -> bool:
         from job_guard import SessionJob, popen_in_job  # Windows only
 
         t0 = time.perf_counter()
+        self._careful = careful
         info = subprocess.STARTUPINFO()
         info.dwFlags |= subprocess.STARTF_USESHOWWINDOW
         exe = Path(sys.executable)
         console = exe.with_name("python.exe")  # pythonw has no streams
         self._job = SessionJob(max_processes=4)  # ends with Flit, however that ends
         self._proc = popen_in_job(
-            [str(console if console.exists() else exe), "-I", "-B", str(WORKER), str(folder)], self._job,
+            [str(console if console.exists() else exe), "-I", "-B", str(WORKER), str(folder), *([CAREFUL.name] if careful else [])], self._job,
             creationflags=subprocess.CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS, startupinfo=info,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, cwd=str(folder),
         )

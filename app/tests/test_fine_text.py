@@ -41,7 +41,7 @@ def _pin(name: str, body: bytes) -> ft.Pinned:
 
 
 def test_every_file_is_pinned_to_the_official_source() -> None:
-    for file in ft.FILES:
+    for file in (*ft.FILES, ft.CAREFUL):
         assert re.match(r"https://(files\.pythonhosted\.org/packages/|huggingface\.co/PaddlePaddle/[\w.-]+/resolve/[0-9a-f]{40}/)", file.url)
         assert re.fullmatch(r"[0-9a-f]{64}", file.sha256) and file.size > 0
 
@@ -87,14 +87,16 @@ def test_a_package_unpacks_into_its_folder_only(tmp_path: Path) -> None:
 def _installer(monkeypatch: pytest.MonkeyPatch, base: Path, starts: bool = True) -> tuple[ft.FineText, _Web]:
     bodies = {
         "onnxruntime.whl": _wheel({"onnxruntime/a.py": b"1"}), "numpy.whl": _wheel({"numpy/a.py": b"1"}),
-        "det.onnx": b"d", "rec.onnx": b"r", "rec.yml": b"y",
+        "det.onnx": b"d", "rec.onnx": b"r", "rec.yml": b"y", ft.CAREFUL.name: b"careful",
     }
     files = tuple(_pin(name, body) for name, body in bodies.items())
-    monkeypatch.setattr(ft, "FILES", files)
+    monkeypatch.setattr(ft, "FILES", files[:-1])
+    monkeypatch.setattr(ft, "CAREFUL", files[-1])
     monkeypatch.setattr(ft, "supported", lambda: True)
-    monkeypatch.setattr(ft.FineText, "_start", lambda self, folder: starts)
+    monkeypatch.setattr(ft.FineText, "_start", lambda self, folder, careful=False: starts)
     web = _Web(monkeypatch, {f.url: bodies[f.name] for f in files})
-    return ft.FineText(lambda: base), web
+    chosen = ["windows"]
+    return ft.FineText(lambda: base, lambda: chosen[0], lambda name: chosen.__setitem__(0, name)), web
 
 
 def _finish(fine: ft.FineText) -> dict[str, Any]:
@@ -109,14 +111,65 @@ def test_installing_and_removing(monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     (tmp_path / "fine_text" / ".part-1").mkdir(parents=True)  # a download that was cut off
     fine.install()
     state = _finish(fine)
-    assert state["installed"] and not state["error"] and not state["step"]
+    assert state["installed"] == ["small"] and not state["error"] and not state["step"]
+    assert state["chosen"] == "small"  # who downloads it wants to use it
     assert [p.name for p in (tmp_path / "fine_text").iterdir()] == [ft.VERSION]
     assert (fine.folder / "lib" / "numpy" / "a.py").is_file() and not list(fine.folder.glob("*.whl"))
     assert fine.takes(3840, 2160) and not fine.takes(7680, 2160)  # a whole 4K screen, not two
     fine._get_choice = lambda: "windows"  # picked in Settings
     assert not fine.takes(100, 100) and fine.status()["chosen"] == "windows"
-    fine._get_choice = lambda: ft.FINE
+    fine._get_choice = lambda: ft.SMALL
     assert not fine.remove()["installed"] and list((tmp_path / "fine_text").iterdir()) == []
+
+
+def test_the_larger_model_comes_on_top_of_the_small_one(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    fine, web = _installer(monkeypatch, tmp_path)
+    sizes = fine.status()["sizes"]
+    assert sizes["medium"] == sizes["small"] + len(b"careful")
+    fine.install("medium")  # with all it needs
+    state = _finish(fine)
+    assert state["installed"] == ["small", "medium"] and state["chosen"] == "medium" and len(web.asked) == 6
+    assert fine._wants_careful()
+    assert fine.remove("medium")["installed"] == ["small"] and fine.takes(10, 10) and not fine._wants_careful()
+    web.asked.clear()
+    assert fine.status()["sizes"]["medium"] == len(b"careful")
+    fine.install("medium")
+    assert _finish(fine)["installed"] == ["small", "medium"] and len(web.asked) == 1
+    assert fine.remove("small")["installed"] == [] and list((tmp_path / "fine_text").iterdir()) == []
+    fine.install("nonsense")
+    assert not fine.status()["step"]
+
+
+def test_a_larger_model_that_does_not_run_leaves_the_small_one(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    fine, _web = _installer(monkeypatch, tmp_path)
+    fine.install()
+    _finish(fine)
+    monkeypatch.setattr(ft.FineText, "_start", lambda self, folder, careful=False: not careful)
+    fine.install("medium")
+    state = _finish(fine)
+    assert state["installed"] == ["small"] and state["error"] and state["target"] == "medium" and state["chosen"] == "small"
+
+
+def test_only_lines_in_doubt_are_read_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    reader = object.__new__(worker.Reader)
+    reader.careful, asked = object(), []
+
+    def again(piece: Any, model: Any = None) -> Any:
+        assert model is reader.careful
+        asked.append(piece)
+        return ([("新", 0.5)], 0.3 if piece == "icon" else 0.9)
+
+    monkeypatch.setattr(reader, "recognize", again)
+    lines = [(name, True, [("舊", 0.5)], sure, (0, 0, 1, 1)) for name, sure in (("ok", 0.99), ("b", 0.9), ("a", 0.6), ("icon", 0.7))]
+    found = list(lines)
+    reader.read_again(found)
+    assert asked == ["a", "icon", "b"]  # the least sure first
+    assert [f[2][0][0] for f in found] == ["舊", "新", "新", "舊"]
+    monkeypatch.setattr(worker, "CAREFUL_BUDGET_S", -1.0)
+    asked.clear()
+    reader.read_again(list(lines))
+    assert asked == []
+    assert worker.READ_BUDGET_S + worker.CAREFUL_BUDGET_S < ft.READ_TIMEOUT_S
 
 
 def test_what_does_not_run_here_is_not_installed(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

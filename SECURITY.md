@@ -109,7 +109,8 @@
      share a picture. The log records how many were covered, never what.
    - 加強文字辨識 is off until you download it in Settings, and can be switched back to Windows' own there. Flit then fetches five files over HTTPS: the
      `onnxruntime` and `numpy` packages from PyPI and the PP-OCRv6 models from PaddlePaddle's Hugging Face
-     repositories. Each is pinned in Flit's source by its SHA-256, and anything else is deleted. Only these two
+     repositories. 高精度 is one more model file from the same
+     repositories, also only when you download it. Each is pinned in Flit's source by its SHA-256, and anything else is deleted. Only these two
      sites see the request (your IP address, no other data about you). The files are kept in Flit's data folder and
      run in a separate process with your rights, which reads pictures from Flit only and ends after 30 seconds
      without one. `onnxruntime` can report usage to Microsoft; Flit turns that off in both ways it offers before

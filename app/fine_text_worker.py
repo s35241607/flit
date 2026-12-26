@@ -2,7 +2,7 @@
 what the models need (150 MB and more) is gone when it ends, and a crash in native code
 takes nothing else with it.
 
-Usage: python -I fine_text_worker.py <folder with lib, det.onnx, rec.onnx, rec.yml>
+Usage: python -I fine_text_worker.py <folder with lib, det.onnx, rec.onnx, rec.yml> [larger rec model]
 
 stdin: for each picture a header (`HEAD`: width, height) and its RGB bytes. stdout: a line
 of ASCII JSON first ({"ready": true}) and one for each picture, {"lines": [[[word, [left,
@@ -36,6 +36,8 @@ DET_INK, DET_SURE, DET_GROW = 0.2, 0.45, 1.4  # the model's own settings (its in
 REC_HEIGHT = 48
 REC_SIDE = 3200
 REC_SURE = 0.5  # what it is less sure of is an icon, mostly
+CAREFUL_SURE = 0.98  # lines the model is less sure of are read again by the larger one, if there is one
+CAREFUL_BUDGET_S = 4.0  # for all of them, the least sure first (0.4 s a line)
 SPACE = 0.11  # of the line's height, on either side of a space between two words
 WIDE = re.compile(r"[\u2e80-\u303f\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff\uff00-\uffef]")
 
@@ -152,7 +154,7 @@ def find_blobs(ink: Any, sure: Any, np: Any) -> list[tuple[int, int, int, int, f
 
 
 class Reader:
-    def __init__(self, folder: str) -> None:
+    def __init__(self, folder: str, careful: str = "") -> None:
         sys.path.insert(0, os.path.join(folder, "lib"))
         import numpy as np
         import onnxruntime as ort  # type: ignore
@@ -169,6 +171,8 @@ class Reader:
             return ort.InferenceSession(os.path.join(folder, name), options, providers=["CPUExecutionProvider"])
 
         self.det, self.rec = session("det.onnx"), session("rec.onnx")
+        # The same characters in the same order as `rec`: rec.yml is for both.
+        self.careful = session(careful) if careful else None
         self.det_in, self.rec_in = self.det.get_inputs()[0].name, self.rec.get_inputs()[0].name
         with open(os.path.join(folder, "rec.yml"), encoding="utf-8", newline="\n") as f:
             self.chars = ["", *read_characters(f.read()), " "]
@@ -196,14 +200,14 @@ class Reader:
             ))
         return part_neighbours(out)
 
-    def recognize(self, piece: Any) -> tuple[list[tuple[str, float]], float]:
+    def recognize(self, piece: Any, model: Any = None) -> tuple[list[tuple[str, float]], float]:
         """(the characters with where the middle of each is, 0 to 1; how sure it is)."""
         np = self.np
         wide = max(16, min(REC_SIDE, math.ceil(REC_HEIGHT * piece.width / piece.height)))
         room = np.zeros((1, 3, REC_HEIGHT, max(wide, 320)), np.float32)
         pixels = np.asarray(piece.resize((wide, REC_HEIGHT), self.Image.Resampling.BILINEAR), np.float32)
         room[0, :, :, :wide] = ((pixels[:, :, ::-1] / 255 - 0.5) / 0.5).transpose(2, 0, 1)
-        steps = self.rec.run(None, {self.rec_in: room})[0][0]
+        steps = (model or self.rec).run(None, {self.rec_in: room})[0][0]
         best, sure = steps.argmax(1), steps.max(1)
         chars: list[tuple[str, float]] = []
         total, last = 0.0, 0
@@ -221,8 +225,11 @@ class Reader:
 
     def read(self, image: Any) -> list[list[tuple[str, Box]]] | None:
         """The words by line; None when there is more text than can be read soon."""
-        out: list[list[tuple[str, Box]]] = []
+        found: list[tuple[Any, bool, list[tuple[str, float]], float, tuple[int, int, int, int]]] = []
         boxes = self.find(image)
+        def turn(piece: Any) -> Any:
+            return piece.transpose(self.Image.Transpose.ROTATE_90)
+
         lengths = [REC_HEIGHT * max(r - l, b - t) / max(1.0, min(r - l, b - t)) for l, t, r, b in boxes]
         length, t0 = sum(lengths), time.perf_counter()
         if length > REC_LENGTH:
@@ -236,11 +243,15 @@ class Reader:
             piece = image.crop((left, top, right, bottom))
             (chars, sure), upright = self.recognize(piece), True
             if piece.height > 1.5 * piece.width:  # one narrow character, or a line set downwards
-                turned = self.recognize(piece.transpose(self.Image.Transpose.ROTATE_90))
+                turned = self.recognize(turn(piece))
                 if turned[1] > sure:
                     (chars, sure), upright = turned, False
-            if sure < REC_SURE:
-                continue
+            if sure >= REC_SURE:
+                found.append((piece if upright else turn(piece), upright, chars, sure, (left, top, right, bottom)))
+        if self.careful is not None:
+            self.read_again(found)
+        out: list[list[tuple[str, Box]]] = []
+        for _piece, upright, chars, _sure, (left, top, right, bottom) in found:
             along, height = (right - left, bottom - top) if upright else (bottom - top, right - left)
             line: list[tuple[str, Box]] = []
             for word, a, b in split_words([(ch, at * along) for ch, at in chars], along, height):
@@ -253,6 +264,18 @@ class Reader:
         return out
 
 
+    def read_again(self, found: list[Any]) -> None:
+        """The lines `rec` was not sure of, by the larger model, as far as the time goes."""
+        t0 = time.perf_counter()
+        for i in sorted(range(len(found)), key=lambda i: found[i][3]):
+            piece, upright, _chars, sure, box = found[i]
+            if sure >= CAREFUL_SURE or time.perf_counter() - t0 > CAREFUL_BUDGET_S:
+                return
+            chars, again = self.recognize(piece, self.careful)
+            if again >= REC_SURE:
+                found[i] = (piece, upright, chars, again, box)
+
+
 def main() -> int:
     source, answers = sys.stdin.buffer, sys.stdout
     sys.stdout = sys.stderr  # what a library prints never gets between the answers
@@ -262,7 +285,7 @@ def main() -> int:
         answers.flush()
 
     try:
-        reader = Reader(sys.argv[1])
+        reader = Reader(*sys.argv[1:3])
     except BaseException as exc:  # noqa: BLE001 - whatever it is, the caller hears of it
         answer({"error": f"{type(exc).__name__}: {exc}"[:300]})
         return 1

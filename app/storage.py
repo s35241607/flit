@@ -679,8 +679,9 @@ def _sanitize_window_dim(val: Any, min_v: int, max_v: int) -> int:
 
 
 # Text and switches with no rule of their own: another type becomes the default.
-# What reads the words of a boxed picture: Windows alone, or 加強文字辨識 (once downloaded).
-TEXT_MODELS = ("windows", "small")
+# What reads the words of a boxed picture: Windows alone, or 加強文字辨識 with one model or two
+# (once downloaded).
+TEXT_MODELS = ("windows", "small", "medium")
 
 _PLAIN_KEYS = (
     "hotkey", "translateHotkey", "switchHotkey", "captureHotkey", "defaultModel", "activePresetId",

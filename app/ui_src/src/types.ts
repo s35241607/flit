@@ -693,11 +693,15 @@ export type HotkeyStatuses = {
 }
 
 /** What reads the words of a boxed picture (storage.TEXT_MODELS). */
-export type TextModel = 'windows' | 'small'
+export type TextModel = 'windows' | 'small' | 'medium'
 
 export interface FineTextStatus {
   supported: boolean
-  installed: boolean
+  installed: TextModel[]
+  /** Bytes to download for a model, with what it needs. */
+  sizes: Record<'small' | 'medium', number>
+  /** The model `step`, `done`, `total` and `error` are about. */
+  target: TextModel | ''
   /** What is going on now; '' when nothing is. */
   step: '' | 'download' | 'install'
   /** Bytes. */
@@ -800,10 +804,10 @@ export interface PyWebViewApi {
   missing_text_languages: () => Promise<string[] | null>
   /** 加強文字辨識 (PP-OCRv6), downloaded on request. */
   fine_text_status: () => Promise<FineTextStatus>
-  install_fine_text: () => Promise<FineTextStatus>
+  install_fine_text: (name: TextModel) => Promise<FineTextStatus>
   choose_text_model: (name: TextModel) => Promise<FineTextStatus>
   cancel_fine_text: () => Promise<FineTextStatus>
-  remove_fine_text: () => Promise<FineTextStatus>
+  remove_fine_text: (name: TextModel) => Promise<FineTextStatus>
   toggle_window_mode: (mode: WindowMode) => Promise<{ mode: WindowMode }>
   set_window_mode: (mode: WindowMode) => Promise<{ mode: WindowMode }>
   start_resize?: (edge: string) => Promise<void>

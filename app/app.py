@@ -620,9 +620,8 @@ class JsApi:
     def fine_text_status(self) -> dict[str, Any]:
         return self._app.fine_text.status()
 
-    def install_fine_text(self) -> dict[str, Any]:
-        self._app.choose_text_model("small")  # who downloads it wants to use it
-        return self._app.fine_text.install()
+    def install_fine_text(self, name: str = "small") -> dict[str, Any]:
+        return self._app.fine_text.install(str(name or ""))
 
     def choose_text_model(self, name: str) -> dict[str, Any]:
         self._app.choose_text_model(str(name or ""))
@@ -631,8 +630,8 @@ class JsApi:
     def cancel_fine_text(self) -> dict[str, Any]:
         return self._app.fine_text.cancel_install()
 
-    def remove_fine_text(self) -> dict[str, Any]:
-        return self._app.fine_text.remove()
+    def remove_fine_text(self, name: str = "small") -> dict[str, Any]:
+        return self._app.fine_text.remove(str(name or ""))
 
     def preview_theme(self, skin_id: str) -> None:
         self._app.preview_theme(skin_id)
@@ -746,7 +745,7 @@ class FlitApp:
         self.speech = SpeechPlayer(get_scratch_dir, _speech_parts, _synthesize)
         # The boxed part of the screen the toolbar is up for (trigger_screen_capture).
         self._capture: ScreenPart | None = None
-        self.fine_text = FineText(get_data_dir, lambda: str(self.settings.get("textModel")))
+        self.fine_text = FineText(get_data_dir, lambda: str(self.settings.get("textModel")), self.choose_text_model)
         self.picker = RegionPicker(
             lambda: getattr(self.window, "native", None) if self.window else None, fine=self.fine_text
         )
@@ -2877,7 +2876,8 @@ class FlitApp:
         save_settings(snapshot)
 
     def choose_text_model(self, name: str) -> None:
-        """What reads the words of a boxed picture; applied at once, like its download."""
+        """What reads the words of a boxed picture; applied at once, and by a
+        finished download (who downloads one wants to use it)."""
         if name not in TEXT_MODELS:
             return
         with self._lock:

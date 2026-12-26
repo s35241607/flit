@@ -28,31 +28,42 @@ onUnmounted(() => {
   window.clearTimeout(fineTextTimer)
 })
 const megabytes = (bytes: number) => Math.round(bytes / 1e6)
-const fineTextNote = computed(() => {
+type FineModel = Exclude<TextModel, 'windows'>
+const fineModels: { name: FineModel; title: string; what: string }[] = [
+  { name: 'small', title: '加強文字辨識（PP-OCRv6）', what: '小字、藝術字和整頁文字更準，文字多時要幾秒' },
+  { name: 'medium', title: '高精度（PP-OCRv6 medium）', what: '沒把握的行再用大模型重讀，模糊、歪斜的字更準' },
+]
+const has = (name: FineModel) => !!fineText.value?.installed.includes(name)
+const working = (name: FineModel) => !!fineText.value?.step && fineText.value.target === name
+function noteOf(m: (typeof fineModels)[number]) {
   const s = fineText.value
   if (!s) return ''
-  if (s.error) return s.error
-  if (s.step === 'download') return `下載中：${megabytes(s.done)} / ${megabytes(s.total)} MB`
-  if (s.step === 'install') return '檢查與安裝中…'
+  if (s.error && s.target === m.name) return s.error
+  if (working(m.name)) {
+    return s.step === 'download' ? `下載中：${megabytes(s.done)} / ${megabytes(s.total)} MB` : '檢查與安裝中…'
+  }
   if (!s.supported) return '這台電腦不支援'
-  const what = '小字、藝術字和整頁文字更準，文字多時要幾秒'
-  return s.installed ? what : `${what}。下載 ${megabytes(s.total)} MB，在本機辨識`
-})
-const fineTextButton = computed(() => {
+  return has(m.name) ? m.what : `${m.what}。下載 ${megabytes(s.sizes[m.name])} MB，在本機辨識`
+}
+const buttonOf = (name: FineModel) =>
+  working(name) ? '取消' : has(name) ? '移除' : fineText.value?.error && fineText.value.target === name ? '重試' : '下載'
+// One download at a time; the larger model needs the small one, which then stays.
+const waits = (name: FineModel) => {
   const s = fineText.value
-  return s?.step ? '取消' : s?.installed ? '移除' : s?.error ? '重試' : '下載'
+  return !s?.supported || s.step === 'install' || (!!s.step && !working(name)) || (name === 'small' && has('medium'))
+}
+// A model that is not there leaves the reading to the next one down: show what really reads.
+const reads = computed<TextModel>(() => {
+  const chosen = fineText.value?.chosen
+  if (chosen === 'medium' && has('medium')) return 'medium'
+  return chosen !== 'windows' && has('small') ? 'small' : 'windows'
 })
-// A model that is not there leaves the reading to Windows: show what really reads.
-const reads = computed<TextModel>(() =>
-  fineText.value?.installed && fineText.value.chosen === 'small' ? 'small' : 'windows'
-)
 async function choose(name: TextModel) {
   showFineText(await callApi('choose_text_model', name))
 }
-async function pressFineText() {
-  const s = fineText.value
-  if (!s) return
-  showFineText(await callApi(s.step ? 'cancel_fine_text' : s.installed ? 'remove_fine_text' : 'install_fine_text'))
+async function press(name: FineModel) {
+  if (working(name)) showFineText(await callApi('cancel_fine_text'))
+  else showFineText(await callApi(has(name) ? 'remove_fine_text' : 'install_fine_text', name))
 }
 </script>
 
@@ -67,15 +78,15 @@ async function pressFineText() {
           <div class="toggle-desc">最快，不用下載；小字和藝術字較容易漏</div>
         </div>
       </label>
-      <div class="set-row fine">
-        <label class="model-pick" :class="{ off: !fineText?.installed }">
-          <input type="radio" name="text-model" class="model-radio" :checked="reads === 'small'" :disabled="!fineText?.installed" @change="choose('small')" />
+      <div v-for="m in fineModels" :key="m.name" class="set-row fine">
+        <label class="model-pick" :class="{ off: !has(m.name) }">
+          <input type="radio" name="text-model" class="model-radio" :checked="reads === m.name" :disabled="!has(m.name)" @change="choose(m.name)" />
           <div class="set-text">
-            <div class="toggle-title">加強文字辨識（PP-OCRv6）</div>
-            <div class="toggle-desc" :class="{ 'hint-error': fineText?.error }" role="status">{{ fineTextNote }}</div>
+            <div class="toggle-title">{{ m.title }}</div>
+            <div class="toggle-desc" :class="{ 'hint-error': fineText?.error && fineText.target === m.name }" role="status">{{ noteOf(m) }}</div>
           </div>
         </label>
-        <button type="button" class="btn-secondary api-clear-btn set-btn" :disabled="!fineText?.supported || fineText.step === 'install'" @click="pressFineText">{{ fineTextButton }}</button>
+        <button type="button" class="btn-secondary api-clear-btn set-btn" :disabled="waits(m.name)" :title="m.name === 'small' && has('medium') ? '高精度也要用到，請先移除高精度' : undefined" @click="press(m.name)">{{ buttonOf(m.name) }}</button>
       </div>
     </div>
     <div class="set-card">
@@ -91,6 +102,7 @@ async function pressFineText() {
 </template>
 
 <style scoped>
+.set-btn:disabled { opacity: 0.45; cursor: default; }
 .model-pick { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0; cursor: pointer; }
 .model-pick.off { cursor: default; }
 .model-radio { appearance: none; flex-shrink: 0; width: 15px; height: 15px; margin: 0; box-sizing: border-box; border: 1.5px solid var(--text-secondary); border-radius: 50%; background: transparent; cursor: inherit; }
