@@ -1502,6 +1502,29 @@
 }
 
 /* A setting that is kept but would not take effect right now (its note says why). */
+.qc-settings .fine-text-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  /* Room for a note of two lines: the row keeps its height while the note changes. */
+  min-height: 78px;
+  padding: 8px 11px;
+  border-radius: 9px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+}
+
+.qc-settings .fine-text-row .toggle-desc {
+  font-variant-numeric: tabular-nums;
+}
+
+.qc-settings .fine-text-row .btn-secondary {
+  width: 64px;
+  justify-content: center;
+  text-align: center;
+}
+
 .qc-settings .toggle-row.muted .toggle-title {
   color: var(--text-secondary);
 }

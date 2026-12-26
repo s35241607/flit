@@ -102,13 +102,21 @@
    - While you drag, the box and a narrow margin around it are read on this machine to mark the words.
    - What mosaic covers is gone from the picture that is copied, saved or sent, and is not read aloud or copied.
      Mosaic averages tiles about as tall as a line of text; for a password, box less instead.
-   - 遮住個資 looks for phone, email, card and Taiwan ID numbers, keys and tokens in the text Windows read, with
+   - 遮住個資 looks for phone, email, card and Taiwan ID numbers, keys and tokens in the text that was read, with
      plain rules on this machine. It is a help, not a guarantee: the text recognition misreads characters (in a
      test with Chinese text 13 pixels high it lost half of what there was to find), and names and addresses are
      not looked for. Nothing is covered until you press it, so look again before you
      share a picture. The log records how many were covered, never what.
-   - 朗讀 and 複製文字 read the text on this machine with Windows' own text recognition; the picture is not
-     sent anywhere. 朗讀 sends the text to Microsoft's speech service, like every other 朗讀 button.
+   - 加強文字辨識 is off until you download it in Settings. Flit then fetches five files over HTTPS: the
+     `onnxruntime` and `numpy` packages from PyPI and the PP-OCRv6 models from PaddlePaddle's Hugging Face
+     repositories. Each is pinned in Flit's source by its SHA-256, and anything else is deleted. Only these two
+     sites see the request (your IP address, no other data about you). The files are kept in Flit's data folder and
+     run in a separate process with your rights, which reads pictures from Flit only and ends after 30 seconds
+     without one. `onnxruntime` can report usage to Microsoft; Flit turns that off in both ways it offers before
+     reading anything. Windows may still record that the library was loaded, through its own event tracing and
+     under its own privacy settings.
+   - 朗讀 and 複製文字 read the text on this machine, with Windows' own text recognition or 加強文字辨識; the
+     picture is not sent anywhere. 朗讀 sends the text to Microsoft's speech service, like every other 朗讀 button.
    - 翻譯 sends the boxed picture to the engine of your 翻譯 preset. Under 提問, 解釋畫面, 整理成表格 and 抓重點
      send it at once to the engine of your chat preset (閒聊); 自己輸入 attaches it to a new question, which is
      sent when you press Enter. 在主視窗繼續 after 解釋畫面 or 抓重點 attaches it to your next question too, where

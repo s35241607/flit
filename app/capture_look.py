@@ -36,6 +36,11 @@ _gdi32.GetTextExtentExPointW.argtypes = [
     ctypes.POINTER(ctypes.c_int), ctypes.POINTER(wintypes.SIZE),
 ]
 _gdi32.GetTextExtentExPointW.restype = wintypes.BOOL
+_gdi32.GetGlyphIndicesW.argtypes = [
+    wintypes.HDC, wintypes.LPCWSTR, ctypes.c_int, ctypes.POINTER(wintypes.WORD), wintypes.DWORD,
+]
+_gdi32.GetGlyphIndicesW.restype = wintypes.DWORD
+GGI_MARK_NONEXISTING_GLYPHS = 1
 
 # (family list, size in DIP, bold)
 FONTS = {
@@ -45,6 +50,9 @@ FONTS = {
     "icon": (ICON_FONTS, 12.0, False),
     "tool": (ICON_FONTS, 14.0, False),
 }
+# For words the label font has not all characters of (Simplified Chinese, Japanese, Korean).
+# Windows would draw only those in another font, thin beside the rest.
+WORD_FONTS = ("Noto Sans SC Medium", "Microsoft YaHei UI", "Yu Gothic UI Semibold", "Yu Gothic UI", "Malgun Gothic")
 
 
 class Look:
@@ -62,9 +70,41 @@ class Look:
         for name, (families, size, bold) in FONTS.items():
             family = next((f for f in families if _font_installed(f)), families[-1])
             style = Drawing.FontStyle.Bold if bold else Drawing.FontStyle.Regular
-            font = Drawing.Font(family, float(max(9.5, size * scale)), style, Drawing.GraphicsUnit.Pixel)
-            self.hfonts[name] = int(font.ToHfont().ToInt64())
-            font.Dispose()
+            self._add_font(name, family, size, style)
+
+    def _add_font(self, name: str, family: str, size: float, style: Any) -> None:
+        import System.Drawing as Drawing  # type: ignore
+
+        font = Drawing.Font(family, float(max(9.5, size * self.scale)), style, Drawing.GraphicsUnit.Pixel)
+        self.hfonts[name] = int(font.ToHfont().ToInt64())
+        font.Dispose()
+
+    def _lacks(self, name: str, text: str) -> int:
+        """How many of the characters of `text` a font has not."""
+        glyphs = (wintypes.WORD * len(text))()
+        dc = _gdi32.CreateCompatibleDC(None)
+        old = _gdi32.SelectObject(dc, self.hfonts[name])
+        _gdi32.GetGlyphIndicesW(dc, text, len(text), glyphs, GGI_MARK_NONEXISTING_GLYPHS)
+        _gdi32.SelectObject(dc, old)
+        _gdi32.DeleteDC(dc)
+        return sum(g == 0xFFFF for g in glyphs)
+
+    def font_for(self, text: str) -> str:
+        """The font the boxed words are drawn in: the label's, or the first one that has
+        more of their characters."""
+        import System.Drawing as Drawing  # type: ignore
+
+        chars = "".join(sorted({ch for ch in text if not ch.isspace() and ord(ch) <= 0xFFFF}))
+        best, missing = "label", self._lacks("label", chars) if chars else 0
+        for family in WORD_FONTS if missing else ():
+            if family not in self.hfonts:
+                if not _font_installed(family):
+                    continue
+                self._add_font(family, family, FONTS["label"][1], Drawing.FontStyle.Regular)
+            lacks = self._lacks(family, chars)
+            if lacks < missing:
+                best, missing = family, lacks
+        return best
 
     def measure(self, text: str, width: int = 0, font: str = "label") -> tuple[int, int]:
         """(width, height) of one line, or of text wrapped at `width`."""
@@ -177,12 +217,13 @@ class TextLayout:
     it. Drawn line by line with the same GDI font that measured it."""
 
     def __init__(self, look: Look, text: str, width: int) -> None:
-        self.text, self.width, self.line_h = text, width, look.measure("字")[1]
+        self.text, self.width, self.line_h = text, width, look.measure("字")[1]  # one height for every font
+        self.font = look.font_for(text)
         self.lines: list[tuple[int, int]] = []
         self._ends: list[list[int]] = []  # of each line's characters, from its left edge
         at = 0
         for para in text.split("\n"):
-            ends = look.char_ends(para)
+            ends = look.char_ends(para, self.font)
             for start, end in wrap(para, ends, width):
                 base = ends[start - 1] if start else 0
                 self.lines.append((at + start, at + end))
@@ -243,7 +284,7 @@ class TextLayout:
         page.graphics.Clear(colour(ground))
         h = self.line_h
         look.text(page.graphics, [
-            ("label", self.text[a:b].rstrip(), 0, i * h, self.width, (i + 1) * h, ink, DT_SINGLELINE | DT_NOPREFIX, None)
+            (self.font, self.text[a:b].rstrip(), 0, i * h, self.width, (i + 1) * h, ink, DT_SINGLELINE | DT_NOPREFIX, None)
             for i, (a, b) in enumerate(self.lines) if i * h < most
         ])
         page.flush()

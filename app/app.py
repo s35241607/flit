@@ -38,6 +38,7 @@ from engines import (
     saved_models,
 )
 import history
+from fine_text import FineText, read_best
 from inline_text import clean_result, preview_result, split_picture_answer
 from hotkey import (
     DpiFollower,
@@ -98,7 +99,7 @@ from tool_policy import validate_work_folder
 from screen_capture import ACTIONS as PICTURE_ACTIONS
 from screen_capture import QUESTIONS as PICTURE_QUESTIONS
 from screen_capture import Picked, RegionPicker, encode_image, picture_file, picture_for_clipboard
-from screen_text import OCR_NAMES, OcrUnavailable, installed_languages, read_text
+from screen_text import OCR_NAMES, OcrUnavailable, installed_languages, lines_text
 from selection_tooltip import (
     READING_DELAY_S,
     SKIN_PALETTES,
@@ -355,8 +356,9 @@ CAPTURE_TABLE_QUESTION = (
 class ScreenPart:
     """A boxed part of the screen: its picture and the text Windows read in it."""
 
-    def __init__(self, picture: Any, text: str | None = None) -> None:
+    def __init__(self, picture: Any, text: str | None = None, fine: FineText | None = None) -> None:
         self.picture = picture
+        self._fine = fine
         self.text = text or ""
         self.no_ocr = False
         # The answer on the card is the model's about the picture (解釋畫面, 抓重點): a
@@ -368,7 +370,7 @@ class ScreenPart:
 
     def read(self) -> None:
         try:
-            found = read_text(self.picture)
+            found = lines_text(read_best(self.picture, self._fine))
             if not self.text:  # the model may have read it already, and better
                 self.text = found
         except OcrUnavailable:
@@ -597,6 +599,18 @@ class JsApi:
             log.exception("asking for the text recognition languages failed")
             return None
 
+    def fine_text_status(self) -> dict[str, Any]:
+        return self._app.fine_text.status()
+
+    def install_fine_text(self) -> dict[str, Any]:
+        return self._app.fine_text.install()
+
+    def cancel_fine_text(self) -> dict[str, Any]:
+        return self._app.fine_text.cancel_install()
+
+    def remove_fine_text(self) -> dict[str, Any]:
+        return self._app.fine_text.remove()
+
     def preview_theme(self, skin_id: str) -> None:
         self._app.preview_theme(skin_id)
 
@@ -709,7 +723,10 @@ class FlitApp:
         self.speech = SpeechPlayer(get_scratch_dir, _speech_parts, _synthesize)
         # The boxed part of the screen the toolbar is up for (trigger_screen_capture).
         self._capture: ScreenPart | None = None
-        self.picker = RegionPicker(lambda: getattr(self.window, "native", None) if self.window else None)
+        self.fine_text = FineText(get_data_dir)
+        self.picker = RegionPicker(
+            lambda: getattr(self.window, "native", None) if self.window else None, fine=self.fine_text
+        )
         self.selection_tooltip = FloatingSelectionTooltip(
             get_host_form=lambda: getattr(self.window, "native", None) if self.window else None,
             on_select_action=self._on_tooltip_select_action,
@@ -2402,6 +2419,7 @@ class FlitApp:
         fg_hwnd, fg_pid = get_foreground_info()
         if fg_hwnd and fg_pid != os.getpid():
             self._prev_hwnd = fg_hwnd
+        self.fine_text.warm()
         came_from = fg_hwnd
         palette = SKIN_PALETTES.get(str(self.settings.get("theme") or ""), SKIN_PALETTES["midnight"])
 
@@ -2424,7 +2442,7 @@ class FlitApp:
         """Something was chosen in the picker's panel (worker thread, the picker is gone)."""
         if self._inline_cancel is not None:
             self._on_tooltip_cancel_busy()
-        part = self._capture = ScreenPart(picked.picture, picked.text)
+        part = self._capture = ScreenPart(picked.picture, picked.text, self.fine_text)
         anchor = region_anchor(picked.box, picked.spot, picked.above)  # where the panel was
         self._selection_anchor_pt = _monitor_point(anchor)
         self._selection_in_place = False
@@ -2882,6 +2900,7 @@ class FlitApp:
         self.show_signal.stop()
         self.hotkeys.stop()
         self.speech.stop()
+        self.fine_text.shutdown()
         self.selection_tooltip.dispose()
         auto_clean = bool(self.settings.get("autoCleanConversations", True))
         self.bridge.cleanup_all(auto_clean=auto_clean)

@@ -117,7 +117,10 @@ def test_unfolding_the_words_moves_nothing_away_from_the_box(box: sc.Rect, more:
 class _Font:
     """Every character 10 wide (Chinese 20), lines 24 high."""
 
-    def char_ends(self, text: str) -> list[int]:
+    def font_for(self, text: str) -> str:
+        return "label"
+
+    def char_ends(self, text: str, font: str = "label") -> list[int]:
         ends, at = [], 0
         for ch in text:
             at += 20 if capture_look._wide(ch) else 10

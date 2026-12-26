@@ -7,6 +7,7 @@ import {
   History,
   KeyRound,
   Keyboard,
+  ScanText,
   Zap,
 } from 'lucide-vue-next'
 import CustomSelect, { type SelectOption } from '../CustomSelect.vue'
@@ -14,6 +15,7 @@ import HotkeyRecorder from '../HotkeyRecorder.vue'
 import ModelSelect from '../ModelSelect.vue'
 import { useSettingsContext } from './context'
 import { callApi } from '../../utils/bridge'
+import type { FineTextStatus } from '../../types'
 
 const {
   draft,
@@ -38,13 +40,51 @@ const {
 // the languages is not installed. Asked each time the pane opens (it may just have been).
 const missingLanguages = ref<string[] | null>(null)
 const captureHint = computed(() =>
-  missingLanguages.value?.length
+  missingLanguages.value?.length && !fineText.value?.installed
     ? `文字辨識缺少${missingLanguages.value.join('、')}：到 Windows 設定的「語言與地區」新增該語言即可`
     : '框一塊畫面或點選視窗，翻譯、朗讀、提問或編輯；清空即停用'
 )
 onMounted(async () => {
   missingLanguages.value = await callApi('missing_text_languages')
 })
+
+// 加強文字辨識: applied at once, not with 儲存. Asked again only while something is going on
+// (a download goes on when the pane is closed).
+const fineText = ref<FineTextStatus | null>(null)
+let fineTextTimer: number | undefined
+function showFineText(status: FineTextStatus | null) {
+  window.clearTimeout(fineTextTimer)
+  if (status) fineText.value = status
+  if (fineText.value?.step && !paneClosed) {
+    fineTextTimer = window.setTimeout(async () => showFineText(await callApi('fine_text_status')), 400)
+  }
+}
+let paneClosed = false
+onMounted(async () => showFineText(await callApi('fine_text_status')))
+onUnmounted(() => {
+  paneClosed = true
+  window.clearTimeout(fineTextTimer)
+})
+const megabytes = (bytes: number) => Math.round(bytes / 1e6)
+const fineTextNote = computed(() => {
+  const s = fineText.value
+  if (!s) return ''
+  if (s.error) return s.error
+  if (s.step === 'download') return `下載中：${megabytes(s.done)} / ${megabytes(s.total)} MB`
+  if (s.step === 'install') return '檢查與安裝中…'
+  if (!s.supported) return '這台電腦不支援'
+  if (s.installed) return '已安裝。先顯示 Windows 的結果，再換成更準的；文字很多的大範圍仍用 Windows'
+  return `藝術字和小字更準，在本機辨識。從 PyPI、Hugging Face 下載 ${megabytes(s.total)} MB，占 105 MB`
+})
+const fineTextButton = computed(() => {
+  const s = fineText.value
+  return s?.step ? '取消' : s?.installed ? '移除' : s?.error ? '重試' : '下載'
+})
+async function pressFineText() {
+  const s = fineText.value
+  if (!s) return
+  showFineText(await callApi(s.step ? 'cancel_fine_text' : s.installed ? 'remove_fine_text' : 'install_fine_text'))
+}
 
 type SecretKey = 'geminiApiKey' | 'anthropicApiKey'
 
@@ -162,6 +202,23 @@ const idleOptions: SelectOption[] = [
           <small v-if="captureHotkeyError" class="hint-error">{{ captureHotkeyError }}</small>
           <small v-else class="toggle-desc">{{ captureHint }}</small>
         </div>
+      </div>
+      <div v-if="fineText" class="fine-text-row">
+        <div>
+          <div class="toggle-title label-inline">
+            <ScanText :size="12" />
+            框選畫面：加強文字辨識（選填）
+          </div>
+          <div class="toggle-desc" :class="{ 'hint-error': fineText.error }" role="status">{{ fineTextNote }}</div>
+        </div>
+        <button
+          type="button"
+          class="btn-secondary api-clear-btn"
+          :disabled="!fineText.supported || fineText.step === 'install'"
+          @click="pressFineText"
+        >
+          {{ fineTextButton }}
+        </button>
       </div>
     </div>
 

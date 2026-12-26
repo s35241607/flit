@@ -690,6 +690,17 @@ export type HotkeyStatuses = {
   captureHotkeyError: string | null
 }
 
+export interface FineTextStatus {
+  supported: boolean
+  installed: boolean
+  /** What is going on now; '' when nothing is. */
+  step: '' | 'download' | 'install'
+  /** Bytes. */
+  done: number
+  total: number
+  error: string
+}
+
 export interface PyWebViewApi {
   get_initial_state: () => Promise<
     {
@@ -780,6 +791,11 @@ export interface PyWebViewApi {
   reload_changed_models: () => Promise<void>
   /** Names of the languages Windows cannot read in a boxed picture; null when unknown. */
   missing_text_languages: () => Promise<string[] | null>
+  /** 加強文字辨識 (PP-OCRv6), downloaded on request. */
+  fine_text_status: () => Promise<FineTextStatus>
+  install_fine_text: () => Promise<FineTextStatus>
+  cancel_fine_text: () => Promise<FineTextStatus>
+  remove_fine_text: () => Promise<FineTextStatus>
   toggle_window_mode: (mode: WindowMode) => Promise<{ mode: WindowMode }>
   set_window_mode: (mode: WindowMode) => Promise<{ mode: WindowMode }>
   start_resize?: (edge: string) => Promise<void>

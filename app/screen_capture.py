@@ -73,6 +73,7 @@ from hotkey import (
     visible_window_rects,
 )
 from private_text import find_private
+from fine_text import FineText, better_reading
 from screen_text import OcrUnavailable, count_words, free_memory, lines_text, read_lines
 from selection_tooltip import (
     _BLENDFUNCTION,
@@ -350,6 +351,32 @@ def boxed_words(lines: list[Any], box: Rect, hidden: list[Rect]) -> tuple[list[A
     return kept, bars
 
 
+def merge_found(found: list[list[Any]], before: list[list[Any]]) -> list[list[Any]]:
+    """What looks private in the better reading and in the one before it: a number only one
+    of them could read still counts, and one both found is as large as either has it.
+    Each find is the rects of its words (private_text.find_private)."""
+
+    def _bounds(rects: list[Any]) -> tuple[float, float, float, float]:
+        return (
+            min(r[0] for r in rects), min(r[1] for r in rects),
+            max(r[2] for r in rects), max(r[3] for r in rects),
+        )
+
+    out = [list(rects) for rects in found if rects]
+    for rects in before:
+        if not rects:
+            continue
+        a = _bounds(rects)
+        for mine in out:
+            b = _bounds(mine)
+            if min(a[2], b[2]) > max(a[0], b[0]) and min(a[3], b[3]) - max(a[1], b[1]) > 0.5 * min(a[3] - a[1], b[3] - b[1]):
+                mine += rects
+                break
+        else:
+            out.append(list(rects))
+    return out
+
+
 def private_boxes(found: list[list[Any]], box: Rect, hidden: list[Rect], pad: int) -> list[Rect]:
     """What looks private and still shows in the box: one rect for each find, with a
     margin. Found on whole words, so one the edge cuts through counts too."""
@@ -457,13 +484,29 @@ def panel_unfold(
     return (x, max(work[1] + gap, min(work[3] - gap - tall, new)) if tall > h else y), tall
 
 
+def _placed(lines: list[Any], area: Rect) -> tuple[list[Any], list[Any]]:
+    """(the lines where they are on the screen, what looks private in them)."""
+    placed = [
+        [(w, (r[0] + area[0], r[1] + area[1], r[2] + area[0], r[3] + area[1])) for w, r in line] for line in lines
+    ]
+    try:
+        return placed, find_private(placed)
+    except Exception:
+        log.exception("screen capture: looking for private text failed")
+        return placed, []
+
+
 class RegionPicker:
     """Two stages in one window: drag a box, then the box stays up with its words marked,
     handles to change it, tools to draw on it and a panel with what to do with it."""
 
-    def __init__(self, get_host_form: Callable[[], Any], read_lines: Callable[[Any], list[Any]] = read_lines) -> None:
+    def __init__(
+        self, get_host_form: Callable[[], Any], read_lines: Callable[[Any], list[Any]] = read_lines,
+        fine: FineText | None = None,
+    ) -> None:
         self._get_host_form = get_host_form
         self._read_lines = read_lines
+        self._fine = fine  # 加強文字辨識, when it is installed
         self._form: Any = None
         self._handlers: tuple[Any, ...] = ()
         self._bright: _Surface | None = None  # the screen as it was
@@ -520,6 +563,8 @@ class RegionPicker:
         self._text = ""
         self._read_box: Rect | None = None  # the box `_lines` was read for
         self._reading: Rect | None = None
+        self._refining: Rect | None = None  # the box being read once more by `_fine`
+        self._fine_box: Rect | None = None  # ...and the one it was last asked about
         self._no_ocr = False
         # The windows on the screen, front first, and the one a click would box.
         self._windows: list[Rect] = []
@@ -957,6 +1002,7 @@ class RegionPicker:
                 self._beam_t0, self._beam_done = now, 0.0
             self._pump.start()
         self._read_words()
+        self._refine()
         self._invalidate(self._around(self._box))  # the size tag goes with the drag
         self._hover_at(p)
 
@@ -1367,12 +1413,7 @@ class RegionPicker:
         box = self._box
         if box is None or self._reading is not None or box == self._read_box or not is_box(box):
             return
-        pad = self._sc(24)
-        bounds = self._local_bounds()
-        area = (
-            max(bounds[0], box[0] - pad), max(bounds[1], box[1] - pad),
-            min(bounds[2], box[2] + pad), min(bounds[3], box[3] + pad),
-        )
+        area = self._read_area(box)
         picture = self._cut(self._bright, area)  # a copy: the surface may go meanwhile
         form = self._form
         self._reading = box
@@ -1388,15 +1429,7 @@ class RegionPicker:
             except Exception:
                 log.exception("screen capture: reading the text failed")
             log.debug("screen capture: read in %.0fms", (_now() - t0) * 1000)
-            placed = [
-                [(w, (r[0] + area[0], r[1] + area[1], r[2] + area[0], r[3] + area[1])) for w, r in line]
-                for line in lines
-            ]
-            try:
-                found = find_private(placed)
-            except Exception:
-                log.exception("screen capture: looking for private text failed")
-                found = []
+            placed, found = _placed(lines, area)
             self._post(lambda: _done(placed, found, none))
             if self._form is not form:
                 free_memory()  # closed meanwhile: _close came too early for this picture
@@ -1405,7 +1438,7 @@ class RegionPicker:
             if self._form is not form or form is None:
                 return
             self._reading = None
-            self._read_box = box
+            self._read_box, self._fine_box = box, None
             self._no_ocr = none
             if self._beam_t0 and not self._beam_done and self._text_ready():
                 self._beam_done = _now()
@@ -1414,8 +1447,54 @@ class RegionPicker:
             self._draw_panel()
             if not none:
                 self._read_words()  # the box has changed since
+            self._refine()
 
         threading.Thread(target=_read, daemon=True, name="CaptureRead").start()
+
+    def _read_area(self, box: Rect) -> Rect:
+        pad = self._sc(24)
+        bounds = self._local_bounds()
+        return (
+            max(bounds[0], box[0] - pad), max(bounds[1], box[1] - pad),
+            min(bounds[2], box[2] + pad), min(bounds[3], box[3] + pad),
+        )
+
+    def _refine(self) -> None:
+        """Once the box rests and Windows has read it, read it once more with 加強文字辨識:
+        slower and better. What it finds takes the place of the first reading, unless the
+        user has selected words in that one meanwhile."""
+        box, fine, form = self._box, self._fine, self._form
+        if (
+            fine is None or box is None or self._drag is not None or self._refining is not None
+            or not self._editing or not self._text_ready() or self._fine_box == box
+        ):
+            return
+        self._fine_box = box
+        area = self._read_area(box)
+        if not fine.takes(area[2] - area[0], area[3] - area[1]):
+            return
+        picture = self._cut(self._bright, area)
+        self._refining = box
+        self._draw_panel()
+
+        def _read() -> None:
+            lines = fine.read(picture)
+            placed, found = _placed(lines or [], area)
+            self._post(lambda: _done(placed, found))
+
+        def _done(placed: list[Any], found: list[Any]) -> None:
+            if self._form is not form or form is None:
+                return
+            self._refining = None
+            if self._box == box and self._read_box == box and not self._selected and self._selecting is None:
+                kept = better_reading(self._lines, placed)
+                if kept is placed:
+                    self._lines, self._found, self._no_ocr = placed, merge_found(found, self._found), False
+                    self._mark_words()
+            self._draw_panel()
+            self._refine()  # the box has changed since
+
+        threading.Thread(target=_read, daemon=True, name="CaptureRefine").start()
 
     def _mark_words(self) -> None:
         old, was = self._bars, self._private
@@ -2183,8 +2262,9 @@ class RegionPicker:
     def _headline(self) -> tuple[str, str]:
         """(what was boxed, the words)."""
         if self._text:
-            return f"框到 {count_words(self._text)} 個字" + ("" if self._text_ready() else "，更新中"), self._text
-        if not self._text_ready():
+            settled = self._text_ready() and self._refining is None
+            return f"框到 {count_words(self._text)} 個字" + ("" if settled else "，更新中"), self._text
+        if not self._text_ready() or self._refining is not None:
             return "正在辨識文字", ""
         if self._no_ocr:
             return "無法標出文字", "Windows 沒有安裝文字辨識語言；翻譯和提問會直接把圖交給 AI。"
@@ -2196,7 +2276,7 @@ class RegionPicker:
         if name == "redo":
             return self._marks.can_redo
         if name in ("speak", "copy"):
-            return bool(self._text) or not self._text_ready()
+            return bool(self._text) or not self._text_ready() or self._refining is not None
         return True
 
     def _draw_panel(self) -> None:
@@ -2466,11 +2546,13 @@ class RegionPicker:
         box = self._box
         assert box is not None
         left, top = self._screen[:2]
+        # Read aloud or copied: the better reading is waited for (ScreenPart.read).
+        wait = action in ("speak", "copy") and self._refining == box
         picked = Picked(
             (box[0] + left, box[1] + top, box[2] + left, box[3] + top),
             self._cut(self._shown, box), action,
             (self._selection() if action == "speak" else "")
-            or (self._text if self._text_ready() and not self._no_ocr else None), path,
+            or (self._text if self._text_ready() and not self._no_ocr and not wait else None), path,
         )
         if self._panel_at is not None and self._panel is not None:
             x, y = self._panel_at
