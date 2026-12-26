@@ -532,8 +532,11 @@ def panel_unfold(
 
 def moved_sides(old: Rect, new: Rect, out: int, corner: int) -> list[Rect]:
     """What looks different once the box went from `old` to `new`: for each side that moved,
-    all between its two places, with the outline (`out` past the box) and its corners."""
+    all between its two places, with the outline (`out` past the box) and its corners. The
+    corners of a small box shrink with it, also on the sides that stay: then all of it."""
     left, top, right, bottom = dirty_rect(old, new, out) or old
+    if old != new and any(min(r[2] - r[0], r[3] - r[1]) < 2 * corner for r in (old, new)):
+        return [(left, top, right, bottom)]
     parts = []
     for i in range(4):
         if old[i] == new[i]:
@@ -1995,7 +1998,7 @@ class RegionPicker:
             return
         self._hide_panel()
         now = _now()
-        old = self._box if self._box is not None else self._window_now(now)
+        old = self._shown_box if self._box is not None else self._window_now(now)
         dirty = dirty_rect(self._around(old), self._around(box), 0)
         # Dragged: the next frame paints what differs, not all of a box that may be the screen.
         edges_only = (
@@ -2027,6 +2030,13 @@ class RegionPicker:
         elif box is not None:
             self._read_words()
 
+    @property
+    def _shown_box(self) -> Rect | None:
+        """The box as of the last frame. Windows may ask for a part (where the panel was)
+        between a move of the mouse and the frame for it: painted with the newer box, that
+        part kept its edges once the drag turned back, for _slide_box knows only this one."""
+        return self._drawn_box if self._drawn_box is not None else self._box
+
     def _paint(self, g: Any, clip: Any) -> None:
         if self._dim is None or self._shown is None or self._bright is None:
             return
@@ -2035,7 +2045,7 @@ class RegionPicker:
 
         now = _now()
         x, y, w, h = int(clip.X), int(clip.Y), int(clip.Width), int(clip.Height)
-        box = self._box
+        box = self._shown_box
         lit = box if box is not None else self._window_now(now)  # what is outlined
         light = box if box is not None else self._lit_part(lit)  # what is not dimmed
         live = self._live
@@ -2068,7 +2078,7 @@ class RegionPicker:
                     draw_vector(g, live)
                     g.Restore(state)
                 if not self._tool and self._typing is None:
-                    self._paint_words(g, (x, y, x + w, y + h), now)
+                    self._paint_words(g, box, (x, y, x + w, y + h), now)
                 self._paint_scan(g, box, now)
                 self._paint_frame(g, box)
             # Outside the box, so the line never covers what is boxed.
@@ -2194,7 +2204,7 @@ class RegionPicker:
         x = left - b if side == "w" else right
         return x, mid - half, x + b, mid + half
 
-    def _paint_words(self, g: Any, clip: Rect, now: float) -> None:
+    def _paint_words(self, g: Any, box: Rect, clip: Rect, now: float) -> None:
         import System.Drawing.Drawing2D as Drawing2D  # type: ignore
 
         g.SmoothingMode = Drawing2D.SmoothingMode.AntiAlias
@@ -2212,8 +2222,9 @@ class RegionPicker:
         warning = self._use_look().rgb["warning"]
         for r in self._private:  # what 遮住 would cover
             if r[0] < clip[2] and r[2] > clip[0] and r[1] < clip[3] and r[3] > clip[1]:
-                part = max(r[0], self._box[0]), max(r[1], self._box[1]), min(r[2], self._box[2]), min(r[3], self._box[3])
-                round_fill(g, part, self._sc(4), warning, alpha=96)
+                part = max(r[0], box[0]), max(r[1], box[1]), min(r[2], box[2]), min(r[3], box[3])
+                if part[0] < part[2] and part[1] < part[3]:
+                    round_fill(g, part, self._sc(4), warning, alpha=96)
         g.PixelOffsetMode = Drawing2D.PixelOffsetMode.Default
         g.SmoothingMode = getattr(Drawing2D.SmoothingMode, "None")
 

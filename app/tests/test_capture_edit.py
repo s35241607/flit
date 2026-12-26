@@ -5,6 +5,9 @@ from __future__ import annotations
 import ctypes
 import io
 import itertools
+import sys
+from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -82,6 +85,45 @@ def test_only_what_a_drag_changes_is_painted(new: sc.Rect) -> None:
             if looks(old, x, y) != looks(new, x, y):
                 assert any(p[0] <= x < p[2] and p[1] <= y < p[3] for p in parts), (x, y)
     assert sc.moved_sides(old, old, out, corner) == []
+
+
+def test_all_of_a_small_box_is_painted_when_it_changes() -> None:
+    """Its corners are as long as half of it, so those of the sides that stay change too."""
+    assert sc.moved_sides((100, 80, 118, 140), (100, 80, 124, 140), 4, 17) == [(96, 76, 128, 144)]
+    assert sc.moved_sides((100, 80, 118, 140), (100, 80, 118, 140), 4, 17) == []
+
+
+def test_a_paint_between_two_frames_shows_the_box_of_the_last_frame(monkeypatch: pytest.MonkeyPatch) -> None:
+    """With the newer box, the part Windows asked for kept its edges when the drag turned back."""
+    for name in ("System", "System.Drawing", "System.Drawing.Drawing2D"):
+        monkeypatch.setitem(sys.modules, name, MagicMock())
+    gdi = MagicMock()
+    monkeypatch.setattr(sc, "_gdi32", gdi)
+    picker = sc.RegionPicker(lambda: None)
+    picker._pump = MagicMock()
+    picker._bright = picker._shown = SimpleNamespace(hdc="bright")
+    picker._dim = SimpleNamespace(hdc="dim")
+    picker._screen, picker._scale, picker._accent = (0, 0, 800, 600), 1.0, (0, 120, 255)
+    picker._line, picker._border, picker._hint, picker._panel = 1, 3, None, None
+    for name in ("_paint_words", "_paint_size", "_invalidate"):
+        monkeypatch.setattr(picker, name, lambda *_a: None)
+    monkeypatch.setattr(picker, "_size_rect", lambda box: (box[0], box[1], box[0] + 104, box[1] + 24))
+    monkeypatch.setattr(picker, "_paint_region", lambda _region: None)
+
+    def lit() -> sc.Rect:
+        gdi.BitBlt.reset_mock()
+        picker._paint(MagicMock(), SimpleNamespace(X=0, Y=0, Width=800, Height=600))
+        x, y, w, h = next(c.args[1:5] for c in gdi.BitBlt.call_args_list if c.args[5] == "bright")
+        return x, y, x + w, y + h
+
+    first = (100, 80, 300, 220)
+    picker._form, picker._box, picker._drag = MagicMock(), first, ("size", (300, 220), first, "se")
+    picker._set_box((100, 80, 240, 260))
+    assert lit() == first
+    picker._set_box((100, 80, 420, 225))
+    assert lit() == first
+    picker._slide_box()  # the frame
+    assert lit() == (100, 80, 420, 225)
 
 
 @pytest.mark.parametrize("scale", [1.0, 1.25, 1.5, 2.0])
