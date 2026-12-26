@@ -9,6 +9,7 @@ import pytest
 
 import capture_marks as cm
 import capture_look
+import capture_snap as snap
 import screen_capture as sc
 import screen_text
 
@@ -99,6 +100,18 @@ def test_the_panel_is_as_wide_as_the_result_card_and_its_buttons_fit(scale: floa
     # Opening the questions or the colours moves nothing that stays.
     for other in places[1:]:
         assert all(other[n] == r for n, r in places[0].items() if n in other)
+    # The strip of a tool is the panel's lower part: the tools stay on the same pixels.
+    low = round(sc.PANEL_H * scale) - round(sc.STRIP_H * scale)
+    picker._asking, picker._tool = False, "text"
+    for picker._choosing in (False, True):
+        picker._lay_out_panel()
+        strip = {n: r for r, n in picker._buttons}
+        assert "done" in strip and "translate" not in strip and "close" not in strip
+        for n, r in strip.items():
+            assert r[0] >= edge and r[2] <= round(sc.PANEL_W * scale) - edge and 0 <= r[1] < r[3] <= round(sc.STRIP_H * scale)
+            assert n not in places[0] or places[0][n] == (r[0], r[1] + low, r[2], r[3] + low)
+        for a, b in itertools.combinations(strip.values(), 2):
+            assert a[2] <= b[0] or b[2] <= a[0], (a, b)
 
 
 @pytest.mark.parametrize("box", [(100, 100, 700, 300), (100, 700, 700, 1000), (0, 0, 1900, 1040), (700, 20, 900, 1030)])
@@ -196,6 +209,7 @@ def test_size_and_colours_show_only_with_a_tool_they_change() -> None:
         picker._tool = tool
         shown[tool] = picker._offered("size") and picker._offered("colour")
         assert picker._offered("undo") and picker._offered("translate") and not picker._offered("delete")
+        assert picker._offered("style") == (tool == "text")
     assert shown == {"": False, "mosaic": False} | {t: True for t in cm.TOOLS if t != "mosaic"}
     picker._tool, picker._chosen = "", _mark("arrow", (0, 0), (50, 0))
     assert picker._offered("size") and picker._offered("colour") and picker._offered("delete")
@@ -250,6 +264,139 @@ def test_steps_are_numbered_in_order() -> None:
     assert [(m.points[0][0], m.text) for m in marks.done if m.kind == "number"] == [(0, "1"), (80, "2")]
     marks.undo()
     assert [m.text for m in marks.done if m.kind == "number"] == ["1", "2", "3"]
+
+
+@pytest.mark.parametrize("mark", [(300, 200, 420, 260), (100, 560, 500, 600), (0, 0, 1920, 1040), (1880, 10, 1910, 1030)])
+def test_the_bar_beside_a_mark_stays_off_the_panel(mark: sc.Rect) -> None:
+    work, panel, w, h = (0, 0, 1920, 1040), (60, 612, 540, 790), 400, 40
+    x, y = sc.bar_place(mark, w, h, work, panel, 12)
+    assert 0 <= x and x + w <= 1920 and 0 <= y and y + h <= 1040
+    assert x >= panel[2] or x + w <= panel[0] or y >= panel[3] or y + h <= panel[1]
+    if mark != (0, 0, 1920, 1040):  # and off the mark, where there is room
+        assert x >= mark[2] or x + w <= mark[0] or y >= mark[3] or y + h <= mark[1]
+
+
+BOX = (0, 0, 1000, 600)
+
+
+def test_a_mark_is_reshaped_by_its_handles() -> None:
+    rect = _mark("rect", (100, 100), (200, 160))
+    assert rect.handles() == {"nw": (100, 100), "ne": (200, 100), "se": (200, 160), "sw": (100, 160)}
+    assert rect.reshaped("ne", (260, 40), BOX).rect == (100, 40, 260, 160)
+    assert rect.reshaped("nw", (300, 200), BOX).rect == (200, 160, 300, 200)  # past the other corner
+    arrow = _mark("arrow", (100, 100), (200, 100))
+    assert arrow.reshaped("from", (90, 150), BOX).points == [(90, 150), (200, 100)]
+    assert arrow.reshaped("to", (210, 190), BOX).points == [(100, 100), (210, 190)]
+    assert _mark("pen", (0, 0), (9, 9)).handles() == {} == _mark("number", (5, 5)).handles()
+
+
+def test_shift_draws_squares_and_even_arrows() -> None:
+    assert cm.evened("rect", (100, 100), (180, 130), BOX) == (180, 180)
+    assert cm.evened("rect", (100, 100), (90, 40), BOX) == (40, 40)
+    assert cm.evened("arrow", (100, 100), (200, 108), BOX) == (200, 100)
+    x, y = cm.evened("arrow", (100, 100), (190, 210), BOX)
+    assert x == y
+    assert cm.evened("rect", (950, 100), (999, 500), BOX) == (1000, 150)  # still a square at the edge
+
+
+def test_a_number_has_its_note_beside_it() -> None:
+    mark = cm.Mark("number", "#EF4444", 26, [(100, 100)], "1", (80, 18), note="先登入")
+    right, left = mark.label(), cm.replace(mark, style="left").label()
+    assert right[0] > 113 and left[2] < 87 and right[2] - right[0] == left[2] - left[0] > 80
+    assert mark.hit((right[2] - 2, 100), 5) and not cm.replace(mark, note="").hit((right[2] - 2, 100), 5)
+    picker = sc.RegionPicker(lambda: None)
+    picker._box = (0, 0, 180, 200)
+    assert picker._sided(mark).style == "left"
+    picker._box = (60, 0, 400, 200)
+    assert picker._sided(cm.replace(mark, style="left")).style == ""
+
+
+ZH = [("請把", (10, 50, 50, 70)), ("報告", (54, 50, 94, 70)), ("，", (94, 50, 114, 70)), ("寄出", (114, 50, 154, 70))]
+
+
+def test_the_word_a_click_takes() -> None:
+    lines = [LINE, ZH]
+    assert snap.word_at(lines, (60, 20), 3) == (56, 10, 70, 30)
+    assert snap.word_at(lines, (30, 60), 3) == (10, 50, 94, 70)  # Chinese up to its punctuation
+    assert snap.word_at(lines, (150, 60), 3) == (114, 50, 154, 70)
+    assert snap.word_at(lines, (300, 20), 3) is None and snap.word_at([], (5, 5), 3) is None
+
+
+def test_the_highlighter_follows_the_lines() -> None:
+    lines = [LINE, ZH]
+    assert snap.selected(lines, (12, 20), (60, 14), 3) == [(10, 10, 70, 30)]
+    assert snap.selected(lines, (60, 14), (12, 20), 3) == [(10, 10, 70, 30)]  # drawn backwards
+    assert snap.selected(lines, (80, 20), (35, 60), 3) == [(76, 10, 130, 30), (10, 50, 50, 70)]
+    assert snap.selected(lines, (400, 300), (60, 14), 3) == []  # not begun on a word: a free line
+    width, points = snap.strokes([(76, 10, 130, 30), (10, 30, 50, 50)], 2, (0, 0, 131, 100))
+    assert width == 20 and points == [(74, 20), (131, 20), (8, 40), (52, 40)]  # no dark band between
+
+
+def test_a_box_goes_around_whole_words_and_never_shrinks() -> None:
+    lines = [LINE]
+    assert snap.grown(lines, (30, 12, 100, 26), 2) == (8, 8, 132, 32)
+    assert snap.grown(lines, (48, 0, 78, 40), 2) == (48, 0, 78, 40)  # it only brushes the words beside
+    assert snap.grown(lines, (200, 200, 260, 240), 2) == (200, 200, 260, 240)
+
+
+def _drawing(tool: str) -> sc.RegionPicker:
+    picker = _picker_with_panel((0, 0, 1920, 1040), (360, 392))
+    picker._lines = [[("deploy", (400, 200, 480, 220)), ("now", (488, 200, 530, 220))]]
+    picker._add_mark = lambda mark, drawn=False: picker._marks.add(mark)
+    picker._redraw_marks = lambda but=None: None
+    picker._set_tool(tool)
+    return picker
+
+
+@pytest.mark.parametrize("tool", snap.TOOLS)
+def test_a_click_marks_the_word(tool: str) -> None:
+    picker = _drawing(tool)
+    picker._press_at((420, 210))
+    picker._release_at((421, 210))
+    (mark,) = picker._marks.done
+    l, _t, r, _b = mark.outline()
+    assert mark.kind == tool and l <= 400 and 480 <= r < 488 and picker._chosen is mark
+    picker._free = True  # Alt: a click is no mark
+    picker._press_at((510, 210))
+    picker._release_at((510, 210))
+    assert len(picker._marks.done) == 1
+
+
+def test_a_drag_follows_the_words_unless_alt_is_held() -> None:
+    picker = _drawing("mosaic")
+    for free, right in ((False, 531), (True, 510)):
+        picker._free = free
+        picker._press_at((430, 205))
+        picker._move_to((510, 215))
+        picker._release_at((510, 215))
+        assert picker._marks.done[-1].rect[2] >= right
+    assert picker._marks.done[-1].rect == (430, 205, 510, 215)
+
+
+def test_the_handle_of_the_last_mark_is_taken_with_its_tool_on() -> None:
+    picker = _drawing("arrow")
+    picker._press_at((600, 300))
+    picker._move_to((700, 300))
+    picker._release_at((700, 300))
+    picker._press_at((702, 301))
+    picker._move_to((752, 331))
+    picker._release_at((752, 331))
+    assert [m.points for m in picker._marks.done] == [[(600, 300), (750, 330)]]
+    picker._press_at((650, 200))  # elsewhere: the next one
+    picker._move_to((690, 240))
+    picker._release_at((690, 240))
+    assert len(picker._marks.done) == 2 and picker._tool == "arrow"
+    picker._key("Return", ctrl=False, shift=False)
+    assert picker._tool == "" and picker._chosen is None
+
+
+def test_another_one_stays_in_the_box() -> None:
+    picker = _drawing("")
+    picker._marks.add(_mark("rect", (850, 340), (890, 370)))
+    picker._choose(picker._marks.done[0])
+    picker._key("D", ctrl=True, shift=False)
+    assert [m.rect for m in picker._marks.done] == [(850, 340, 890, 370), (832, 322, 872, 352)]
+    assert picker._chosen is picker._marks.done[1]
 
 
 def test_the_highlighter_straightens() -> None:

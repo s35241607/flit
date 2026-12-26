@@ -315,6 +315,10 @@ class Card:
         self._shadow.flush()
         self._composed = False
 
+    def stale(self) -> None:
+        """Before it is drawn anew after a while out of sight."""
+        self._composed = False
+
     def compose(self, moving: bool = True) -> None:
         """After drawing on `face`; `moving`: it is still springing or fading in."""
         self.face.flush()
