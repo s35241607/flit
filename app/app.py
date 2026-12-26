@@ -33,6 +33,7 @@ from engines import (
     ENGINE_AGY,
     ENGINE_GEMINI_API,
     MODEL_LIST_TTL_S,
+    NO_CAPS,
     SessionCaps,
     cli_stamps,
     engine_icons,
@@ -142,6 +143,7 @@ from window_switcher import (
 from word_card import (
     DETAIL_SYSTEM,
     QUICK_SYSTEM,
+    WordMemory,
     detail_prompt,
     looks_like_word,
     parse_word,
@@ -724,6 +726,7 @@ class FlitApp:
 
         # Chat turns that may end with a completion notice (notices.py).
         self._notices = NoticeTracker()
+        self._words = WordMemory()
         self.bridge = AgyBridge(emit_event=self._emit_to_js)
         self.bridge.configure(
             idle_reclaim_minutes=int(self.settings.get("idleReclaimMinutes", 30)),
@@ -753,7 +756,8 @@ class FlitApp:
         self._capture: ScreenPart | None = None
         self.fine_text = FineText(get_data_dir, lambda: str(self.settings.get("textModel")), self.choose_text_model)
         self.picker = RegionPicker(
-            lambda: getattr(self.window, "native", None) if self.window else None, fine=self.fine_text
+            lambda: getattr(self.window, "native", None) if self.window else None, fine=self.fine_text,
+            style_file=get_data_dir() / "capture_style.json",
         )
         self.selection_tooltip = FloatingSelectionTooltip(
             get_host_form=lambda: getattr(self.window, "native", None) if self.window else None,
@@ -781,6 +785,7 @@ class FlitApp:
     def _emit_to_js(self, payload: dict[str, Any]) -> None:
         if payload.get("type") in ("done", "error", "interrupt"):
             self._maybe_notice(payload)
+        self._words.observe(payload)
         self._call_page("__flitEvent", payload)
 
     def _maybe_notice(self, payload: dict[str, Any]) -> None:
@@ -1445,7 +1450,15 @@ class FlitApp:
         system_prompt = preset.get("systemPrompt", "")
         auto_clean = bool(self.settings.get("autoCleanConversations", True))
         api_key = str(self.settings.get("geminiApiKey") or "")
+        caps = self._preset_caps(preset)
+        # A word in the 翻譯 preset (its prompt as shipped) is answered with an entry.
+        shipped = not images and system_prompt.strip() == NEW_TRANSLATE_PROMPT.strip()
+        a_word = shipped and caps == NO_CAPS and looks_like_word(text)
+        if a_word and self._answer_known_word(preset_id, message_id, text, model):
+            return {"ok": True}
         self._notices.turn_started(preset_id, message_id, time.perf_counter())
+        if a_word:
+            self._words.ask(message_id, model, text)
         try:
             self.bridge.send_message(
                 preset_id=preset_id,
@@ -1456,13 +1469,26 @@ class FlitApp:
                 auto_clean=auto_clean,
                 gemini_api_key=api_key,
                 images=images or [],
-                caps=self._preset_caps(preset),
+                caps=caps,
             )
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
-        if not images and system_prompt.strip() == NEW_TRANSLATE_PROMPT.strip():
+        if shipped:
             self._translate_word_first(preset_id, message_id, text, model)
         return {"ok": True}
+
+    def _answer_known_word(self, preset_id: str, message_id: str, text: str, model: str) -> bool:
+        """A word looked up before, with the same model: the same card at once."""
+        known = self._words.known(model, text)
+        if known is None:
+            return False
+        answer, quick = known
+        if quick is not None:
+            self._emit_to_js({"type": "word", "presetId": preset_id, "messageId": message_id, **quick})
+        if not self.bridge.answer_known(preset_id, message_id, text, answer, model):
+            return False
+        log.info("word in chat: known")
+        return True
 
     def _translate_word_first(self, preset_id: str, message_id: str, text: str, model: str) -> None:
         """A word asked in the 翻譯 preset (its prompt as shipped): its translation is asked
@@ -1479,10 +1505,11 @@ class FlitApp:
             log.info("word in chat: translation in %.2fs%s", time.perf_counter() - t0, "" if card else " (failed)")
             # The word itself says nothing yet: better to wait for the entry.
             if card is not None and card.paste_text.lower() != text.strip().lower():
-                self._emit_to_js({
-                    "type": "word", "presetId": preset_id, "messageId": message_id, "word": text.strip(),
-                    "text": card.paste_text, "lang": card.items[0][2] if card.items else "",
-                })
+                quick = {
+                    "word": text.strip(), "text": card.paste_text, "lang": card.items[0][2] if card.items else "",
+                }
+                self._words.translated(message_id, quick)
+                self._emit_to_js({"type": "word", "presetId": preset_id, "messageId": message_id, **quick})
 
         self.bridge.run_inline_oneshot(
             prompt_text=quick_prompt(text), system_prompt=QUICK_SYSTEM, model=model,
@@ -1585,6 +1612,7 @@ class FlitApp:
 
     def drop_last_turn(self, preset_id: str) -> dict[str, Any]:
         auto_clean = bool(self.settings.get("autoCleanConversations", True))
+        self._words.forget(self.bridge.last_user_text(preset_id))
         return {"ok": True, "dropped": self.bridge.drop_last_turn(preset_id, auto_clean=auto_clean)}
 
     def restore_context(self, preset_id: str, conv: str) -> dict[str, Any]:

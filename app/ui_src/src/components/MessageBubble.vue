@@ -291,7 +291,7 @@ function tableAction(btn: HTMLButtonElement) {
   emit('copy', act === 'markdown' ? toMarkdownTable(rows) : toTsv(rows))
   flashCopied(btn, act === 'markdown'
     ? `${CHECK_ICON}<span class="act-label">MD</span>`
-    : `${CHECK_ICON}<span class="act-label label-w3">已複製</span>`)
+    : `${CHECK_ICON}<span class="act-label">複製</span>`)
 }
 
 function handleMarkdownInput(event: Event) {
@@ -446,7 +446,7 @@ function handleMarkdownClick(event: MouseEvent) {
   try {
     const rawCode = decodeURIComponent(encoded)
     emit('copy', rawCode)
-    flashCopied(btn, `${CHECK_ICON}<span class="act-label label-w3">已複製</span>`)
+    flashCopied(btn, `${CHECK_ICON}<span class="act-label">複製</span>`)
   } catch {
     // ignore
   }
@@ -605,12 +605,12 @@ function handleMarkdownClick(event: MouseEvent) {
               type="button"
               class="act-btn ghost"
               :class="{ copied: copiedKey === 'all-items' }"
-              title="複製全部"
+              :title="copiedKey === 'all-items' ? '已複製' : '複製全部'"
               @click="handleCopyAllItems"
             >
               <Check v-if="copiedKey === 'all-items'" :size="12" />
               <Copy v-else :size="12" />
-              <span class="label-w4">{{ copiedKey === 'all-items' ? '已複製' : '複製全部' }}</span>
+              <span>複製全部</span>
             </button>
 
             <button
@@ -645,7 +645,7 @@ function handleMarkdownClick(event: MouseEvent) {
             >
               <Check v-if="copiedKey === 'full'" :size="12" />
               <Copy v-else :size="12" />
-              <span class="label-w3">{{ copiedKey === 'full' ? '已複製' : '複製' }}</span>
+              <span>複製</span>
             </button>
           </div>
         </div>
@@ -730,12 +730,12 @@ function handleMarkdownClick(event: MouseEvent) {
                     type="button"
                     class="act-btn primary"
                     :class="{ copied: copiedKey === 'main' }"
-                    title="複製"
+                    :title="copiedKey === 'main' ? '已複製' : '複製'"
                     @click="triggerCopy('main', parsed.main.text)"
                   >
                     <Check v-if="copiedKey === 'main'" :size="12" />
                     <Copy v-else :size="12" />
-                    <span class="label-w3">{{ copiedKey === 'main' ? '已複製' : '複製' }}</span>
+                    <span>複製</span>
                   </button>
                 </div>
               </div>
@@ -786,12 +786,12 @@ function handleMarkdownClick(event: MouseEvent) {
                     type="button"
                     class="act-btn"
                     :class="{ copied: copiedKey === `item-${idx}` }"
-                    title="複製"
+                    :title="copiedKey === `item-${idx}` ? '已複製' : '複製'"
                     @click="triggerCopy(`item-${idx}`, item.text)"
                   >
                     <Check v-if="copiedKey === `item-${idx}`" :size="12" />
                     <Copy v-else :size="12" />
-                    <span>{{ copiedKey === `item-${idx}` ? '已複製' : '複製' }}</span>
+                    <span>複製</span>
                   </button>
                 </div>
               </div>
@@ -818,12 +818,12 @@ function handleMarkdownClick(event: MouseEvent) {
                       type="button"
                       class="act-btn"
                       :class="{ copied: copiedKey === `alt-${idx}` }"
-                      title="複製"
+                      :title="copiedKey === `alt-${idx}` ? '已複製' : '複製'"
                       @click="triggerCopy(`alt-${idx}`, alt.text)"
                     >
                       <Check v-if="copiedKey === `alt-${idx}`" :size="12" />
                       <Copy v-else :size="12" />
-                      <span>{{ copiedKey === `alt-${idx}` ? '已複製' : '複製' }}</span>
+                      <span>複製</span>
                     </button>
                   </div>
                 </div>

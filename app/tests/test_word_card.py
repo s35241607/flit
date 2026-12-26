@@ -4,7 +4,9 @@ import pytest
 
 import selection_tooltip as st
 from word_card import (
+    WORD_EXAMPLE_TURN,
     WordCard,
+    WordMemory,
     detail_prompt,
     is_chinese,
     looks_like_word,
@@ -188,3 +190,50 @@ def test_the_placeholder_fills_the_card() -> None:
     assert len(st.word_skeleton(300, 17)) == 17
     assert st.word_skeleton(300, 17)[:3] == list(st.WORD_SKELETON[:3])
     assert st.word_skeleton(10, 17) == [] and st.word_skeleton(-5, 17) == [] and st.word_skeleton(50, 0) == []
+
+
+def test_the_example_of_the_preset_is_a_whole_entry() -> None:
+    card = parse_word(WORD_EXAMPLE_TURN)
+    assert card is not None and card.word == "deadlock" and len(card.means) == 2 and card.usage
+
+
+def test_a_word_asked_again_is_known() -> None:
+    memory = WordMemory()
+    quick = {"word": "arrogant", "text": "傲慢", "lang": ""}
+    memory.ask("m1", "cc:a", "arrogant")
+    memory.translated("m1", quick)
+    memory.observe({"type": "delta", "messageId": "m1", "text": ANSWER})
+    assert memory.known("cc:a", "arrogant") is None  # not while it is written
+    memory.observe({"type": "done", "messageId": "m1", "text": ANSWER})
+    assert memory.known("cc:a", " arrogant ") == (ANSWER, quick)
+    assert memory.known("cc:b", "arrogant") is None and memory.known("cc:a", "Arrogant") is None
+    memory.forget("arrogant")
+    assert memory.known("cc:a", "arrogant") is None
+
+
+def test_only_a_finished_entry_is_kept() -> None:
+    memory = WordMemory()
+    memory.ask("m1", "m", "thanks")
+    memory.observe({"type": "done", "messageId": "m1", "text": "[MAIN lang=zh-TW]謝謝[/MAIN]"})
+    memory.ask("m2", "m", "arrogant")
+    memory.observe({"type": "error", "messageId": "m2", "text": ANSWER})
+    memory.observe({"type": "done", "messageId": "other", "text": ANSWER})
+    assert memory.known("m", "thanks") is None and memory.known("m", "arrogant") is None
+
+
+def test_a_translation_that_came_too_late_is_not_kept() -> None:
+    """The page shows the reply's own by then: the same card has to come again."""
+    memory = WordMemory()
+    memory.ask("m1", "m", "arrogant")
+    memory.observe({"type": "delta", "messageId": "m1", "text": ANSWER[:90]})
+    memory.translated("m1", {"word": "arrogant", "text": "自負", "lang": ""})
+    memory.observe({"type": "done", "messageId": "m1", "text": ANSWER})
+    assert memory.known("m", "arrogant") == (ANSWER, None)
+
+
+def test_the_memory_has_an_end() -> None:
+    memory = WordMemory()
+    for i in range(memory.MAX_WORDS + 5):
+        memory.ask(f"m{i}", "m", f"word{i}")
+        memory.observe({"type": "done", "messageId": f"m{i}", "text": ANSWER})
+    assert len(memory._known) == memory.MAX_WORDS and memory.known("m", "word0") is None

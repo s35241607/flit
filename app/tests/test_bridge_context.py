@@ -112,6 +112,43 @@ def test_drop_last_turn_edits_only_the_engine_that_answered(bridge: AgyBridge) -
     assert len(bridge._api_histories["p"]) == 2  # Gemini history untouched
 
 
+def _next_payload(b: AgyBridge, s: PresetSession, text: str) -> str:
+    b.send_message("p", "m9", text, "sys", s.model)
+    assert s.proc.written.wait(5)  # type: ignore[attr-defined]
+    return s.proc.stdin.getvalue()  # type: ignore[attr-defined]
+
+
+def test_a_known_answer_is_part_of_the_conversation(bridge: AgyBridge) -> None:
+    """The running process was not asked: it hears of the turn before its next message, once."""
+    s = _session(bridge, "p")
+    s.first_turn_sent = True
+    assert bridge.answer_known("p", "m1", "arrogant", "ENTRY", s.model) is True
+    done = bridge.events[-1]  # type: ignore[attr-defined]
+    assert (done["type"], done["messageId"], done["text"]) == ("done", "m1", "ENTRY")
+    assert bridge._transcripts["p"] == [("user", "arrogant"), ("assistant", "ENTRY")]
+    assert bridge.last_user_text("p") == "arrogant"
+    sent = _next_payload(bridge, s, "use it in a sentence")
+    assert sent.index("arrogant") < sent.index("ENTRY") < sent.index("use it in a sentence")
+    with s.lock:
+        assert s.unseen == []
+
+
+def test_a_known_answer_waits_for_a_running_turn(bridge: AgyBridge) -> None:
+    _session(bridge, "p").busy = True
+    assert bridge.answer_known("p", "m1", "arrogant", "ENTRY", "x") is False
+    assert not bridge.events and "p" not in bridge._transcripts  # type: ignore[attr-defined]
+
+
+def test_an_api_engine_learns_a_known_answer(bridge: AgyBridge) -> None:
+    bridge._record_transcript("p", "q1", "a1", ENGINE_CLAUDE_API)
+    bridge._claude_histories["p"] = [
+        {"role": r, "content": [{"type": "text", "text": t}]} for r, t in (("user", "q1"), ("assistant", "a1"))
+    ]
+    assert bridge.answer_known("p", "m1", "arrogant", "ENTRY", "capi:x")
+    bridge._seed_external_from_transcript("p", ENGINE_CLAUDE_API)
+    assert [t["content"][0]["text"] for t in bridge._claude_histories["p"]] == ["q1", "a1", "arrogant", "ENTRY"]
+
+
 def test_drop_last_turn_on_cli_ends_the_idle_process(bridge: AgyBridge) -> None:
     _session(bridge, "p")
     bridge._transcripts["p"] = [("user", "q1"), ("assistant", "a1"), ("user", "q2"), ("assistant", "a2")]

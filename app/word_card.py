@@ -19,7 +19,9 @@ A Chinese word gets two or three [ITEM] lines instead: the words to choose from.
 from __future__ import annotations
 
 import re
+import threading
 from dataclasses import dataclass, field, replace
+from typing import Any
 
 from inline_text import clean_result
 
@@ -53,6 +55,10 @@ _WORD_EXAMPLE = """deadlock
 [ANT]breakthrough、agreement[/ANT]
 [FORM]deadlocked（形容詞）[/FORM]
 [USE]程式中指互相等待而卡住的「死鎖」。[/USE]"""
+# What the 翻譯 preset's System Prompt ends with. Seeing one entry, the model starts writing
+# instead of thinking first: of ten first lookups of a conversation 3 were thought about
+# (7 without it), and half of the entries were whole within 1.8 s (3.8 s without).
+WORD_EXAMPLE_TURN = "例如使用者傳來「{}」，直接回覆：\n{}".format(*_WORD_EXAMPLE.split("\n", 1))
 _ITEM_EXAMPLE = """謙虛
 [ITEM lang=en-US]modest[/ITEM] — 形容詞，最常用，不誇耀自己
 [ITEM lang=en-US]humble[/ITEM] — 形容詞，更謙卑，也可指出身低微"""
@@ -67,6 +73,7 @@ _LINE = re.compile(
     r"(?P<text>.*?)\[/(?P=tag)\][ \t]*(?:[—–:-]+[ \t]*(?P<note>.*))?$",
     re.IGNORECASE | re.MULTILINE,
 )
+_HAS_TERM = re.compile(r"\[/(?:MEAN|ITEM|MAIN)\]", re.IGNORECASE)
 _LIST = re.compile(r"[、,，;；]")
 _ASIDE = re.compile(r"[（(][^）)]*[）)]")
 _FORM_NOTE = re.compile(r"^(.*?)\s*[（(]([^）)]*)[）)]$")
@@ -145,6 +152,67 @@ class WordCard:
         if self.usage:
             out.append(f"用法：{self.usage}")
         return "\n".join(out)
+
+
+class WordMemory:
+    """Dictionary entries the 翻譯 preset has answered since Flit started, so a word asked
+    again is there at once. In memory only. `ask` notes a word on its way, `translated` and
+    `observe` what comes for it, `known` is (reply, the translation shown before it)."""
+
+    MAX_WORDS = 300
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._known: dict[tuple[str, str], tuple[str, dict[str, str] | None]] = {}
+        self._asked: dict[str, dict[str, Any]] = {}
+
+    @staticmethod
+    def _key(model: str, text: str) -> tuple[str, str]:
+        return model, text.strip()  # polish is not Polish
+
+    def known(self, model: str, text: str) -> tuple[str, dict[str, str] | None] | None:
+        with self._lock:
+            return self._known.get(self._key(model, text))
+
+    def forget(self, text: str) -> None:
+        """The user asks for another answer (重新生成), from whichever model."""
+        with self._lock:
+            for key in [k for k in self._known if k[1] == text.strip()]:
+                del self._known[key]
+
+    def ask(self, message_id: str, model: str, text: str) -> None:
+        with self._lock:
+            while len(self._asked) >= 20:  # stopped turns end without an event
+                del self._asked[next(iter(self._asked))]
+            self._asked[message_id] = {"key": self._key(model, text), "text": "", "quick": None}
+
+    def translated(self, message_id: str, quick: dict[str, str]) -> None:
+        """The quick translation reached the page; the page drops one that comes after the
+        reply's own (App.vue, `word`), so it is not kept either."""
+        with self._lock:
+            asked = self._asked.get(message_id)
+            if asked is not None and not _HAS_TERM.search(asked["text"]):
+                asked["quick"] = quick
+
+    def observe(self, event: dict[str, Any]) -> None:
+        kind = event.get("type")
+        if kind not in ("delta", "done", "error"):
+            return
+        with self._lock:
+            message_id = str(event.get("messageId") or "")
+            asked = self._asked.get(message_id)
+            if asked is None:
+                return
+            if kind == "delta":
+                asked["text"] += str(event.get("text") or "")
+                return
+            del self._asked[message_id]
+            answer = str(event.get("text") or "")
+            if kind == "error" or parse_word(answer) is None:
+                return  # a sentence after all, or an answer to something else
+            while len(self._known) >= self.MAX_WORDS:
+                del self._known[next(iter(self._known))]
+            self._known[asked["key"]] = (answer, asked["quick"])
 
 
 def quick_card(text: str, answer: str) -> WordCard | None:

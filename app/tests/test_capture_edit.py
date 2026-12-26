@@ -9,8 +9,6 @@ import io
 import itertools
 import sys
 from pathlib import Path
-from unittest.mock import MagicMock
-import sys
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -21,6 +19,8 @@ import capture_look
 import capture_snap as snap
 import screen_capture as sc
 import screen_text
+from capture_style import COLOURS, FIRST, TEAL, clean
+from selection_tooltip import HINT_TEXT_DIP
 
 LINE = [("Send", (10, 10, 50, 30)), ("it", (56, 10, 70, 30)), ("today", (76, 10, 130, 30))]
 
@@ -160,7 +160,7 @@ def test_the_panel_is_as_wide_as_the_result_card_and_its_buttons_fit(scale: floa
     # Noto Sans TC: a CJK character is as wide as the font size.
     picker._use_look = lambda: type("L", (), {"measure": lambda _s, text: (round(len(text) * 13 * scale), 0)})()
     edge, places = round(10 * scale), []
-    for picker._asking, picker._choosing in ((False, False), (True, False), (False, True)):
+    for picker._asking in (False, True):
         picker._lay_out_panel()
         rects = [r for r, _name in picker._buttons]
         for r in rects:
@@ -168,30 +168,26 @@ def test_the_panel_is_as_wide_as_the_result_card_and_its_buttons_fit(scale: floa
         for a, b in itertools.combinations(rects, 2):
             assert a[2] <= b[0] or b[2] <= a[0] or a[3] <= b[1] or b[3] <= a[1], (a, b)
         places.append({n: r for r, n in picker._buttons})
-    # Opening the questions or the colours moves nothing that stays.
+    # Opening the questions moves nothing that stays.
     for other in places[1:]:
         assert all(other[n] == r for n, r in places[0].items() if n in other)
     # The strip of a tool is the panel's lower part: the tools stay on the same pixels.
     low = round(sc.PANEL_H * scale) - round(sc.STRIP_H * scale)
     picker._asking, picker._tool = False, "text"
-    for picker._choosing in (False, True):
-        picker._lay_out_panel()
-        strip = {n: r for r, n in picker._buttons}
-        assert "done" in strip and "translate" not in strip and "close" not in strip
-        for n, r in strip.items():
-            assert r[0] >= edge and r[2] <= round(sc.PANEL_W * scale) - edge and 0 <= r[1] < r[3] <= round(sc.STRIP_H * scale)
-            assert n not in places[0] or places[0][n] == (r[0], r[1] + low, r[2], r[3] + low)
-        for a, b in itertools.combinations(strip.values(), 2):
-            assert a[2] <= b[0] or b[2] <= a[0] or a[3] <= b[1] or b[3] <= a[1], (a, b)
-        assert strip["smaller"][2] == strip["size"][0] and strip["size"][2] == strip["larger"][0]
+    picker._lay_out_panel()
+    strip = {n: r for r, n in picker._buttons}
+    assert {"select", "translate", "hide", "image"} <= strip.keys() and not {"close", "more"} & strip.keys()
+    for n, r in strip.items():
+        assert r[0] >= edge and r[2] <= round(sc.PANEL_W * scale) - edge and 0 <= r[1] < r[3] <= round(sc.STRIP_H * scale)
+        assert places[0][n] == (r[0], r[1] + low, r[2], r[3] + low)
 
 
 def test_keys_are_in_the_hints_and_not_on_the_buttons() -> None:
-    """DESIGN.md "Hints": a button never carries its key, the hint line ends with it."""
+    """DESIGN.md "Hints": the panel's buttons do not carry their keys, the hint beside them does."""
     for row in (sc.ACTIONS, sc.QUESTIONS):
         for (name, _label, _icon), key in zip(row, ("Enter", "2", "3", "4"), strict=True):
-            assert sc.TOOL_HINTS[name].endswith("\u3000" + key)
-    assert sc.TOOL_HINTS["hide"].endswith("\u3000H")
+            assert sc.TOOL_HINTS[name][1] == key
+    assert sc.TOOL_HINTS["hide"][1] == "H"
 
     picker = sc.RegionPicker(lambda: None)
     picker._scale, picker._private = 1.0, [(0, 0, 1, 1)]
@@ -199,7 +195,7 @@ def test_keys_are_in_the_hints_and_not_on_the_buttons() -> None:
     rgb = dict.fromkeys(("bg", "text", "muted", "accent", "accent_fg", "accent_hover", "warning"), (0, 0, 0))
     picker._look = type("L", (), {"rgb": rgb, "fluent": True, "measure": lambda _s, text: (width(text), 0)})()
     picker._use_look = lambda: picker._look
-    for picker._asking in (False, True):
+    for picker._asking in (True, False):
         row = sc.QUESTIONS if picker._asking else sc.ACTIONS
         picker._lay_out_panel()
         places = {n: r for r, n in picker._buttons}
@@ -208,12 +204,35 @@ def test_keys_are_in_the_hints_and_not_on_the_buttons() -> None:
             # (not the primary one: its fill needs GDI+)
             picker._draw_chip(None, texts, places[action[0]], action, False, True, 0.0, 0.0)
             assert [t[1] for t in texts if t[0] != "icon"] == [action[1]]
-        # Beside the 遮住 chip there is still room for all of a hint, its key at the end.
-        room = round(sc.PANEL_W) - 10 - 32 - (places["hide"][2] + 8)
-        assert all(width(sc.TOOL_HINTS[name]) <= room for name, _label, _icon in row)
     texts = []
     picker._draw_hide(None, texts, places["hide"], 0.0)
     assert [t[1] for t in texts] == ["遮住 1 處個資"]
+    # Every button of the panel has one, in one line that is never cut.
+    for picker._tool in ("", "text"):
+        picker._lay_out_panel()
+        for _r, name in picker._buttons:
+            text, _key = picker._tip_of(name)
+            assert text, name
+            assert width(text) <= HINT_TEXT_DIP
+
+
+def test_the_hint_stands_beside_its_button_and_goes_with_it() -> None:
+    picker = sc.RegionPicker(lambda: None)
+    picker._scale, picker._panel_zoom, picker._pump, picker._tip = 1.0, 1.0, MagicMock(), MagicMock()
+    picker._look = SimpleNamespace(rgb={}, light=False, measure=lambda text: (len(text) * 13, 0), text=None, scale=1.0)
+    picker._use_look = lambda: picker._look
+    picker._screen, picker._work, picker._panel_at = (-1920, 0, 1920, 1080), (1920, 0, 3840, 1040), (2000, 500)
+    picker._buttons, picker._hover = [((10, 94, 80, 124), "translate")], "translate"
+    picker._show_tip()
+    args = picker._tip.put.call_args
+    assert args.args == ("AI 看圖翻譯", "Enter", (90, 594, 160, 624), (0, 0, 1920, 1040)) and args.kwargs["above"]
+    picker._selected, picker._text = (0, 2), "文字"
+    assert picker._tip_of("copy") == ("複製選取的文字", "3") and picker._tip_of("speak") == ("朗讀選取的文字", "2")
+    picker._unfolded = True
+    assert picker._tip_of("more") == ("收合文字", "")
+    assert picker._tip_of("in:mix") == ("自訂顏色與吸色", "") and picker._tip_of("in:c:#E5484D") == ("", "")
+    picker._hide_panel()
+    picker._tip.drop.assert_called()
 
 
 @pytest.mark.parametrize("box", [(100, 100, 700, 300), (100, 700, 700, 1000), (0, 0, 1900, 1040), (700, 20, 900, 1030)])
@@ -304,18 +323,16 @@ def test_copying_takes_the_selected_part_and_keeps_the_panel(monkeypatch: pytest
     assert left
 
 
-def test_size_and_colours_show_only_with_a_tool_they_change() -> None:
+def test_keys_change_only_what_a_mark_has() -> None:
     picker = sc.RegionPicker(lambda: None)
     shown = {}
-    for tool in ("", *cm.TOOLS):
-        picker._tool = tool
-        shown[tool] = all(map(picker._offered, ("smaller", "size", "larger", "colour")))
+    for picker._tool in ("", *cm.TOOLS):
+        shown[picker._tool] = picker._offered("colour")
         assert picker._offered("undo") and picker._offered("translate") and not picker._offered("delete")
-        assert picker._offered("style") == (tool == "text")
-    plain = ("", "mosaic", "spotlight")  # nothing to choose
-    assert shown == {t: t not in plain for t in ("", *cm.TOOLS)}
+        assert picker._offered("style") == (picker._tool == "text")
+    assert shown == {t: t not in ("", "mosaic", "spotlight") for t in ("", *cm.TOOLS)}
     picker._tool, picker._chosen = "", _mark("arrow", (0, 0), (50, 0))
-    assert picker._offered("size") and picker._offered("colour") and picker._offered("delete")
+    assert picker._offered("colour") and picker._offered("delete") and picker._offered("again")
 
 
 def _mark(kind: str, *points: tuple[int, int], width: float = 4, text: str = "") -> cm.Mark:
@@ -381,19 +398,9 @@ def test_steps_are_numbered_in_order() -> None:
     assert [m.text for m in marks.done if m.kind == "number"] == ["1", "2", "3"]
 
 
-@pytest.mark.parametrize("mark", [(300, 200, 420, 260), (100, 560, 500, 600), (0, 0, 1920, 1040), (1880, 10, 1910, 1030)])
-def test_the_bar_beside_a_mark_stays_off_the_panel(mark: sc.Rect) -> None:
-    work, panel, w, h = (0, 0, 1920, 1040), (60, 612, 540, 790), 400, 40
-    x, y = sc.bar_place(mark, w, h, work, panel, 12)
-    assert 0 <= x and x + w <= 1920 and 0 <= y and y + h <= 1040
-    assert x >= panel[2] or x + w <= panel[0] or y >= panel[3] or y + h <= panel[1]
-    if mark != (0, 0, 1920, 1040):  # and off the mark, where there is room
-        assert x >= mark[2] or x + w <= mark[0] or y >= mark[3] or y + h <= mark[1]
-
-
 def test_sizes_go_one_step_at_a_time() -> None:
     for kind, sizes in cm.SIZES_DIP.items():
-        assert list(sizes) == sorted(set(sizes)) and cm.FIRST_SIZES[cm.size_group(kind)] in sizes
+        assert list(sizes) == sorted(set(sizes)) and (kind == "page" or FIRST[kind]["size"] in sizes)
         assert cm.next_size(kind, sizes[0], -1) == sizes[0] and cm.next_size(kind, sizes[-1], 1) == sizes[-1]
         size, seen = sizes[0], [sizes[0]]
         while cm.next_size(kind, size, 1) != size:
@@ -418,25 +425,26 @@ def _sizing(monkeypatch: pytest.MonkeyPatch) -> sc.RegionPicker:
 def test_the_wheel_and_the_keys_change_the_size(monkeypatch: pytest.MonkeyPatch) -> None:
     picker = _sizing(monkeypatch)
     picker._wheel((50, 50), 120)  # nothing it could change
-    assert picker._sizes == cm.FIRST_SIZES
+    assert picker._styles == clean(None)
     picker._tool = "arrow"
     for delta in (40, 40, 40, 240, -60):  # a touchpad sends parts of a notch
         picker._wheel((50, 50), delta)
-    assert picker._size_now() == 8 and picker._sizes["text"] == 24
+    assert picker._look_now()["size"] == 8 and picker._styles["text"]["size"] == 24
     picker._tool = "rect"
-    assert picker._size_now() == 8  # the lines share theirs
-    picker._tool, picker._chosen = "", cm.Mark("text", "#E0555A", 24, [(100, 100)], "看這裡", (72, 31), "fill")
+    assert picker._look_now()["size"] == 8  # the lines share theirs
+    picker._tool, picker._chosen = "", cm.Mark("text", "#E0555A", 24, [(100, 100)], "看這裡", (72, 31), fill="#FFFFFF")
     picker._marks.add(picker._chosen)
     picker._key("Oem6", ctrl=False, shift=False)
     picker._key("Oem6", ctrl=False, shift=False)
-    assert picker._chosen.width == 32 == picker._sizes["text"] and picker._chosen.size == (96, 42)
+    assert picker._chosen.width == 32 == picker._styles["text"]["size"] and picker._chosen.size == (96, 42)
     assert picker._marks.undo() and picker._marks.done[0].width == 24  # both at once
 
 
 def test_the_corner_of_a_text_sets_its_size(monkeypatch: pytest.MonkeyPatch) -> None:
     picker = _sizing(monkeypatch)
-    for style in cm.TEXT_STYLES:
-        mark = cm.Mark("text", "#E0555A", 24, [(100, 100)], "看這裡", (72, 31), style)
+    sizes = cm.SIZES_DIP["text"]
+    for fill in ("#FFFFFF", ""):
+        mark = cm.Mark("text", "#E0555A", 24, [(100, 100)], "看這裡", (72, 31), fill=fill)
         (_l, _t, r, b), at = mark.label(), mark.handles()["se"]
         assert at == (r, b) and mark.pulled(0, 0) == 24
         assert mark.pulled(r - 100, b - 100) == pytest.approx(48)  # twice as far, twice as high
@@ -444,19 +452,19 @@ def test_the_corner_of_a_text_sets_its_size(monkeypatch: pytest.MonkeyPatch) -> 
         picker._chosen = picker._live = mark
         picker._pull_text(r - 100, b - 100)
         now = picker._live
-        assert picker._size_now() == 48 and now.points == mark.points and now.size == (144, 62)
+        assert picker._look_now()["size"] == 48 and now.points == mark.points and now.size == (144, 62)
         assert abs(now.label()[2] - (2 * r - 100)) <= 2 and abs(now.label()[3] - (2 * b - 100)) <= 2
         picker._pull_text(-500, -500)
-        assert picker._size_now() == cm.SIZES_DIP["text"][0]
+        assert picker._look_now()["size"] == sizes[0]
         picker._pull_text(9000, 9000)
-        assert picker._size_now() == cm.SIZES_DIP["text"][-1]
+        assert picker._look_now()["size"] == sizes[-1]
     # Its dot can always be reached, also when the text runs out of the box.
     picker._live, picker._chosen = None, cm.replace(mark, points=[(980, 590)])
     assert picker._grips(picker._chosen) == {"se": (1000, 600)} and picker._grip_at((998, 598)) == "se"
 
 
 def test_edges_show_the_colour_on_any_picture() -> None:
-    for colour in cm.COLOURS:
+    for colour in (*COLOURS, TEAL):
         edge = cm.edge_of(colour)
         light = sum(edge) / 3 > 200
         assert light == cm.is_dark(colour)  # white around dark colours, a dark tone around light ones
@@ -468,7 +476,12 @@ BOX = (0, 0, 1000, 600)
 
 def test_a_mark_is_reshaped_by_its_handles() -> None:
     rect = _mark("rect", (100, 100), (200, 160))
-    assert rect.handles() == {"nw": (100, 100), "ne": (200, 100), "se": (200, 160), "sw": (100, 160)}
+    assert rect.handles() == {
+        "nw": (100, 100), "ne": (200, 100), "se": (200, 160), "sw": (100, 160),
+        "n": (150, 100), "e": (200, 130), "s": (150, 160), "w": (100, 130),
+    }
+    assert rect.reshaped("n", (400, 40), BOX).rect == (100, 40, 200, 160)  # a side goes one way only
+    assert rect.reshaped("w", (250, 999), BOX).rect == (200, 100, 250, 160)
     assert rect.reshaped("ne", (260, 40), BOX).rect == (100, 40, 260, 160)
     assert rect.reshaped("nw", (300, 200), BOX).rect == (200, 160, 300, 200)  # past the other corner
     arrow = _mark("arrow", (100, 100), (200, 100))
@@ -920,6 +933,7 @@ def test_the_panel_and_the_window_are_drawn_with_every_tool(tool: str, monkeypat
     picker._panel, picker._form, picker._tool = card, MagicMock(), tool
     monkeypatch.setattr(sc, "Card", lambda w, h, *_a: MagicMock(w=w, h=h, room=lambda x, y: (x, y, x + w, y + h)))
     picker._bright = picker._shown = picker._dim = picker._undimmed = MagicMock()
+    picker._side_at = (920, 100)
     picker._lay_out_panel()
     mark = cm.Mark(tool or "spotlight", "#E0555A", 4.0, [(400, 200), (500, 260)], "1")
     picker._marks.add(mark)
@@ -929,4 +943,4 @@ def test_the_panel_and_the_window_are_drawn_with_every_tool(tool: str, monkeypat
         picker._draw_panel()
         picker._paint(drawing.Graphics, clip)
     assert card.compose.call_count == 4
-    assert (picker._bar_at is not None) == (tool == "")  # beside the chosen mark, without a tool
+    assert picker._side is not None and picker._laid.rect("delete")  # the chosen mark's

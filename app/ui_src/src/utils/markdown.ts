@@ -305,7 +305,7 @@ marked.use({
         <div class="code-block${long ? ' long' : ''}">
           <div class="code-block-header">
             <span class="code-lang">${displayLang}</span>
-            <span class="code-acts">${save}<button type="button" class="code-copy-btn act-btn ghost" title="複製程式碼" data-code="${encodedRaw}">${COPY_ICON}<span class="act-label label-w3">複製</span></button></span>
+            <span class="code-acts">${save}<button type="button" class="code-copy-btn act-btn ghost" title="複製程式碼" data-code="${encodedRaw}">${COPY_ICON}<span class="act-label">複製</span></button></span>
           </div>
           <pre${gutter}><code class="hljs">${highlighted}</code></pre>${fold}
         </div>
@@ -348,7 +348,7 @@ marked.use({
       )
         ? `<button type="button" class="md-table-btn act-btn ghost" data-table-act="chart" aria-pressed="false" title="畫成圖表（長條或折線）">${CHART_ICON}<span class="act-label">圖表</span></button>`
         : ''
-      return `<div class="md-table"><div class="md-table-bar">${filter}<span class="md-table-acts">${chart}<button type="button" class="md-table-btn act-btn ghost" data-table-act="copy" title="複製表格：貼到 Excel 或試算表會分成儲存格">${COPY_ICON}<span class="act-label label-w3">複製</span></button><button type="button" class="md-table-btn act-btn ghost" data-table-act="markdown" title="複製為 Markdown 表格"><span class="act-label">MD</span></button><button type="button" class="md-table-btn act-btn ghost" data-table-act="csv" title="存成 CSV 檔（Excel 可開啟）">${DOWNLOAD_ICON}<span class="act-label">CSV</span></button></span></div><div class="md-table-scroll">${table}</div></div>`
+      return `<div class="md-table"><div class="md-table-bar">${filter}<span class="md-table-acts">${chart}<button type="button" class="md-table-btn act-btn ghost" data-table-act="copy" title="複製表格：貼到 Excel 或試算表會分成儲存格">${COPY_ICON}<span class="act-label">複製</span></button><button type="button" class="md-table-btn act-btn ghost" data-table-act="markdown" title="複製為 Markdown 表格"><span class="act-label">MD</span></button><button type="button" class="md-table-btn act-btn ghost" data-table-act="csv" title="存成 CSV 檔（Excel 可開啟）">${DOWNLOAD_ICON}<span class="act-label">CSV</span></button></span></div><div class="md-table-scroll">${table}</div></div>`
     },
     // `tokens` are rendered through this same hardened renderer; the raw `text` field is
     // unescaped markdown source and must never be interpolated (XSS via link labels).

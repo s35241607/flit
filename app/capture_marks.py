@@ -10,31 +10,17 @@ from ctypes import wintypes
 from dataclasses import dataclass, field, replace
 from typing import Any
 
+from capture_look import colour as argb
 from capture_look import round_fill
-from selection_tooltip import SRCCOPY, _gdi32, hex_rgb, mix_rgb
+from capture_style import SIZES_DIP
+from selection_tooltip import SRCCOPY, _gdi32, _make_round_path, hex_rgb, mix_rgb
 
 Rect = tuple[int, int, int, int]
 Point = tuple[int, int]
 
 TOOLS = ("rect", "arrow", "pen", "marker", "number", "text", "mosaic", "spotlight")
-COLOURS = ("#E0555A", "#EEC04A", "#3FA877", "#5285D6", "#FFFFFF", "#1F2937")
-STROKES_DIP = (1, 2, 3, 4, 5, 6, 8, 10, 12)
-# The sizes − and + go through (mosaic has one of its own, a spotlight none): how thick a
-# line is, how high a text or a highlighter, how far across a number.
-SIZES_DIP: dict[str, tuple[int, ...]] = {
-    "rect": STROKES_DIP, "arrow": STROKES_DIP, "pen": STROKES_DIP,
-    "marker": (8, 10, 12, 14, 18, 22, 26, 32, 40, 48, 64),
-    "number": (16, 18, 20, 23, 26, 30, 36, 42, 50, 60),
-    "text": (10, 12, 14, 16, 18, 20, 24, 28, 32, 36, 42, 48, 56, 64, 80, 96),
-}
-# What each is at first. The lines share theirs.
-FIRST_SIZES = {"line": 4.0, "marker": 22.0, "number": 26.0, "text": 24.0}
-MARKER_ALPHA = 96
-TEXT_STYLES = ("fill", "outline", "")  # on a note, edged, plain
+BOXES = ("rect", "mosaic", "spotlight")  # reshaped by their corners and sides
 NOTE_GROUND, NOTE_INK = "#FFFFFF", "#1F2937"  # a note is white with a strip of the colour
-# One mosaic tile is about as tall as a line of screen text, so no letter keeps a shape
-# of its own.
-MOSAIC_DIP = 16.0
 FONT_FAMILY = "Microsoft JhengHei UI"
 HALFTONE = 4
 COLORONCOLOR = 3
@@ -53,14 +39,20 @@ class Mark:
     """Never changed once it is in Marks: a changed one takes its place, so undo has the old."""
 
     kind: str
-    colour: str
+    colour: str  # of the line or the letters; "" for a box without a line
     width: float  # line width, text height, a number's diameter or tile size, in pixels
     # A number's middle, a text's corner; a highlighter's lines, two points each.
     points: list[Point] = field(default_factory=list)
     text: str = ""
     size: Point = (0, 0)  # of a text (or a number's note), as drawn
-    style: str = ""  # of a text: TEXT_STYLES; of a number: "left" has its note there
+    style: str = ""  # of a number: "left" has its note there
     note: str = ""  # what a number says beside it
+    fill: str = ""  # inside a box, or the ground under a text
+    edge: str = ""  # around that ground, or around the letters without one
+    alpha: int = 38  # percent: a box's fill, a highlighter, how much a spotlight dims
+    dash: int = 0  # a line that is 0 whole, 1 dashed, 2 dotted
+    ends: int = 1  # the heads of an arrow
+    radius: float = 0.0  # of a box's corners, in pixels
 
     @property
     def rect(self) -> Rect:
@@ -97,10 +89,10 @@ class Mark:
         w, h = self.size
         if self.kind == "text":
             x, y = self.points[0]
-            if self.style != "fill":
+            if not self.fill:
                 return x, y, x + w, y + h
-            px, py = note_pad(self.width), round(self.width * 0.16)
-            return x - px, y - py, x + w + round(self.width * 0.4), y + h + py
+            px, py = text_pad(self.width), round(self.width * 0.16)
+            return x - px, y - py, x + w + px, y + h + py
         (cx, cy), d = self.points[0], self.width
         px, gap = round(note_height(d) * 0.5), round(d * 0.66)
         half = round(max(d, h + 2) / 2)
@@ -109,19 +101,26 @@ class Mark:
         return cx + gap, cy - half, cx + gap + w + 2 * px, cy + half
 
     def handles(self) -> dict[str, Point]:
-        """What can be dragged to change the shape: a box's corners, a line's ends; a text's
-        corner, for its size."""
+        """What can be dragged to change the shape: a box's corners and sides, a line's ends;
+        a text's corner, for its size."""
         if self.kind == "text":
             return {"se": self.label()[2:]}
-        if self.kind in ("rect", "mosaic", "spotlight"):
+        if self.kind in BOXES:
             l, t, r, b = self.rect
-            return {"nw": (l, t), "ne": (r, t), "se": (r, b), "sw": (l, b)}
+            x, y = (l + r) // 2, (t + b) // 2
+            return {
+                "nw": (l, t), "ne": (r, t), "se": (r, b), "sw": (l, b), "n": (x, t), "e": (r, y), "s": (x, b), "w": (l, y),
+            }
         if self.kind == "arrow" or (self.kind == "marker" and len(self.points) == 2):
             return {"from": self.points[0], "to": self.points[-1]}
         return {}
 
     def reshaped(self, handle: str, p: Point, box: Rect, even: bool = False) -> Mark:
-        """With a handle dragged to `p`; the other corner or end stays."""
+        """With a handle dragged to `p`; the other corner, side or end stays."""
+        if handle in ("n", "e", "s", "w"):
+            l, t, r, b = self.rect
+            a, c = (l if handle == "w" else r, t if handle == "n" else b), (r if handle == "w" else l, b if handle == "n" else t)
+            return replace(self, points=[c, (p[0], a[1]) if handle in "ew" else (a[0], p[1])])
         at = self.handles()
         fixed = at[{"nw": "se", "se": "nw", "ne": "sw", "sw": "ne", "from": "to", "to": "from"}[handle]]
         q = straight(fixed, p) if self.kind == "marker" else evened(self.kind, fixed, p, box) if even else p
@@ -146,7 +145,7 @@ class Mark:
         points: list[tuple[float, float]] = list(self.points)
         half = self.width / 2
         if self.kind == "arrow":
-            points += arrow_shape(self.points[0], self.points[-1], self.width)[1]
+            points += [p for _end, head in arrow_heads(self) for p in head]
         elif self.kind == "marker":  # its ends are cut straight: no wider than it is long
             points, half = [
                 (x + n[0] * half * k, y + n[1] * half * k)
@@ -158,8 +157,8 @@ class Mark:
         )
 
     def hit(self, p: Point, reach: float) -> bool:
-        """Whether `p` is on the mark: on the line of a box, anywhere in a text, number,
-        mosaic or spotlight. What a box goes around stays free to click."""
+        """Whether `p` is on the mark: on the line of a box, anywhere in a filled one, a text,
+        number, mosaic or spotlight. What a box only goes around stays free to click."""
         if self.kind in ("text", "mosaic", "spotlight", "number"):
             l, t, r, b = self.outline()
             return l <= p[0] <= r and t <= p[1] <= b
@@ -167,6 +166,8 @@ class Mark:
         points = self.points
         if self.kind == "rect":
             l, t, r, b = self.rect
+            if self.fill and l <= p[0] <= r and t <= p[1] <= b:
+                return True
             points = [(l, t), (r, t), (r, b), (l, b), (l, t)]
         elif self.kind == "marker":
             return any(_distance(p, a, b) <= near for a, b in lines_of(points))
@@ -189,17 +190,17 @@ def _across(a: Point, b: Point) -> tuple[float, float]:
     return (a[1] - b[1]) / length, (b[0] - a[0]) / length
 
 
-def size_group(kind: str) -> str:
-    """The kinds of one group share the size that is set for the next mark."""
-    return kind if kind in FIRST_SIZES else "line"
-
-
 def next_size(kind: str, now: float, by: int) -> float:
     """The size after (by > 0) or before `now`, which may lie between two; the last one stays."""
     sizes, shown = SIZES_DIP[kind], round(now)
     if by > 0:
         return float(next((s for s in sizes if s > shown), max(shown, sizes[-1])))
     return float(next((s for s in reversed(sizes) if s < shown), min(shown, sizes[0])))
+
+
+def text_pad(height: float) -> int:
+    """Between a text and the left and right edge of its ground."""
+    return round(height * 0.42)
 
 
 def note_pad(height: float) -> int:
@@ -335,25 +336,40 @@ class Marks:
         return [m.rect for m in self.done if m.kind == "spotlight" and m is not but]
 
     @property
+    def shade(self) -> int:
+        """How much the spotlights dim the rest, in percent: they share it, so the darkest counts."""
+        return max((m.alpha for m in self.done if m.kind == "spotlight"), default=0)
+
+    @property
     def dims(self) -> bool:
         """Whether a spotlight dims the rest of the picture."""
         return any(m.kind == "spotlight" for m in self.done)
 
 
-def arrow_shape(a: Point, b: Point, width: float) -> tuple[tuple[float, float], list[tuple[float, float]]]:
+def arrow_shape(a: Point, b: Point, width: float, most: float = 0.7) -> tuple[tuple[float, float], list[tuple[float, float]]]:
     """(where the shaft ends, the head's three corners) of an arrow from `a` to `b`. The
-    head shrinks with a short arrow, so it never reaches past where the arrow starts."""
+    head shrinks with a short arrow to `most` of it, so it never reaches past where the arrow
+    starts."""
     dx, dy = b[0] - a[0], b[1] - a[1]
     length = math.hypot(dx, dy)
     if length < 1:
         return (float(b[0]), float(b[1])), []
     ux, uy = dx / length, dy / length
-    head = min(width * 3.2 + 6, length * 0.7)
+    head = min(width * 3.2 + 6, length * most)
     half = head * 0.55
     bx, by = b[0] - ux * head, b[1] - uy * head
     # The shaft runs a little into the head, so no gap shows between them.
     end = (b[0] - ux * head * 0.8, b[1] - uy * head * 0.8)
     return end, [(float(b[0]), float(b[1])), (bx - uy * half, by + ux * half), (bx + uy * half, by - ux * half)]
+
+
+def arrow_heads(mark: Mark) -> list[tuple[tuple[float, float], list[tuple[float, float]]]]:
+    """(where the shaft stops, the head's corners) at the start and at the end of an arrow."""
+    a, b = mark.points[0], mark.points[-1]
+    start, end = (float(a[0]), float(a[1])), (float(b[0]), float(b[1]))
+    if mark.ends == 2:
+        return [arrow_shape(b, a, mark.width, 0.42), arrow_shape(a, b, mark.width, 0.42)]
+    return [(start, []), arrow_shape(a, b, mark.width) if mark.ends else (end, [])]
 
 
 def draw_mosaic(dst: int, src: int, r: Rect, tile: float, make_surface: Any) -> None:
@@ -382,6 +398,24 @@ def make_pen(colour: str, width: float) -> Any:
     pen.StartCap = pen.EndCap = Drawing2D.LineCap.Round
     pen.LineJoin = Drawing2D.LineJoin.Round
     return pen
+
+
+def _dash(pen: Any, dash: int, width: float, across: float) -> None:
+    """Dashes as long as a line `width` thick needs, also on its edge, which is `across` thick:
+    GDI+ counts in thicknesses of the pen."""
+    if not dash:
+        return
+    import System  # type: ignore
+    import System.Drawing.Drawing2D as Drawing2D  # type: ignore
+
+    unit = max(width, 2.0) / across
+    if dash == 1:
+        pen.StartCap = pen.EndCap = Drawing2D.LineCap.Flat
+        pattern = (3.0 * unit, 1.8 * unit)
+    else:
+        pen.DashCap = Drawing2D.DashCap.Round
+        pattern = (0.02 * unit, 2.2 * unit)
+    pen.DashPattern = System.Array[System.Single]([float(v) for v in pattern])
 
 
 def text_size(text: str, height: float) -> Point:
@@ -442,9 +476,11 @@ def edge_width(width: float) -> float:
     return max(1.0, 0.5 * math.sqrt(width))
 
 
-def _draw_ground(g: Any, r: Rect, height: float, colour: str, right: bool = False) -> None:
-    """A white note with a strip of the colour at its left (or right) end, and a faint edge
-    and shadow, so it shows on white as well."""
+def _draw_ground(
+    g: Any, r: Rect, height: float, ground: str, edge: str = "", strip: str = "", right: bool = False
+) -> None:
+    """A note under a text, with a faint edge and shadow, so it shows on its own colour as
+    well. `edge`: a line around it; `strip`: the colour at its left (or `right`) end."""
     import System.Drawing as Drawing  # type: ignore
     import System.Drawing.Drawing2D as Drawing2D  # type: ignore
 
@@ -452,11 +488,13 @@ def _draw_ground(g: Any, r: Rect, height: float, colour: str, right: bool = Fals
     dark = hex_rgb(NOTE_INK)
     round_fill(g, (l - 1, t - 1, rr + 1, b + 1), radius + 1, dark, alpha=44)
     round_fill(g, (l, t + low, rr, b + low), radius, dark, alpha=44)
-    round_fill(g, r, radius, hex_rgb(NOTE_GROUND))
-    strip = max(2, round(height * 0.18))
+    round_fill(g, r, radius, hex_rgb(ground), hex_rgb(edge) if edge else None, max(1.5, height * 0.08))
+    if not strip:
+        return
+    wide = max(2, round(height * 0.18))
     state = g.Save()
-    g.SetClip(Drawing.Rectangle(rr - strip if right else l, t, strip, b - t), Drawing2D.CombineMode.Intersect)
-    round_fill(g, r, radius, hex_rgb(colour) if colour != NOTE_GROUND else edge_of(colour))
+    g.SetClip(Drawing.Rectangle(rr - wide if right else l, t, wide, b - t), Drawing2D.CombineMode.Intersect)
+    round_fill(g, r, radius, hex_rgb(strip) if strip != ground else edge_of(strip))
     g.Restore(state)
 
 
@@ -466,7 +504,8 @@ def _draw_number(g: Any, mark: Mark) -> None:
 
     if mark.note:  # under the circle's edge, so the two read as one
         r, high = mark.label(), note_height(mark.width)
-        _draw_ground(g, r, high, mark.colour, right=mark.style == "left")  # the strip is beside the number
+        # The strip is beside the number.
+        _draw_ground(g, r, high, NOTE_GROUND, strip=mark.colour, right=mark.style == "left")
         y = (r[1] + r[3] - mark.size[1]) / 2
         _draw_text(g, mark.note, r[0] + round(high * 0.5), y, high, NOTE_INK)
 
@@ -501,23 +540,23 @@ def is_dark(colour: str) -> bool:
 
 def draw_vector(g: Any, mark: Mark) -> None:
     """Every kind of mark but mosaic and spotlight, on a GDI+ Graphics."""
-    import System.Drawing as Drawing  # type: ignore
     import System.Drawing.Drawing2D as Drawing2D  # type: ignore
 
     g.SmoothingMode = Drawing2D.SmoothingMode.AntiAlias
     if mark.kind == "text":
         x, y = mark.points[0]
-        if mark.style == "fill":
-            _draw_ground(g, mark.label(), mark.width, mark.colour)
-        _draw_text(
-            g, mark.text, x, y, mark.width, NOTE_INK if mark.style == "fill" else mark.colour,
-            ink_on(mark.colour) if mark.style == "outline" else "",
-        )
+        if mark.fill:
+            _draw_ground(g, mark.label(), mark.width, mark.fill, mark.edge)
+        _draw_text(g, mark.text, x, y, mark.width, mark.colour, "" if mark.fill else mark.edge)
         return
     if mark.kind == "number":
         _draw_number(g, mark)
         return
+    if mark.kind == "rect" and mark.fill:
+        round_fill(g, mark.rect, mark.radius, hex_rgb(mark.fill), alpha=round(2.55 * mark.alpha))
     if mark.kind != "marker":
+        if not mark.colour:
+            return
         edge = edge_width(mark.width)
         _draw_line(g, mark, "#%02X%02X%02X" % edge_of(mark.colour), edge)
         _draw_line(g, mark, mark.colour)
@@ -525,7 +564,7 @@ def draw_vector(g: Any, mark: Mark) -> None:
     pen = make_pen(mark.colour, mark.width)
     try:
         pen.StartCap = pen.EndCap = Drawing2D.LineCap.Flat
-        pen.Color = Drawing.Color.FromArgb(MARKER_ALPHA, pen.Color)
+        pen.Color = argb(hex_rgb(mark.colour), round(2.55 * mark.alpha))
         for a, b in lines_of(mark.points):
             g.DrawLine(pen, float(a[0]), float(a[1]), float(b[0]), float(b[1]))
     finally:
@@ -537,25 +576,37 @@ def _draw_line(g: Any, mark: Mark, colour: str, edge: float = 0.0) -> None:
     import System.Drawing as Drawing  # type: ignore
     import System.Drawing.Drawing2D as Drawing2D  # type: ignore
 
-    pen = make_pen(colour, mark.width + 2 * edge)
+    across = mark.width + 2 * edge
+    pen = make_pen(colour, across)
     try:
         if mark.kind == "rect":
-            left, top, right, bottom = mark.rect
-            g.DrawRectangle(pen, float(left), float(top), float(right - left), float(bottom - top))
+            left, top, right, bottom = (float(v) for v in mark.rect)
+            w, h = right - left, bottom - top
+            _dash(pen, mark.dash, mark.width, across)
+            radius = min(mark.radius, w / 2, h / 2)
+            if radius >= 1:
+                path = _make_round_path(left, top, w, h, radius)
+                g.DrawPath(pen, path)
+                path.Dispose()
+            else:
+                g.DrawRectangle(pen, left, top, w, h)
         elif mark.kind == "pen":
             last = mark.points[0]
             for p in mark.points[1:] or [(last[0] + 0.1, last[1])]:
                 g.DrawLine(pen, float(last[0]), float(last[1]), float(p[0]), float(p[1]))
                 last = p
         elif mark.kind == "arrow":
-            a, b = mark.points[0], mark.points[-1]
-            end, head = arrow_shape(a, b, mark.width)
-            g.DrawLine(pen, float(a[0]), float(a[1]), float(end[0]), float(end[1]))
-            if head:
+            (a, tail), (b, head) = arrow_heads(mark)
+            _dash(pen, mark.dash, mark.width, across)
+            g.DrawLine(pen, float(a[0]), float(a[1]), float(b[0]), float(b[1]))
+            pen.DashStyle = Drawing2D.DashStyle.Solid
+            for corners in (tail, head):
+                if not corners:
+                    continue
                 path = Drawing2D.GraphicsPath()
                 brush = Drawing.SolidBrush(Drawing.ColorTranslator.FromHtml(colour))
                 try:
-                    for p, q in zip(head, head[1:] + head[:1]):
+                    for p, q in zip(corners, corners[1:] + corners[:1]):
                         path.AddLine(float(p[0]), float(p[1]), float(q[0]), float(q[1]))
                     path.CloseFigure()
                     if edge:

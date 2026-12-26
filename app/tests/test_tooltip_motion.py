@@ -504,14 +504,12 @@ def test_the_result_card_has_one_width():
     assert len(lines) == 2 and not any("result" in line or "text" in line for line in lines)
 
 
-def test_a_button_says_its_key_in_its_hint_and_not_on_itself():
+def test_the_toolbar_has_its_keys_on_the_buttons_and_no_second_time_in_a_hint():
     # DESIGN.md "Hints".
-    assert st.button_hint({"label": "潤飾", "hint": "修飾成職場中文", "key": "2"}) == ("修飾成職場中文", "2")
-    assert st.button_hint({"label": "我的動作", "hint": "", "key": "3"}) == ("我的動作", "3")
-    assert st.button_hint({"label": "停止", "icon": "stop", "hint": "朗讀反白的文字", "key": "S"}) == ("停止朗讀", "S")
-    assert st.button_hint({"label": "自訂…"}) == ("", "")
+    assert st.button_hint({"label": "潤飾", "num": "2"}) == ("", "")
+    assert st.button_hint({"label": "×", "hint": "關閉", "key": "Esc"}) == ("關閉", "Esc")
     source = inspect.getsource(st.FloatingSelectionTooltip._draw_view)
-    assert '"key"' not in source
+    assert 'it["num"]' in source and 'ICON_GLYPHS["enter"]' in source
 
 
 def test_a_hint_stays_on_the_screen_and_away_from_the_selection():
@@ -527,7 +525,6 @@ def test_a_hint_stays_on_the_screen_and_away_from_the_selection():
 def test_a_hint_waits_and_a_neighbour_follows_at_once(monkeypatch):
     clock = [100.0]
     monkeypatch.setattr(st, "_now", lambda: clock[0])
-    tip = st.FloatingSelectionTooltip(lambda: None, *[lambda *_a: None] * 3)
 
     class Timer:
         on = False
@@ -544,23 +541,18 @@ def test_a_hint_waits_and_a_neighbour_follows_at_once(monkeypatch):
         def stop(self):
             self.active = False
 
-    tip._hint_timer, tip._hint = Timer(), Bubble()
-    tip._show_hint = lambda: setattr(tip._hint, "active", True)
-    tip._mode, tip._visible = "actions", True
-    tip._rects = [(0, 0, 9, 9, {"key": "Enter", "label": "翻譯"}), (9, 0, 9, 9, {"key": "2", "label": "潤飾"}), (18, 0, 9, 9, {"label": "自訂…"})]
-    tip._hover_idx = 0
-    tip._plan_hint()
-    assert tip._hint_timer.on and not tip._hint.active
-    tip._show_hint()
-    tip._hover_idx = 1
-    tip._plan_hint()
-    assert tip._hint.active and not tip._hint_timer.on
-    tip._hover_idx = 2  # no key, no hint
-    tip._plan_hint()
-    assert not tip._hint.active and not tip._hint_timer.on
+    box = st.HintBox()
+    box._timer, box._bubble = Timer(), Bubble()
+    show = lambda: setattr(box._bubble, "active", True)  # noqa: E731
+    box.plan(show)
+    assert box._timer.on and not box.active
+    show()
+    box.plan(show)  # the next button
+    assert box.active and not box._timer.on
+    box.plan(None)  # one without a hint
+    assert not box.active and not box._timer.on
     clock[0] += st.HINT_WARM_S + 0.1
-    tip._hover_idx = 0
-    tip._plan_hint()
-    assert tip._hint_timer.on and not tip._hint.active
-    tip._drop_hint()  # a press, a key, hiding
-    assert not tip._hint_timer.on
+    box.plan(show)
+    assert box._timer.on and not box.active
+    box.drop()  # a press, a key, hiding
+    assert not box._timer.on

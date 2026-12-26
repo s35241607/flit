@@ -527,6 +527,9 @@ class PresetSession:
     private_error: bool = False
     # The user's text of the running turn, kept so a finished turn can join the transcript.
     current_user_text: str = ""
+    # Exchanges on screen that this process was not asked for (AgyBridge.answer_known): told
+    # to it before its next message.
+    unseen: list[tuple[str, str]] = field(default_factory=list)
     # What the session was started with (Claude Code only; see engines.SessionCaps).
     caps: SessionCaps = NO_CAPS
     # Set once the session is refused (system/init reported more than it was started
@@ -570,6 +573,8 @@ INLINE_STANDBY = "__inline__"
 INLINE_RUN = "__inline_run__"
 # A word asks two things at the same time (FlitApp._look_up_word): its translation goes the
 # usual way, the rest of its entry through this pair.
+# `_transcript_engine` of a turn no engine was asked for (AgyBridge.answer_known).
+ANSWER_KNOWN = "known"
 INLINE_STANDBY_2 = "__inline_2__"
 INLINE_RUN_2 = "__inline_run_2__"
 # The translation of a word asked in the main window, beside the chat's own answer
@@ -1946,6 +1951,29 @@ class AgyBridge:
             if engine:
                 self._transcript_engine[preset_id] = engine
 
+    def answer_known(self, preset_id: str, message_id: str, text: str, answer: str, model: str) -> bool:
+        """End a turn at once with an answer Flit already has (a word looked up before): no
+        engine is asked. It is part of the conversation like any other turn. An API or Codex
+        engine rebuilds its history from the transcript, since no engine is named for this
+        turn (`_seed_external_from_transcript`); a running CLI is told before its next
+        message (`unseen`). False while the preset is still answering."""
+        turn = [("user", text), ("assistant", answer)]
+        with self._lock:
+            session = self._sessions.get(preset_id)
+            if (session is not None and session.busy) or self._dispatch_counts.get(preset_id) or preset_id in self._api_busy:
+                return False
+            transcript = self._transcripts.setdefault(preset_id, [])
+            transcript.extend(turn)
+            _trim_history(transcript)
+            self._transcript_engine[preset_id] = ANSWER_KNOWN
+            self._last_engine[preset_id] = split_engine(model)[0]
+            if session is not None and session.first_turn_sent:
+                session.unseen.extend(turn)
+        self._emit({
+            "type": "done", "presetId": preset_id, "messageId": message_id, "text": answer, "durationSeconds": 0,
+        })
+        return True
+
     def _get_anthropic_client(self, key: str) -> Any:
         import anthropic
 
@@ -2714,6 +2742,11 @@ class AgyBridge:
                         if earlier:
                             payload_text += f"\n\n[Conversation so far]\n{_codex_transcript(earlier)}"
                         payload_text += f"\n\n[User Message]\n{user_block}"
+                    elif session.unseen:
+                        payload_text = (
+                            f"[Also said in this conversation]\n{_codex_transcript(session.unseen)}"
+                            f"\n\n[User Message]\n{user_block}"
+                        )
                     else:
                         payload_text = user_block
 
@@ -2730,6 +2763,7 @@ class AgyBridge:
                             session.turn_start_time = time.perf_counter()
                             session.last_activity = time.monotonic()
                         session.first_turn_sent = True
+                        session.unseen.clear()
                     self._write_user(session, payload_text)
             except Exception as exc:
                 with self._lock:
@@ -3084,6 +3118,10 @@ class AgyBridge:
             self._transcript_engine.pop(preset_id, None)
             self._last_engine.pop(preset_id, None)
             self._grants.pop(preset_id, None)
+
+    def last_user_text(self, preset_id: str) -> str:
+        with self._lock:
+            return next((body for role, body in reversed(self._transcripts.get(preset_id) or []) if role == "user"), "")
 
     def drop_last_turn(self, preset_id: str, auto_clean: bool = True) -> bool:
         """Forget the preset's newest finished exchange (the page is regenerating it).

@@ -2758,14 +2758,9 @@ html[data-motion='full'] .md-chart.entering :is(.md-bar-value, .md-line-end, .md
   border-color: transparent;
 }
 
-/* A label that changes under the pointer (複製 to 已複製) keeps the width of its longest
+/* A label that changes under the pointer (展開原文 to 收合) keeps the width of its longest
    wording: its neighbours never move (DESIGN.md "Steady Width"). One em is one CJK
-   character. */
-.label-w3 {
-  min-width: 3em;
-  text-align: left;
-}
-
+   character. A copy button's word stays 複製: only its icon turns into a check. */
 .label-w4 {
   min-width: 4em;
   text-align: left;

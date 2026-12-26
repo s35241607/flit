@@ -51,16 +51,17 @@ describe('one way of doing each thing', () => {
 
   // DESIGN.md "Steady Width": pressing something never makes it wider or pushes its neighbours.
   it('keeps the width of a label that changes when pressed', () => {
-    // Text swapped in a label (`? '已複製' : '複製'`) of different lengths needs label-w3 / w4.
+    // Text swapped in a label (`? '收合' : '展開原文'`) of different lengths needs label-w4.
     const swaps = Object.entries(sources).flatMap(([file, text]) =>
       [...text.matchAll(/<span([^>]*)>\{\{[^}]*\? '([^']*)' : '([^']*)' \}\}<\/span>/g)]
         .filter(([, , a, b]) => a.length !== b.length)
-        .filter(([, attrs]) => !/label-w[34]|key-w/.test(attrs))
+        .filter(([, attrs]) => !/label-w4|key-w/.test(attrs))
         .map((m) => `${file}: ${m[0]}`)
     )
     // Captions of a field or a row, not a control's own label.
     expect(swaps.filter((s) => !/'Prompt' : '內容'|'Python'/.test(s))).toEqual([])
-    expect(hits(/act-label">(已)?複製/g, withoutComments)).toEqual([])
+    // A copy button keeps its word and its size: only its icon turns into a check.
+    expect(hits(/<span[^>]*>(?:\{\{[^}]*)?已複製/g, withoutComments)).toEqual([])
   })
 
   it('keeps the room of a scrollbar that can appear', () => {

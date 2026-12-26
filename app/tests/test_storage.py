@@ -246,7 +246,10 @@ def test_settings_import_rejects_files_without_settings() -> None:
 
 
 def test_translate_prompt_upgrades_from_earlier_defaults() -> None:
-    for old in (storage.OLD_TRANSLATE_PROMPT, storage.V2_TRANSLATE_PROMPT, storage.V3_TRANSLATE_PROMPT):
+    for old in (
+        storage.OLD_TRANSLATE_PROMPT, storage.V2_TRANSLATE_PROMPT,
+        storage.V3_TRANSLATE_PROMPT, storage.V4_TRANSLATE_PROMPT,
+    ):
         presets = storage._normalize_presets([{"id": "translate", "icon": "languages", "systemPrompt": old}])
         assert presets[0]["systemPrompt"] == storage.NEW_TRANSLATE_PROMPT
     # Every message is text to translate, even one that reads like a request.

@@ -101,10 +101,11 @@ const hoverChip = (e: MouseEvent) => placeGlide(e.currentTarget as HTMLElement)
         type="button"
         class="sel-action-btn"
         :style="{ '--i': Math.min(idx, 9) }"
-        :title="(act.description || act.name) + (idx < 9 ? ` (${idx + 1})` : '')"
+        :title="act.description || act.name"
         @mouseenter="hoverChip"
         @click="emit('run', act)"
       >
+        <span v-if="idx < 9" class="sel-num">{{ idx + 1 }}</span>
         <PresetIcon :name="act.icon || 'sparkles'" :size="12" class="sel-act-icon" />
         <span class="sel-act-name">{{ act.name }}</span>
       </button>
@@ -276,7 +277,7 @@ html[data-motion='full'] .sel-preview {
   align-items: center;
   gap: 5px;
   height: 28px;
-  padding: 0 9px;
+  padding: 0 9px 0 6px;
   border-radius: 8px;
   border: 1px solid var(--border-subtle);
   background: var(--bg-elevated);
@@ -299,9 +300,16 @@ html[data-motion='full'] .sel-preview {
   color: var(--skin-accent);
 }
 
+/* The number badge lights up with its chip, as on the floating toolbar. */
+.sel-action-btn:hover .sel-num {
+  background: var(--skin-accent);
+  border-color: transparent;
+  color: var(--skin-accent-fg);
+}
+
 /* Full motion: the chips rise in one after another (the bar itself opens with
    main.css qc-pop-in) and sink when pressed. The hover fill and border come from the
-   gliding outline instead of the chip, which only turns its text accent. */
+   gliding outline instead of the chip, which only turns its text and number accent. */
 html[data-motion='full'] .sel-action-btn {
   animation: selChipIn var(--dur-spring) var(--spring) backwards;
   animation-delay: calc(60ms + var(--i, 0) * 24ms);
@@ -321,6 +329,27 @@ html[data-motion='full'] .sel-action-btn:active {
     opacity: 0;
     transform: translateY(4px);
   }
+}
+
+.sel-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: var(--bg-kbd);
+  border: 1px solid var(--border-subtle);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  /* The digit switches colour halfway through the badge fill instead of blending:
+     blended, both pass through the same mid colour and the digit vanishes. */
+  transition:
+    background-color var(--dur-fast) ease,
+    color 0s linear calc(var(--dur-fast) / 2);
 }
 
 .sel-act-icon {

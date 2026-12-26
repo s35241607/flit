@@ -29,13 +29,14 @@ const ready = computed(() => !props.streaming || props.entry.means.length > 0)
 const keyOf = (slow: boolean) => `${props.messageId}:word:${slow ? 'slow' : 'norm'}`
 const speak = (slow: boolean) => toggleSpeak(keyOf(slow), props.entry.word, props.entry.lang, slow)
 
-const chipRows = computed(() =>
-  [
-    { name: '同義', words: props.entry.synonyms.map((w) => ({ word: w, note: '' })) },
-    { name: '反義', words: props.entry.antonyms.map((w) => ({ word: w, note: '' })) },
-    { name: '詞形', words: props.entry.forms },
-  ].filter((r) => r.words.length)
-)
+const chipRows = computed(() => [
+  { name: '同義', words: props.entry.synonyms.map((w) => ({ word: w, note: '' })) },
+  { name: '反義', words: props.entry.antonyms.map((w) => ({ word: w, note: '' })) },
+  { name: '詞形', words: props.entry.forms },
+])
+/** While it is written, the rows most entries have stand as grey lines until their words
+ *  come; one that never comes leaves with the end of the reply. */
+const waiting = (name: string) => props.streaming && name !== '反義'
 
 function copyTerm() {
   emit('copy', term.value)
@@ -50,44 +51,63 @@ function copyTerm() {
       <span v-if="entry.sound" class="word-sound">{{ entry.sound }}</span>
     </div>
 
-    <dl v-if="entry.means.length" class="word-means">
-      <template v-for="(m, i) in entry.means" :key="i">
-        <dt>{{ i && m.pos === entry.means[i - 1].pos ? '' : m.pos || '意思' }}</dt>
-        <dd>{{ m.text }}</dd>
-      </template>
-    </dl>
-
-    <div v-if="entry.examples.length" class="word-row">
-      <span class="word-label">例句</span>
-      <div class="word-body">
-        <template v-for="(ex, i) in entry.examples" :key="i">
-          <div>{{ ex.text }}</div>
-          <div v-if="ex.translation" class="word-dim">{{ ex.translation }}</div>
+    <div class="word-rows">
+      <div class="word-row">
+        <template v-for="(m, i) in entry.means" :key="i">
+          <span class="word-label">{{ i && m.pos === entry.means[i - 1].pos ? '' : m.pos || '意思' }}</span>
+          <div class="word-body">{{ m.text }}</div>
+        </template>
+        <template v-if="streaming && !entry.means.length">
+          <span class="word-label">意思</span>
+          <div class="word-body"><i class="word-bar" style="width: 38%" /></div>
         </template>
       </div>
-    </div>
 
-    <div v-for="row in chipRows" :key="row.name" class="word-row chips">
-      <span class="word-label">{{ row.name }}</span>
-      <div class="word-body word-chips">
-        <button
-          v-for="w in row.words"
-          :key="w.word"
-          type="button"
-          class="act-btn word-chip"
-          :disabled="busy"
-          :title="`查「${w.word}」`"
-          @click="emit('lookup', w.word)"
-        >
-          <span>{{ w.word }}</span>
-          <span v-if="w.note" class="word-dim">{{ w.note }}</span>
-        </button>
+      <div v-if="entry.examples.length || waiting('例句')" class="word-row">
+        <span class="word-label">例句</span>
+        <div class="word-body">
+          <template v-for="(ex, i) in entry.examples" :key="i">
+            <div>{{ ex.text }}</div>
+            <div v-if="ex.translation" class="word-dim">{{ ex.translation }}</div>
+          </template>
+          <template v-if="!entry.examples.length">
+            <i class="word-bar" style="width: 82%" />
+            <i class="word-bar" style="width: 56%" />
+          </template>
+        </div>
       </div>
-    </div>
 
-    <div v-if="entry.usage" class="word-row">
-      <span class="word-label">用法</span>
-      <div class="word-body">{{ entry.usage }}</div>
+      <template v-for="row in chipRows" :key="row.name">
+        <div v-if="row.words.length || waiting(row.name)" class="word-row">
+          <span class="word-label in-chips">{{ row.name }}</span>
+          <div class="word-body word-chips">
+            <button
+              v-for="w in row.words"
+              :key="w.word"
+              type="button"
+              class="act-btn word-chip"
+              :disabled="busy"
+              :title="`查「${w.word}」`"
+              @click="emit('lookup', w.word)"
+            >
+              <span>{{ w.word }}</span>
+              <span v-if="w.note" class="word-dim">{{ w.note }}</span>
+            </button>
+            <template v-if="!row.words.length">
+              <i class="word-bar chip" />
+              <i class="word-bar chip" />
+            </template>
+          </div>
+        </div>
+      </template>
+
+      <div v-if="entry.usage || waiting('用法')" class="word-row">
+        <span class="word-label">用法</span>
+        <div class="word-body">
+          <template v-if="entry.usage">{{ entry.usage }}</template>
+          <i v-else class="word-bar" style="width: 68%" />
+        </div>
+      </div>
     </div>
 
     <div class="word-tools">
@@ -131,12 +151,12 @@ function copyTerm() {
         class="act-btn primary"
         :class="{ copied: copied === 'term' }"
         :disabled="!ready || !term"
-        :title="`複製「${term}」`"
+        :title="copied === 'term' ? '已複製' : `複製「${term}」`"
         @click="copyTerm"
       >
         <Check v-if="copied === 'term'" :size="12" />
         <Copy v-else :size="12" />
-        <span class="label-w3">{{ copied === 'term' ? '已複製' : '複製' }}</span>
+        <span>複製</span>
       </button>
       </span>
     </div>
@@ -174,46 +194,82 @@ function copyTerm() {
   color: var(--text-secondary);
 }
 
-.word-means {
+/* One label column for the whole card, so every row's words start on one line. Wide enough
+   for 形容詞 from the start: nothing moves when a part of speech arrives. */
+.word-rows {
   display: grid;
-  /* Room for 形容詞 from the start: the meaning stays where it is when that arrives. */
-  grid-template-columns: minmax(3.1em, auto) minmax(0, 1fr);
-  gap: 3px 10px;
-  margin: 5px 0 0;
-  user-select: text;
-}
-
-.word-means dt {
-  color: var(--text-muted);
-  white-space: nowrap;
-}
-
-.word-means dd {
-  margin: 0;
+  grid-template-columns: minmax(3.2em, auto) minmax(0, 1fr);
+  column-gap: 12px;
+  margin-top: 5px;
 }
 
 .word-row {
-  display: flex;
-  gap: 12px;
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  align-items: baseline;
+  row-gap: 3px;
+}
+
+.word-row + .word-row {
   margin-top: 8px;
   padding-top: 8px;
   border-top: 1px solid var(--border-subtle);
 }
 
-.word-row.chips {
-  align-items: baseline;
-}
-
 .word-label {
-  flex-shrink: 0;
   white-space: nowrap;
   color: var(--text-muted);
+}
+
+/* Beside the first line of chips, also when they wrap. */
+.word-label.in-chips {
+  align-self: start;
+  line-height: 26px;
 }
 
 .word-body {
   min-width: 0;
   overflow-wrap: anywhere;
   user-select: text;
+}
+
+/* A line of words still to come, as high as the line it stands for and on its baseline. */
+.word-bar {
+  display: block;
+  position: relative;
+  max-width: 100%;
+  animation: wordWait 1.4s ease-in-out infinite;
+}
+
+.word-bar::before {
+  content: '\200b';
+}
+
+.word-bar::after {
+  content: '';
+  position: absolute;
+  inset: calc(50% - 4.5px) 0 auto;
+  height: 9px;
+  border-radius: 5px;
+  background: var(--border-subtle);
+}
+
+.word-bar.chip {
+  width: 74px;
+  line-height: 26px;
+}
+
+.word-bar.chip::after {
+  inset: 0;
+  height: auto;
+  border-radius: 7px;
+}
+
+@keyframes wordWait {
+  50% {
+    opacity: 0.45;
+  }
 }
 
 .word-chips {
