@@ -3,6 +3,7 @@ Windows only. Nothing here reads clipboard content: the child prints a status co
 
 from __future__ import annotations
 
+import ctypes
 import subprocess
 import sys
 import time
@@ -41,10 +42,23 @@ CLIPBOARD = (
 )
 
 
-def _alive(pids: list[int]) -> int:
-    out = subprocess.run(["tasklist", "/FO", "CSV", "/NH"], capture_output=True, text=True, creationflags=NO_WINDOW).stdout
-    running = {int(line.split('","')[1]) for line in out.splitlines() if line.count('","') >= 2}
-    return sum(1 for p in pids if p in running)
+class _Watched:
+    """The processes themselves, opened while they run: a list of ids would count another
+    program that was given one of them since."""
+
+    def __init__(self, pids: list[int]) -> None:
+        self._k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        self._k32.OpenProcess.restype = ctypes.c_void_p
+        self._k32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+        self._k32.CloseHandle.argtypes = [ctypes.c_void_p]
+        self._handles = [self._k32.OpenProcess(0x00100000, False, pid) for pid in pids]  # SYNCHRONIZE
+        assert self._handles and all(self._handles)
+
+    def all_end(self, seconds: float) -> bool:
+        ended = [self._k32.WaitForSingleObject(h, int(seconds * 1000)) == 0 for h in self._handles]
+        for h in self._handles:
+            self._k32.CloseHandle(h)
+        return all(ended)
 
 
 def test_whole_tree_ends_with_the_job() -> None:
@@ -59,12 +73,9 @@ def test_whole_tree_ends_with_the_job() -> None:
             time.sleep(0.05)
         pids = job.pids()
         assert proc.pid in pids and len(pids) >= 2
+        tree = _Watched(pids)
         job.terminate()
-        proc.wait(timeout=5)
-        deadline = time.monotonic() + 5
-        while _alive(pids) and time.monotonic() < deadline:
-            time.sleep(0.1)
-        assert _alive(pids) == 0
+        assert tree.all_end(5)
     finally:
         job.close()
         if proc.poll() is None:
@@ -77,14 +88,10 @@ def test_closing_the_handle_ends_the_tree() -> None:
         [PYTHON, "-c", TREE], job, creationflags=NO_WINDOW, stdout=subprocess.PIPE, text=True,
     )
     assert proc.stdout is not None and proc.stdout.readline().strip() == "started"
-    pids = job.pids()
+    tree = _Watched(job.pids())
     job.close()
     job.close()  # idempotent
-    proc.wait(timeout=5)
-    deadline = time.monotonic() + 5
-    while _alive(pids) and time.monotonic() < deadline:
-        time.sleep(0.1)
-    assert _alive(pids) == 0 and not job.open
+    assert tree.all_end(5) and not job.open
 
 
 def test_clipboard_is_out_of_reach() -> None:
