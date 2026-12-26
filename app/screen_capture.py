@@ -597,7 +597,7 @@ class RegionPicker:
         self._bright: _Surface | None = None  # the screen as it was
         self._shown: _Surface | None = None  # ...with the marks
         self._dim: _Surface | None = None
-        self._lit: _Surface | None = None  # with the marks and nothing dimmed, while there is a spotlight
+        self._undimmed: _Surface | None = None  # with the marks and nothing dimmed, while there is a spotlight
         self._hint: Card | None = None
         self._panel: Card | None = None
         self._hint_at: tuple[int, int] = (0, 0)
@@ -1717,17 +1717,17 @@ class RegionPicker:
         drawing = self._live is not None and self._live.kind == "spotlight"
         if self._marks.dims or drawing:
             assert self._dim is not None
-            if self._lit is None:
-                self._lit = _Surface(self._shown.w, self._shown.h)
-            self._draw_marks(self._lit, self._bright, but)
+            if self._undimmed is None:
+                self._undimmed = _Surface(self._shown.w, self._shown.h)
+            self._draw_marks(self._undimmed, self._bright, but)
             self._draw_marks(self._shown, self._dim, but)
             for l, t, r, b in self._marks.spots(but):
-                _gdi32.BitBlt(self._shown.hdc, l, t, r - l, b - t, self._lit.hdc, l, t, SRCCOPY)
+                _gdi32.BitBlt(self._shown.hdc, l, t, r - l, b - t, self._undimmed.hdc, l, t, SRCCOPY)
             _gdi32.GdiFlush()
         else:
-            if self._lit is not None:  # as large as the screen: not kept for nothing
-                self._lit.dispose()
-                self._lit = None
+            if self._undimmed is not None:  # as large as the screen: not kept for nothing
+                self._undimmed.dispose()
+                self._undimmed = None
             self._draw_marks(self._shown, self._bright, but)
         if not self._marks.has(self._chosen):
             self._chosen = None  # undone or deleted
@@ -2138,9 +2138,9 @@ class RegionPicker:
             return
         if live.kind == "mosaic":
             draw_mosaic(hdc, self._shown.hdc, live.rect, live.width, _Surface)
-        elif live.kind == "spotlight" and self._lit is not None and light is not None:
+        elif live.kind == "spotlight" and self._undimmed is not None and light is not None:
             l, t, r, b = live.rect
-            copy(self._lit, (max(l, light[0]), max(t, light[1]), min(r, light[2]), min(b, light[3])))
+            copy(self._undimmed, (max(l, light[0]), max(t, light[1]), min(r, light[2]), min(b, light[3])))
 
     def _paint_frame(self, g: Any, box: Rect) -> None:
         """The handles of the chosen mark, or a dashed line around one without, and around
@@ -3420,10 +3420,10 @@ class RegionPicker:
         form, self._form = self._form, None
         self._pump.stop()
         surfaces = (
-            self._bright, self._shown, self._lit, self._dim, self._hint, self._panel, self._bar, self._ghost and self._ghost[0],
+            self._bright, self._shown, self._undimmed, self._dim, self._hint, self._panel, self._bar, self._ghost and self._ghost[0],
             self._spare, self._light, self._look, *self._pages.values(),
         )
-        self._bright = self._shown = self._lit = self._dim = self._hint = self._panel = self._light = self._look = None
+        self._bright = self._shown = self._undimmed = self._dim = self._hint = self._panel = self._light = self._look = None
         self._reset()
         self._on_pick = self._on_cancel = None
         if form is not None:

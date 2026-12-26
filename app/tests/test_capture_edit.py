@@ -2,9 +2,14 @@
 panel goes on any monitor, and what is drawn on the picture."""
 from __future__ import annotations
 
+import ast
+import collections
 import ctypes
 import io
 import itertools
+import sys
+from pathlib import Path
+from unittest.mock import MagicMock
 import sys
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -782,7 +787,7 @@ def test_a_spotlight_dims_the_rest_in_the_window_and_in_the_picture(monkeypatch:
     picker._key("S", ctrl=False, shift=False)
     assert picker._tool == "spotlight"
     _drag(picker, (40, 30), (41, 31))
-    assert picker._lit is None  # a click so far: nothing dims
+    assert picker._undimmed is None  # a click so far: nothing dims
     picker._move_to((80, 60))
     dragging = _on_screen(picker)
     picker._release_at((80, 60))
@@ -811,7 +816,7 @@ def test_a_spotlight_is_moved_reshaped_and_undone(monkeypatch: pytest.MonkeyPatc
     _drag(picker, (40, 30), (80, 60))
     picker._release_at((80, 60))
     picker._set_tool("")
-    lit, shown = picker._lit, picker._shown
+    lit, shown = picker._undimmed, picker._shown
     _drag(picker, (60, 45), (70, 50))  # taken anywhere in it
     dragging = _on_screen(picker)
     picker._release_at((70, 50))
@@ -826,7 +831,7 @@ def test_a_spotlight_is_moved_reshaped_and_undone(monkeypatch: pytest.MonkeyPatc
         assert picker._marks.done[0].rect == rect and shown.at(rect[0], rect[1]) == SCREEN
     picker._command("undo")
     assert _on_screen(picker) == bytes([SCREEN]) * (140 * 80 * 3)
-    assert picker._lit is None and lit.gone  # the second picture is not kept for nothing
+    assert picker._undimmed is None and lit.gone  # the second picture is not kept for nothing
     picker._command("redo")
     assert (shown.at(50, 40), shown.at(100, 80)) == (SCREEN, DIMMED)
     picker._choose(picker._marks.done[0])
@@ -845,4 +850,53 @@ def test_a_spotlight_given_up_leaves_nothing_dimmed(monkeypatch: pytest.MonkeyPa
     assert _on_screen(picker) == plain and picker._marks.done == []
     _drag(picker, (40, 30), (80, 60))
     picker._release_at((41, 60))  # back to no width
-    assert _on_screen(picker) == plain and picker._marks.done == [] and picker._lit is None
+    assert _on_screen(picker) == plain and picker._marks.done == [] and picker._undimmed is None
+
+
+def test_no_attribute_takes_the_name_of_a_method() -> None:
+    """`self._lit = None` hid the method `_lit`: "'NoneType' object is not callable" at the
+    first drawing of the panel."""
+    taken = []
+    for file in Path(sc.__file__).parent.glob("*.py"):
+        for cls in (n for n in ast.walk(ast.parse(file.read_text(encoding="utf-8"))) if isinstance(n, ast.ClassDef)):
+            methods = {
+                f.name for f in cls.body if isinstance(f, ast.FunctionDef)
+                and not any("property" in ast.unparse(d) or ".setter" in ast.unparse(d) for d in f.decorator_list)
+            }
+            taken += [
+                f"{file.name}: {cls.name}.{n.attr}" for n in ast.walk(cls)
+                if isinstance(n, ast.Attribute) and isinstance(n.ctx, ast.Store) and n.attr in methods
+                and isinstance(n.value, ast.Name) and n.value.id == "self"
+            ]
+    assert taken == []
+
+
+@pytest.mark.parametrize("tool", ["", *cm.TOOLS])
+def test_the_panel_and_the_window_are_drawn_with_every_tool(tool: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The real drawing code, on a stand-in for System.Drawing."""
+    drawing = MagicMock()
+    for name in ("System", "System.Drawing", "System.Drawing.Drawing2D", "System.Drawing.Text", "System.Windows.Forms"):
+        monkeypatch.setitem(sys.modules, name, drawing)
+    monkeypatch.setattr(sc, "_gdi32", MagicMock())
+    monkeypatch.setattr(sc, "draw_mosaic", MagicMock())
+    picker = _picker_with_panel((0, 0, 1920, 1040), (360, 392))
+    del picker._draw_panel
+    look = MagicMock(rgb=collections.defaultdict(lambda: (90, 90, 90)), scale=1.0, fluent=True)
+    look.measure.side_effect = lambda text, *_a: (len(text) * 13, 17)
+    picker._look = look
+    picker._use_look = lambda: look
+    card = MagicMock(w=480, h=178)
+    card.room.side_effect = lambda x, y: (x, y, x + 480, y + 178)
+    picker._panel, picker._form, picker._tool = card, MagicMock(), tool
+    monkeypatch.setattr(sc, "Card", lambda w, h, *_a: MagicMock(w=w, h=h, room=lambda x, y: (x, y, x + w, y + h)))
+    picker._bright = picker._shown = picker._dim = picker._undimmed = MagicMock()
+    picker._lay_out_panel()
+    mark = cm.Mark(tool or "spotlight", "#E0555A", 4.0, [(400, 200), (500, 260)], "1")
+    picker._marks.add(mark)
+    clip = type("Clip", (), {"X": 0, "Y": 0, "Width": 1920, "Height": 1040})
+    for chosen, live, hover in ((None, None, ""), (None, None, tool or "save"), (None, mark, ""), (mark, None, "undo")):
+        picker._chosen, picker._live, picker._hover = chosen, live, hover
+        picker._draw_panel()
+        picker._paint(drawing.Graphics, clip)
+    assert card.compose.call_count == 4
+    assert (picker._bar_at is not None) == (tool == "")  # beside the chosen mark, without a tool
