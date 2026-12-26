@@ -2,8 +2,9 @@
 (Windows.Media.Ocr): nothing leaves the computer.
 
 The engine reads one language at a time, so a picture is read with each installed
-language Flit knows and the reading that fits its own script is kept. It is quick
-(20-160 ms each) but misreads small Chinese text, so it gives the original text at once
+language Flit knows (Traditional and Simplified Chinese are two of them) and each line is
+kept as the engine of its own script read it. It is quick (20-160 ms each) but misreads
+small Chinese text, so it gives the original text at once
 while the translation is made from the picture itself (screen_capture.py).
 """
 
@@ -14,23 +15,41 @@ import os
 import re
 import threading
 import time
+from difflib import SequenceMatcher
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from PIL import Image
 
-# Asked in this order; the first installed tag of each group is used.
-OCR_LANGUAGES: tuple[tuple[str, ...], ...] = (
-    ("en-US", "en-GB"),
-    ("zh-Hant-TW", "zh-Hant-HK", "zh-Hans-CN"),
-    ("ja", "ja-JP"),
-    ("ko", "ko-KR"),
-)
+# The engines by a short name; the first installed tag of each is used. "zh" writes
+# Traditional and "cn" Simplified Chinese: each misreads the other's characters (the
+# Traditional one read 没 as 氵殳 and 头 as 矢).
+OCR_LANGUAGES: dict[str, tuple[str, ...]] = {
+    "en": ("en-US", "en-GB"),
+    "zh": ("zh-Hant-TW", "zh-Hant-HK"),
+    "cn": ("zh-Hans-CN", "zh-Hans-SG"),
+    "ja": ("ja", "ja-JP"),
+    "ko": ("ko", "ko-KR"),
+}
+# What Settings says about: the languages Flit promises to read.
+OCR_NAMES = {"zh": "繁體中文", "cn": "簡體中文", "en": "英文", "ja": "日文"}
 OCR_UPSCALE = 2  # screen text is small for the engine: twice the size reads better
 # ...but not a large part of the screen: four times the pixels to read.
 OCR_UPSCALE_AREA = 1_200_000
+# At some sizes the engines lose characters or a whole line, of large text and of a word or
+# two on their own above all. Where they agree less than this about what a small picture says
+# (0 to 1), it is read again with its lines this many pixels high; one of few characters
+# beside itself, since a longer line is found more often (23 of 45 labels before, 34 after).
+OCR_AGREE = 0.7
+OCR_AGREE_FEW = 0.85
+OCR_FEW = 40  # characters
+OCR_LINE_SIZES = (28, 40)
+OCR_TWICE_AREA = 600_000  # pixels at most in the picture that shows it twice
 WORD_GAP = 0.16  # of the line's height: words closer than this have no space between them
 KEEP_LETTERS = 0.95  # of a line, for another engine's reading of it to be taken
+KEEP_LARGE = 0.8  # of what was read, for a reading at another size or by another script's engine
+AGREE_CHARS = 300  # compared at most
+_HAN_KEYS = ("zh", "cn", "ja")  # the engines that read Han characters
 COLUMN_LINES = 3  # of a column of running text, at least
 COLUMN_WIDTH = 10  # ...each this many times as wide as it is high
 # The languages are read at the same time (a 4K picture: 2.6 s instead of 4.2 s) where that
@@ -80,23 +99,57 @@ def tidy_line(line: str) -> str:
     return _CJK_GAP.sub("", line).strip()
 
 
+def _only_in(text: str, charset: str, other: str) -> int:
+    """How many Han characters of `text` are in `charset` but not in `other`."""
+    return sum(bool(ch.encode(charset, "ignore")) and not ch.encode(other, "ignore") for ch in _HAN.findall(text))
+
+
+def pick_chinese(zh: str, cn: str) -> str:
+    """"zh" or "cn", by the characters only one of the two scripts has (GB 2312 holds the
+    simplified ones, Big5 the traditional ones). Both readings count: each engine still
+    gets most characters of the other script right. Without any the two scripts are the same."""
+    both = zh + cn
+    simplified, traditional = _only_in(both, "gb2312", "big5"), _only_in(both, "big5", "gb2312")
+    if simplified == traditional:
+        return "zh" if len(_HAN.findall(zh)) >= len(_HAN.findall(cn)) else "cn"
+    return "cn" if simplified > traditional else "zh"
+
+
 def pick_language(readings: dict[str, str]) -> str:
     """The key of the reading in the language the text is written in. Every engine returns something
     for any picture: only the Japanese one writes kana and only the Korean one Hangul,
-    the Chinese one knows far more Han characters than the English one, which reads
+    the Chinese ones know far more Han characters than the English one, which reads
     Latin text best (it never turns an "l" into a Han stroke)."""
     ja, ko = readings.get("ja", ""), readings.get("ko", "")
-    zh, en = readings.get("zh", ""), readings.get("en", "")
-    kana, ja_han = len(_KANA.findall(ja)), len(_HAN.findall(ja))
-    if kana >= 2 and kana * 4 >= ja_han:
+    zh, cn, en = readings.get("zh", ""), readings.get("cn", ""), readings.get("en", "")
+    kana, ja_han = _KANA.findall(ja), len(_HAN.findall(ja))
+    # The Japanese engine makes one and the same kana of a character it does not know (ま of
+    # 卖, twice in a line), but "の" on its own is Japanese.
+    if (len(set(kana)) >= 2 or "の" in kana) and len(kana) * 4 >= ja_han:
         return "ja"
     if len(_HANGUL.findall(ko)) >= 2:
         return "ko"
-    han = len(_HAN.findall(zh))
+    han = max(len(_HAN.findall(zh)), len(_HAN.findall(cn)))
     # A few Han characters beside much Latin text are misread letters or icons.
     if han >= 2 and han * 8 >= len(_LATIN.findall(en)):
-        return "zh"
-    return next((k for k in ("en", "zh", "ja", "ko") if readings.get(k)), next(iter(readings), ""))
+        found = pick_chinese(zh, cn)
+        return found if readings.get(found) else ("zh" if zh else "cn")
+    return next((k for k in ("en", "zh", "cn", "ja", "ko") if readings.get(k)), next(iter(readings), ""))
+
+
+def agreement(readings: dict[str, str], key: str) -> float:
+    """How well the reading `key` is borne out by another engine's, 0 to 1. Each knows the
+    Han characters of the others in part, and what they make of a bad picture differs.
+    Letters are left to the English engine, which hardly ever fails."""
+    if key not in _HAN_KEYS:
+        return 1.0 if readings.get(key) else 0.0
+    own = _HAN.findall(readings.get(key, ""))[:AGREE_CHARS]
+    if not own:
+        return 0.0
+    return max((
+        SequenceMatcher(None, own, _HAN.findall(readings.get(k, ""))[:AGREE_CHARS], autojunk=False).ratio()
+        for k in _HAN_KEYS if k != key
+    ), default=1.0)
 
 
 def _load() -> dict[str, Any]:
@@ -172,8 +225,21 @@ def _engine_for(rt: dict[str, Any], tags: tuple[str, ...]) -> Any | None:
         found = rt["create"].Invoke(None, Array[Object]([lang]))
         if found is not None:
             break
-    rt["engines"][tags] = found
+    if found is not None:  # one that is missing may be installed while Flit runs (2 ms to ask)
+        rt["engines"][tags] = found
     return found
+
+
+def installed_languages() -> dict[str, bool]:
+    """Which of the languages in OCR_NAMES this Windows can read. Not on the UI thread."""
+    import System  # type: ignore  # noqa: F401
+
+    with _lock:
+        try:
+            rt = _load()
+        except OcrUnavailable:
+            return dict.fromkeys(OCR_NAMES, False)
+        return {key: _engine_for(rt, OCR_LANGUAGES[key]) is not None for key in OCR_NAMES}
 
 
 def _as_net_bytes(raw: bytes) -> Any:
@@ -219,12 +285,8 @@ def read_lines(image: Image.Image) -> list[Line]:
         def call(method: Any, target: Any, *args: Any) -> Any:
             return method.Invoke(target, Array[Object](list(args)))
 
-        img = image.convert("RGB")
-        small = img.width * img.height <= OCR_UPSCALE_AREA and max(img.size) * OCR_UPSCALE <= OCR_MAX_SIDE
-        if small:
-            img = img.resize((img.width * OCR_UPSCALE, img.height * OCR_UPSCALE), Image.Resampling.BICUBIC)
-        img.thumbnail((OCR_MAX_SIDE, OCR_MAX_SIDE))
-        scale = img.width / image.width
+        small = image.width * image.height <= OCR_UPSCALE_AREA and max(image.size) * OCR_UPSCALE <= OCR_MAX_SIDE
+        first_scale = min(float(OCR_UPSCALE if small else 1), OCR_MAX_SIDE / max(image.size))
 
         def as_bitmap(picture: Image.Image) -> Any:
             # Bytes in Windows' order (BGRA).
@@ -234,17 +296,17 @@ def read_lines(image: Image.Image) -> list[Line]:
                 Enum.Parse(rt["pixels"], "Bgra8"), Int32(picture.width), Int32(picture.height),
             )
 
-        def look(bitmap: Any, languages: tuple[tuple[str, ...], ...]) -> dict[str, list[Any]]:
+        def look(bitmap: Any, languages: dict[str, tuple[str, ...]]) -> dict[str, list[Any]]:
             """The engine's lines in each of `languages` that is installed; `bitmap` is gone after."""
             tasks: list[tuple[str, Any]] = []
             failed: Exception | None = None
             try:
-                for tags in languages:
+                for key, tags in languages.items():
                     engine = _engine_for(rt, tags)
                     if engine is None:
                         continue
                     task = call(rt["as_task"], None, call(rt["recognize"], engine, bitmap))
-                    tasks.append((tags[0][:2], task))
+                    tasks.append((key, task))
                     if not OCR_TOGETHER:
                         task.Wait()
             finally:
@@ -259,15 +321,6 @@ def read_lines(image: Image.Image) -> list[Line]:
             return {
                 key: list(call(rt["to_array"], None, rt["lines"].GetValue(task.Result))) for key, task in tasks
             }
-
-        bitmap = as_bitmap(img)
-        del img  # some 30 MB of a 4K screen, not needed while it is read
-        found = look(bitmap, OCR_LANGUAGES)
-        readings = {
-            key: "\n".join(str(rt["text"].GetValue(line)) for line in lines) for key, lines in found.items()
-        }
-        if not readings:
-            raise OcrUnavailable("no language")
 
         def words_of(lines: list[Any], scale: float) -> list[Line]:
             out: list[Line] = []
@@ -284,16 +337,62 @@ def read_lines(image: Image.Image) -> list[Line]:
                     out.append(words)
             return out
 
-        # Only the words that are used are fetched: each one is a few calls into .NET.
-        key = pick_language(readings)
-        lines = words_of(found[key], scale)
-        if key != "en" and readings.get("en"):
-            english = words_of(found["en"], scale)
-            lines = with_missing_words(with_english_lines(lines, english), english, cjk=False)
-        if key == "zh" and readings.get("ja"):
-            lines = with_missing_words(lines, words_of(found["ja"], scale), cjk=True)
+        def read_at(scale: float, twice: bool = False) -> tuple[str, list[Line], float]:
+            size = max(1, round(image.width * scale)), max(1, round(image.height * scale))
+            img = image.convert("RGB")
+            if size != img.size:
+                img = img.resize(size, Image.Resampling.BICUBIC)
+            if twice:
+                pair = Image.new("RGB", (2 * img.width, img.height))
+                pair.paste(img, (0, 0))
+                pair.paste(img, (img.width, 0))
+                img = pair
+            bitmap = as_bitmap(img)
+            del img  # some 30 MB of a 4K screen, not needed while it is read
+            found = look(bitmap, OCR_LANGUAGES)
+            readings = {
+                key: "\n".join(str(rt["text"].GetValue(line)) for line in lines) for key, lines in found.items()
+            }
+            if not readings:
+                raise OcrUnavailable("no language")
+            # Only the words that are used are fetched: each one is a few calls into .NET.
+            key = pick_language(readings)
+            fetched = {key: words_of(found[key], scale)}
+
+            def words(other: str) -> list[Line]:
+                if other not in fetched:
+                    fetched[other] = words_of(found[other], scale)
+                return fetched[other]
+
+            lines = fetched[key]
+            if key in _HAN_KEYS:
+                others = [k for k in _HAN_KEYS if k != key and readings.get(k)]
+                lines = with_own_language(lines, key, {k: words(k) for k in others})
+            if key != "en" and readings.get("en"):
+                lines = with_missing_words(with_english_lines(lines, words("en")), words("en"), cjk=False)
+            if key in ("zh", "cn"):
+                for other in others:  # the other Chinese one first
+                    lines = with_missing_words(lines, words(other), cjk=True)
+            # With one engine for Han characters there is nothing to compare.
+            alone = sum(k in found for k in _HAN_KEYS) < 2
+            agreed = 1.0 if alone and lines else agreement(readings, key)
+            return key, fold_twice(lines, image.width) if twice else lines, agreed
+
+        key, lines, agreed = read_at(first_scale)
+        few = sum(len(_HAN.findall(w)) for line in lines for w, _r in line) < OCR_FEW
+        enough = OCR_AGREE_FEW if few else OCR_AGREE
+        high = ink_height(image.convert("L")) if small and agreed < enough else 0
+        for size in OCR_LINE_SIZES if high else ():
+            scale = min(size / high, 4.0)
+            area = image.width * image.height * scale * scale * 2
+            again = read_at(scale, twice=few and area <= OCR_TWICE_AREA)
+            # Not where small text beside the large went missing at that size.
+            if again[2] > agreed and covers(again[1], lines):
+                key, lines, agreed = again
+            if agreed >= enough:
+                break
         lines = reading_order(lines)
-        if key != "zh":
+        if key not in ("zh", "cn"):
             return lines
         lines = [[(_STROKES.get(word, word), r) for word, r in line] for line in lines]
         try:
@@ -301,8 +400,8 @@ def read_lines(image: Image.Image) -> list[Line]:
             gaps = find_gaps(gray, lines)
             if gaps:
                 sheet, places = gap_sheet(gray, lines, gaps)
-                again = look(as_bitmap(sheet), tuple(t for t in OCR_LANGUAGES if t[0][:2] == key))
-                words = [w for line in words_of(again.get(key, []), 1.0) for w in line]
+                reread = look(as_bitmap(sheet), {key: OCR_LANGUAGES[key]})
+                words = [w for line in words_of(reread.get(key, []), 1.0) for w in line]
                 lines = fill_gaps(lines, places, words)
         except Exception:  # what was read stands without them
             log.warning("reading the gaps again failed", exc_info=True)
@@ -544,6 +643,71 @@ def _inside(words: list[Word], box: tuple[float, float, float, float]) -> list[W
     ]
 
 
+def ink_height(gray: Image.Image) -> int:
+    """How high a line of text is in the picture (the middle one of its rows), from what is
+    drawn alone: for when the engines found nothing. 0 when it holds no lines."""
+    from PIL import Image, ImageChops
+
+    shades = gray.histogram()
+    ground = max(range(256), key=shades.__getitem__)
+    ink = ImageChops.difference(gray, Image.new("L", gray.size, ground))
+    strongest = ink.getextrema()[1]
+    if strongest < 24:
+        return 0
+    marks = ink.point([255 if v > GAP_INK * strongest else 0 for v in range(256)])
+    runs: list[int] = []
+    run = 0
+    for y in range(gray.height + 1):
+        if y < gray.height and marks.crop((0, y, gray.width, y + 1)).getbbox():
+            run += 1
+        else:
+            if run >= 6:
+                runs.append(run)
+            run = 0
+    return sorted(runs)[len(runs) // 2] if runs else 0
+
+
+def fold_twice(lines: list[Line], width: int) -> list[Line]:
+    """What was read of a picture beside itself, laid over each other: the left one, and what
+    only the right one gave."""
+    left = [[w for w in line if (w[1][0] + w[1][2]) / 2 < width] for line in lines]
+    right = [
+        [(w, (r[0] - width, r[1], r[2] - width, r[3])) for w, r in line if (r[0] + r[2]) / 2 >= width]
+        for line in lines
+    ]
+    left, right = [line for line in left if line], [line for line in right if line]
+    return with_missing_words(with_missing_words(left, right, cjk=True), right, cjk=False) if left else right
+
+
+def covers(lines: list[Line], before: list[Line]) -> bool:
+    """Whether `lines` reach over what was read `before`, but for a little. Counting the
+    characters would not tell: a bad reading makes several of one (氵殳 of 没)."""
+    boxes = [_extent(line) for line in lines]
+    words = [word for line in before for word in line]
+    kept = [word for box in boxes for word in _inside(words, box)]
+    return _letters(kept) >= KEEP_LARGE * _letters(words)
+
+
+def with_own_language(lines: list[Line], key: str, others: dict[str, list[Line]]) -> list[Line]:
+    """`lines`, as the engine `key` read them, with each line that is written in another
+    language (Simplified under Traditional, a Japanese subtitle) as that one's engine read it."""
+    words = {k: [w for line in other for w in line] for k, other in others.items()}
+    out: list[Line] = []
+    for line in lines:
+        if _line_has_cjk(line) or key != "ja":
+            box = _extent(line)
+            there = {k: _inside(found, box) for k, found in words.items()}
+            texts = {k: "".join(w for w, _r in found) for k, found in there.items()}
+            texts[key] = "".join(w for w, _r in line)
+            own = pick_language(texts)
+            # Kanji alone may be either: Chinese only with characters Japanese does not have.
+            sure = key != "ja" or _only_in(texts.get(own, ""), "gb18030", "shift_jis") >= 2
+            if own in there and sure and _letters(there[own]) >= KEEP_LARGE * _letters(line):
+                line = sorted(there[own], key=lambda w: w[1][0])
+        out.append(line)
+    return out
+
+
 def with_english_lines(lines: list[Line], english: list[Line]) -> list[Line]:
     """`lines`, a Chinese, Japanese or Korean reading, with the lines that hold no such
     character as the English engine read them: the others write "PIease" and "t0". It often
@@ -577,7 +741,7 @@ def with_missing_words(lines: list[Line], other: list[Line], cjk: bool) -> list[
         _l, top, _r, bottom = _extent(line)
         near = [t for t in taken if min(bottom, t[3]) > max(top, t[1])]  # the others touch no word of it
         for word, r in line:
-            wanted = _IS_CJK.search(word) if cjk else sum(ch.isalnum() for ch in word) >= 3
+            wanted = _IS_CJK.search(word) if cjk else sum(ch.isalnum() for ch in word) >= 3 and word.isascii()
             if not wanted or any(
                 min(r[2], t[2]) - max(r[0], t[0]) > 0.2 * (r[2] - r[0]) and min(r[3], t[3]) > max(r[1], t[1])
                 for t in near

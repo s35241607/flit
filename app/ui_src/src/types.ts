@@ -778,6 +778,8 @@ export interface PyWebViewApi {
   refresh_models: () => Promise<QuotaGroup[]>
   /** The model picker opened: lists the models again only if a CLI was updated. */
   reload_changed_models: () => Promise<void>
+  /** Names of the languages Windows cannot read in a boxed picture; null when unknown. */
+  missing_text_languages: () => Promise<string[] | null>
   toggle_window_mode: (mode: WindowMode) => Promise<{ mode: WindowMode }>
   set_window_mode: (mode: WindowMode) => Promise<{ mode: WindowMode }>
   start_resize?: (edge: string) => Promise<void>

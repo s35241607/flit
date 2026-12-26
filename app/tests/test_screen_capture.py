@@ -109,6 +109,63 @@ def test_the_reading_of_the_right_language_is_kept() -> None:
     assert screen_text.pick_language({"en": "", "zh": ""}) == "en"
 
 
+def test_simplified_and_traditional_go_to_their_own_engine() -> None:
+    # As Windows' engines answered: the Traditional one was the only one asked before.
+    simplified = {"zh": "氵殳票不许卖肉\n那就卖骨矢", "cn": "没票不许卖肉\n那就卖骨头", "ja": "没票不洋奕肉\n那就奕骨去"}
+    assert screen_text.pick_language(simplified) == "cn"
+    traditional = {"zh": "沒有網路連線", "cn": "没有網路連腺", "ja": "沒有路連線"}
+    assert screen_text.pick_language(traditional) == "zh"
+    assert screen_text.pick_language({"zh": "", "cn": "保存设置"}) == "cn"
+    assert screen_text.pick_language({"zh": "没票不许卖肉"}) == "zh"  # Simplified is not installed
+    # One and the same kana for characters it does not know is not Japanese.
+    assert screen_text.pick_language({"zh": "没票不许卖肉", "cn": "没票不许卖肉", "ja": "没票不許ま内就ま骨"}) == "cn"
+    assert screen_text.pick_language({"zh": "東京Ø天気", "cn": "東京刃天氦", "ja": "東京の天気"}) == "ja"
+
+
+def _row(text: str, y: float, size: float = 20) -> screen_text.Line:
+    return [(ch, (i * size, y, (i + 1) * size, y + size)) for i, ch in enumerate(text)]
+
+
+def test_every_line_is_kept_as_its_own_engine_read_it() -> None:
+    zh = [_row("請把會議改到下午", 0), _row("没票不讠午卖肉", 40)]
+    cn = [_row("请把會議改到下午", 0), _row("没票不许卖肉", 40, 140 / 6)]
+    lines = screen_text.with_own_language(zh, "zh", {"cn": cn})
+    assert ["".join(w for w, _r in line) for line in lines] == ["請把會議改到下午", "没票不许卖肉"]
+    ja = [_row("設定を変更しました", 0), _row("東京都新宿区", 40), _row("清把会改到下午吧", 80)]
+    cn = [_row("設定朰变更C求C化", 0), _row("東京都新宿区", 40), _row("请把会议改到这吧", 80)]
+    lines = screen_text.with_own_language(ja, "ja", {"cn": cn})
+    assert ["".join(w for w, _r in line) for line in lines] == ["設定を変更しました", "東京都新宿区", "请把会议改到这吧"]
+
+
+def test_engines_that_disagree_ask_for_another_reading() -> None:
+    assert screen_text.agreement({"zh": "選擇語言", "cn": "選擇語言", "ja": ""}, "zh") == 1.0
+    assert screen_text.agreement({"zh": "", "cn": "選擇語言", "ja": "五口"}, "cn") == 0.0
+    assert screen_text.agreement({"en": "Save"}, "en") == 1.0
+    good, bad = [_row("没票不许", 0)], [_row("氵殳票不许", 0, 16)]
+    assert screen_text.covers(good, bad)
+    assert not screen_text.covers(good, [*bad, _row("小字在下面", 60)])
+
+
+def test_a_picture_read_beside_itself_gives_its_text_once() -> None:
+    both = [_row("選擇語", 0) + [(w, (r[0] + 100, r[1], r[2] + 100, r[3])) for w, r in _row("選擇語言", 0)]]
+    (line,) = screen_text.fold_twice(both, 100)
+    assert "".join(w for w, _r in line) in ("選擇語", "選擇語言")
+    only_right = [[(w, (r[0] + 100, r[1], r[2] + 100, r[3])) for w, r in _row("語言", 0)]]
+    assert screen_text.fold_twice(only_right, 100) == [_row("語言", 0)]
+
+
+def test_the_height_of_a_line_comes_from_what_is_drawn() -> None:
+    pytest.importorskip("PIL")
+    from PIL import Image, ImageDraw
+
+    picture = Image.new("L", (200, 120), 0)
+    assert screen_text.ink_height(picture) == 0
+    draw = ImageDraw.Draw(picture)
+    for y in (10, 60):
+        draw.rectangle((20, y, 150, y + 29), fill=255)
+    assert screen_text.ink_height(picture) == 30
+
+
 def test_split_picture_answer() -> None:
     raw = "[MAIN]部署已還原。\n請稍後再試。[/MAIN]\n[ORIG]Rolled back.\nTry later.[/ORIG]"
     assert split_picture_answer(raw, done=True) == ("部署已還原。\n請稍後再試。", "Rolled back.\nTry later.")

@@ -98,7 +98,7 @@ from tool_policy import validate_work_folder
 from screen_capture import ACTIONS as PICTURE_ACTIONS
 from screen_capture import QUESTIONS as PICTURE_QUESTIONS
 from screen_capture import Picked, RegionPicker, encode_image, picture_file, picture_for_clipboard
-from screen_text import OcrUnavailable, read_text
+from screen_text import OCR_NAMES, OcrUnavailable, installed_languages, read_text
 from selection_tooltip import (
     READING_DELAY_S,
     SKIN_PALETTES,
@@ -588,6 +588,14 @@ class JsApi:
 
     def reload_changed_models(self) -> None:
         self._app.reload_changed_models()
+
+    def missing_text_languages(self) -> list[str] | None:
+        """The languages Alt+Q promises to read that this Windows cannot (Settings says so)."""
+        try:
+            return [OCR_NAMES[key] for key, there in installed_languages().items() if not there]
+        except Exception:
+            log.exception("asking for the text recognition languages failed")
+            return None
 
     def preview_theme(self, skin_id: str) -> None:
         self._app.preview_theme(skin_id)

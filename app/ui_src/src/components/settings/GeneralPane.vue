@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import {
   AppWindow,
   Crop,
@@ -33,6 +33,18 @@ const {
   previewZoom,
   historyCleared,
 } = useSettingsContext()
+
+// Alt+Q reads text with Windows' own recognition, one engine per language: say which of
+// the languages is not installed. Asked each time the pane opens (it may just have been).
+const missingLanguages = ref<string[] | null>(null)
+const captureHint = computed(() =>
+  missingLanguages.value?.length
+    ? `文字辨識缺少${missingLanguages.value.join('、')}：到 Windows 設定的「語言與地區」新增該語言即可`
+    : '框一塊畫面或點選視窗，翻譯、朗讀、提問或編輯；清空即停用'
+)
+onMounted(async () => {
+  missingLanguages.value = await callApi('missing_text_languages')
+})
 
 type SecretKey = 'geminiApiKey' | 'anthropicApiKey'
 
@@ -148,7 +160,7 @@ const idleOptions: SelectOption[] = [
           </span>
           <HotkeyRecorder v-model="draft.captureHotkey" :allow-empty="true" />
           <small v-if="captureHotkeyError" class="hint-error">{{ captureHotkeyError }}</small>
-          <small v-else class="toggle-desc">框一塊畫面或點選視窗，翻譯、朗讀、提問或編輯；清空即停用</small>
+          <small v-else class="toggle-desc">{{ captureHint }}</small>
         </div>
       </div>
     </div>
