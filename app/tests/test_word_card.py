@@ -146,6 +146,11 @@ def test_the_translation_alone_is_a_card() -> None:
     assert quick_card("arrogant", " \n") is None
 
 
+def test_the_word_before_an_arrow_is_no_translation() -> None:
+    card = quick_card("取り消す", "取り消す → 撤銷")
+    assert card is not None and card.paste_text == "撤銷"
+
+
 def test_the_entry_keeps_the_translation_already_shown() -> None:
     quick = quick_card("arrogant", "傲慢的")
     assert quick is not None

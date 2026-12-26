@@ -1,3 +1,5 @@
+import type { QuickTerm } from '../types'
+
 export interface TranslationEntry {
   kind: 'main' | 'alt' | 'item'
   text: string
@@ -102,6 +104,55 @@ export function parseWord(raw: string): { entry: WordEntry; notes: string } | nu
 export function pasteTerm(entry: WordEntry): string {
   const first = entry.means[0]?.text ?? ''
   return first.replace(/[（(][^）)]*[）)]/g, '').split(/[、,，;；]/)[0].trim() || first || entry.word
+}
+
+const MEAN_LINE = /^[ \t]*\[MEAN\](.*?)\[\/MEAN\](.*)$/i
+const ITEM_LINE = /^[ \t]*\[ITEM[^\]]*\](.*?)\[\/ITEM\]/i
+
+/** A reply with the translation shown before it kept first, as app/word_card.py
+ *  `with_term` does for the toolbar: what the user reads and copies does not change.
+ *  While it streams only whole lines count. A reply of another kind (a sentence, an answer
+ *  to a question) is left as it is. */
+export function withTerm(raw: string, quick: QuickTerm, streaming: boolean): string {
+  const { word, term, lang } = quick
+  const text = raw.replace(/\r\n/g, '\n')
+  const whole = streaming ? text.slice(0, text.lastIndexOf('\n') + 1) : text
+  if (!whole.trim()) {
+    if (text.trim() && !text.trim().startsWith('[')) return raw
+    return lang
+      ? `[ITEM lang=${lang}]${term}[/ITEM]`
+      : `[WORD]${word}[/WORD]\n[MEAN]${term}[/MEAN]`
+  }
+  const lines = whole.split('\n')
+  if (lang) {
+    const items = lines.flatMap((l, i) => (ITEM_LINE.test(l) ? [i] : []))
+    if (!items.length) return raw
+    const at = items.find((i) => ITEM_LINE.exec(lines[i])![1].trim().toLowerCase() === term.toLowerCase())
+    if (at !== undefined) lines.splice(items[0], 0, ...lines.splice(at, 1))
+    // The finished list without it knew better (or answered something else).
+    else if (streaming) lines.splice(items[0], 0, `[ITEM lang=${lang}]${term}[/ITEM]`)
+    return lines.join('\n')
+  }
+  const entry = parseWord(whole)?.entry
+  if (!entry) return raw
+  // The quick answer only repeated the word: the entry knows better.
+  if (term.toLowerCase() === entry.word.toLowerCase()) return whole
+  const means = lines.flatMap((l, i) => (MEAN_LINE.test(l) ? [i] : []))
+  if (!means.length) {
+    const head = lines.findIndex((l) => /\[\/WORD\]/i.test(l))
+    lines.splice(head + 1, 0, `[MEAN]${term}[/MEAN]`)
+    return lines.join('\n')
+  }
+  // 傲慢 and 傲慢的 are the same word.
+  const stem = (w: string) => w.replace(/[（(].*/, '').trim().replace(/[的地]+$/, '')
+  const wordsOf = (i: number) =>
+    MEAN_LINE.exec(lines[i])![1].split(/[、,，;；]/).map((w) => w.trim()).filter(Boolean)
+  const at = means.find((i) => wordsOf(i).some((w) => stem(w) === stem(term))) ?? means[0]
+  const rest = wordsOf(at).filter((w) => stem(w) !== stem(term))
+  const line = `[MEAN]${[term, ...rest].join('、')}[/MEAN]${MEAN_LINE.exec(lines[at])![2]}`
+  lines.splice(at, 1)
+  lines.splice(means[0], 0, line)
+  return lines.join('\n')
 }
 
 /** Text with at least one letter or digit (any script). */

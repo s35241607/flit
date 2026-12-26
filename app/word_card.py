@@ -150,6 +150,9 @@ class WordCard:
 def quick_card(text: str, answer: str) -> WordCard | None:
     """The card of a translation alone: what is shown until the entry comes."""
     term = clean_result(answer).split("\n")[0].strip().rstrip("。.")
+    head, arrow, after = term.partition("→")  # "取り消す → 撤銷"
+    if arrow and head.strip().lower() == text.strip().lower() and after.strip():
+        term = after.strip()
     if not term:
         return None
     if is_chinese(text):

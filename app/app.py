@@ -18,6 +18,9 @@ import webview
 
 from brand import APP_VERSION
 from agy_bridge import (
+    INLINE_RUN,
+    INLINE_RUN_2,
+    INLINE_RUN_CHAT,
     INLINE_STANDBY,
     INLINE_STANDBY_2,
     AgyBridge,
@@ -112,6 +115,7 @@ from selection_tooltip import (
 from speech_player import SpeechPlayer
 from storage import (
     ACTION_TRANSLATE_PROMPT,
+    NEW_TRANSLATE_PROMPT,
     export_payload,
     importable_settings,
     keep_local_preset_fields,
@@ -1454,9 +1458,37 @@ class FlitApp:
                 images=images or [],
                 caps=self._preset_caps(preset),
             )
-            return {"ok": True}
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
+        if not images and system_prompt.strip() == NEW_TRANSLATE_PROMPT.strip():
+            self._translate_word_first(preset_id, message_id, text, model)
+        return {"ok": True}
+
+    def _translate_word_first(self, preset_id: str, message_id: str, text: str, model: str) -> None:
+        """A word asked in the 翻譯 preset (its prompt as shipped): its translation is asked
+        for beside the chat's own answer, which thinks for seconds before its first word.
+        The page shows it until the entry comes (utils/translationParser.ts `withTerm`).
+        Only on the warm process: another model would start one too late to help, and take
+        the toolbar's."""
+        if not looks_like_word(text) or not self._inline_prewarm_enabled() or model != self._inline_model():
+            return
+        t0 = time.perf_counter()
+
+        def _translated(answer: str, err: str | None) -> None:
+            card = None if err else quick_card(text, answer)
+            log.info("word in chat: translation in %.2fs%s", time.perf_counter() - t0, "" if card else " (failed)")
+            # The word itself says nothing yet: better to wait for the entry.
+            if card is not None and card.paste_text.lower() != text.strip().lower():
+                self._emit_to_js({
+                    "type": "word", "presetId": preset_id, "messageId": message_id, "word": text.strip(),
+                    "text": card.paste_text, "lang": card.items[0][2] if card.items else "",
+                })
+
+        self.bridge.run_inline_oneshot(
+            prompt_text=quick_prompt(text), system_prompt=QUICK_SYSTEM, model=model,
+            gemini_api_key=str(self.settings.get("geminiApiKey") or ""), cancel_event=threading.Event(),
+            on_complete=_translated, run_id=INLINE_RUN_CHAT,
+        )
 
     def stop_generation(self, preset_id: str) -> dict[str, Any]:
         self._notices.turn_stopped(preset_id)
@@ -2303,16 +2335,16 @@ class FlitApp:
                 error[0] = error[0] or err or ""
                 _show()
 
-        def _ask(prompt: str, system: str, on_complete: Any, on_delta: Any = None, second: bool = False) -> None:
+        def _ask(prompt: str, system: str, on_complete: Any, on_delta: Any = None, run_id: str = INLINE_RUN) -> None:
             self.bridge.run_inline_oneshot(
                 prompt_text=prompt, system_prompt=system, model=model,
                 gemini_api_key=str(self.settings.get("geminiApiKey") or ""), cancel_event=cancel_ev,
                 on_complete=on_complete, on_delta=on_delta, keep_standby=self._inline_prewarm_enabled(),
-                second=second,
+                run_id=run_id,
             )
 
         _ask(quick_prompt(text), QUICK_SYSTEM, _translated)
-        _ask(detail_prompt(text), DETAIL_SYSTEM, _on_entry, _on_delta, second=True)
+        _ask(detail_prompt(text), DETAIL_SYSTEM, _on_entry, _on_delta, run_id=INLINE_RUN_2)
 
     def _on_tooltip_select_action(self, action_id: str, text: str) -> None:
         self._auto_selected_text = False

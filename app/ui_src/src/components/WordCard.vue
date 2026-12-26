@@ -24,6 +24,8 @@ const emit = defineEmits<{
 
 const { copied, mark } = useCopied<string>()
 const term = computed(() => pasteTerm(props.entry))
+/** The translation is there to take, though the rest may still be coming. */
+const ready = computed(() => !props.streaming || props.entry.means.length > 0)
 const keyOf = (slow: boolean) => `${props.messageId}:word:${slow ? 'slow' : 'norm'}`
 const speak = (slow: boolean) => toggleSpeak(keyOf(slow), props.entry.word, props.entry.lang, slow)
 
@@ -50,7 +52,7 @@ function copyTerm() {
 
     <dl v-if="entry.means.length" class="word-means">
       <template v-for="(m, i) in entry.means" :key="i">
-        <dt>{{ m.pos === entry.means[i - 1]?.pos ? '' : m.pos }}</dt>
+        <dt>{{ i && m.pos === entry.means[i - 1].pos ? '' : m.pos || '意思' }}</dt>
         <dd>{{ m.text }}</dd>
       </template>
     </dl>
@@ -111,13 +113,13 @@ function copyTerm() {
         <Loader2 v-if="loadingKey === keyOf(true)" :size="12" class="spin" />
         <span v-else>0.75x</span>
       </button>
-      <span class="word-source" title="內容由 AI 產生，不是來自字典">AI 產生</span>
+      <span class="word-source label-w4" title="內容由 AI 產生，不是來自字典">{{ streaming ? '補充中…' : 'AI 產生' }}</span>
       <span class="word-tools-end">
       <button
         v-if="canPasteBack"
         type="button"
         class="act-btn"
-        :disabled="streaming || !term"
+        :disabled="!ready || !term"
         :title="`貼回「${term}」 (Ctrl + Shift + V)`"
         @click="emit('paste-back', term)"
       >
@@ -128,7 +130,7 @@ function copyTerm() {
         type="button"
         class="act-btn primary"
         :class="{ copied: copied === 'term' }"
-        :disabled="streaming || !term"
+        :disabled="!ready || !term"
         :title="`複製「${term}」`"
         @click="copyTerm"
       >
@@ -174,7 +176,8 @@ function copyTerm() {
 
 .word-means {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
+  /* Room for 形容詞 from the start: the meaning stays where it is when that arrives. */
+  grid-template-columns: minmax(3.1em, auto) minmax(0, 1fr);
   gap: 3px 10px;
   margin: 5px 0 0;
   user-select: text;

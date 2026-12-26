@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 
 import agy_bridge
-from agy_bridge import INLINE_RUN, INLINE_RUN_2, INLINE_STANDBY_2, AgyBridge, PresetSession
+from agy_bridge import INLINE_RUN, INLINE_RUN_2, INLINE_RUN_CHAT, INLINE_STANDBY_2, AgyBridge, PresetSession
 from engines import ENGINE_CLAUDE_CODE, NO_CAPS, SessionCaps
 
 SEARCH = SessionCaps(web_search=True)
@@ -203,17 +203,17 @@ def test_a_second_toolbar_run_goes_beside_the_first(bridge: AgyBridge, monkeypat
 
     got: list[str] = []
 
-    def run(name: str, second: bool = False) -> None:
+    def run(name: str, run_id: str = INLINE_RUN) -> None:
         bridge.run_inline_oneshot(
             name, "", MODEL, "", threading.Event(), lambda t, _e: got.append(f"{name}:{t}"),
-            keep_standby=False, second=second,
+            keep_standby=False, run_id=run_id,
         )
 
     def busy(pid: str) -> bool:
         return pid in bridge._sessions and bridge._sessions[pid].busy
 
     run("term")
-    run("entry", second=True)
+    run("entry", INLINE_RUN_2)
     until(lambda: busy(INLINE_RUN) and busy(INLINE_RUN_2))
     first, second = bridge._sessions[INLINE_RUN], bridge._sessions[INLINE_RUN_2]
     bridge._handle_claude_code_event(first, _result("滿的"))
@@ -221,11 +221,17 @@ def test_a_second_toolbar_run_goes_beside_the_first(bridge: AgyBridge, monkeypat
     assert got == ["term:滿的"] and bridge._sessions[INLINE_RUN_2] is second and second not in ended
     run("next")
     until(lambda: second in ended and busy(INLINE_RUN))
-    run("more", second=True)
-    until(lambda: busy(INLINE_RUN_2))
+    run("more", INLINE_RUN_2)
+    run("chat", INLINE_RUN_CHAT)  # a word asked in the main window: none of the toolbar's
+    until(lambda: busy(INLINE_RUN_2) and busy(INLINE_RUN_CHAT))
+    chat = bridge._sessions[INLINE_RUN_CHAT]
     both = [bridge._sessions[INLINE_RUN], bridge._sessions[INLINE_RUN_2]]
     bridge.cancel_inline()
     assert all(s in ended for s in both) and INLINE_RUN_2 not in bridge._sessions
+    assert chat not in ended
+    bridge._handle_claude_code_event(chat, _result("滿"))
+    until(lambda: chat in ended)
+    assert got[-1] == "chat:滿"
 
 
 def test_the_second_standby_goes_first(bridge: AgyBridge) -> None:

@@ -75,7 +75,7 @@ import { detectSoftwareRendering, graphicsCap, markSlowFrames } from './utils/gp
 import { FramePacer } from './utils/framePacing'
 import { conversationToMarkdown, exportFileName, type ExportTurn } from './utils/conversationMarkdown'
 import { composerTextOrigin, planSendFlight } from './utils/sendFlight'
-import { parseTranslation, pasteTerm } from './utils/translationParser'
+import { parseTranslation, pasteTerm, withTerm } from './utils/translationParser'
 import { stopSpeaking, toggleSpeak } from './utils/tts'
 import { installTooltips, releaseTooltip } from './utils/tooltip'
 import { DEFAULT_SELECTION_ACTIONS, DEFAULT_WEB_SHORTCUTS } from './utils/webShortcuts'
@@ -1667,6 +1667,7 @@ async function handleStop() {
     last.activity = undefined
     last.tools = settleToolCalls(last.tools)
     last.approvals = undefined
+    if (last.quick) last.content = withTerm(last.content, last.quick, false)
     if (!last.content) last.content = '（已中止生成）'
   }
   streamingByPreset[pid] = false
@@ -1678,8 +1679,10 @@ function getLatestAssistantReply(): { msg: ChatMessage; primaryText: string; lan
   const list = currentMessages.value
   for (let i = list.length - 1; i >= 0; i--) {
     const m = list[i]
-    if (m.role === 'assistant' && !m.streaming && !m.error && m.content) {
-      const parsed = parseTranslation(m.content)
+    if (m.role === 'assistant' && !m.error && (m.content || m.quick)) {
+      const parsed = parseTranslation(m.streaming && m.quick ? withTerm(m.content, m.quick, true) : m.content)
+      // A word's translation can be taken before the rest of its entry is there.
+      if (m.streaming && !(parsed.word ? parsed.word.means.length : m.quick && parsed.structured)) continue
       if (parsed.structured) {
         if (parsed.word) {
           return { msg: m, primaryText: pasteTerm(parsed.word), lang: parsed.word.lang, spoken: parsed.word.word }
@@ -1804,6 +1807,7 @@ function finishTurn(pid: string, target: ChatMessage, payload: StreamEventPayloa
   if (payload.text && !target.content) {
     target.content = payload.text
   }
+  if (target.quick) target.content = withTerm(target.content, target.quick, false)
   target.streaming = false
   target.activity = undefined
   target.tools = settleToolCalls(target.tools)
@@ -1909,6 +1913,15 @@ function handleStreamEvent(payload: StreamEventPayload) {
   if (payload.type === 'interrupt_resolved') {
     if (target?.approvals?.length) {
       target.approvals = target.approvals.filter((a) => a.interruptId !== payload.interruptId)
+    }
+    return
+  }
+  if (payload.type === 'word') {
+    // Not once the reply shows a translation (it is often as fast): that one stays.
+    const late = !target?.streaming || /\[\/(MEAN|ITEM|MAIN)\]/i.test(target.content)
+    if (target && !late && payload.word && payload.text && !/[[\]\n]/.test(payload.word + payload.text)) {
+      target.quick = { word: payload.word, term: payload.text, lang: payload.lang || '' }
+      if (pid === activePreset.value.id) scrollToBottom()
     }
     return
   }

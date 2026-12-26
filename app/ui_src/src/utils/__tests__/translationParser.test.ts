@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { parseTranslation, parseWord, pasteTerm, stripStreamingTags } from '../translationParser'
+import { parseTranslation, parseWord, pasteTerm, stripStreamingTags, withTerm } from '../translationParser'
 
 const WORD = `[WORD lang=en-US]arrogant[/WORD] — /ˈærəɡənt/
 [MEAN]傲慢的、自大的[/MEAN] — 形容詞
@@ -53,6 +53,50 @@ describe('word entries', () => {
     const text = stripStreamingTags(WORD)
     expect(text).not.toMatch(/\[\/?[A-Z]/)
     expect(text).toContain('同義：haughty、conceited')
+  })
+})
+
+describe('a translation shown before the reply', () => {
+  const quick = { word: 'arrogant', term: '傲慢', lang: '' }
+
+  it('stays what is read and copied while the entry arrives and after it', () => {
+    for (let end = 0; end <= WORD.length; end++) {
+      const res = parseTranslation(withTerm(WORD.slice(0, end), quick, end < WORD.length))
+      expect(res.word?.word).toBe('arrogant')
+      expect(res.notes).toBe('')
+      expect(pasteTerm(res.word!)).toBe('傲慢')
+    }
+    const done = parseWord(withTerm(WORD, quick, false))!.entry
+    expect(done.means).toEqual([{ text: '傲慢、自大的', pos: '形容詞' }])
+    expect(done.usage).not.toBe('')
+  })
+
+  it('goes with the meaning it belongs to', () => {
+    const full = '[WORD]full[/WORD]\n[MEAN]滿的、充滿的[/MEAN] — 形容詞\n[MEAN]完整的、全部的[/MEAN] — 副詞'
+    const { entry } = parseWord(withTerm(full, { word: 'full', term: '完整', lang: '' }, false))!
+    expect(entry.means).toEqual([
+      { text: '完整、全部的', pos: '副詞' },
+      { text: '滿的、充滿的', pos: '形容詞' },
+    ])
+    expect(withTerm(full, { word: 'full', term: 'Full', lang: '' }, false)).toBe(full)
+  })
+
+  it('leads the translations of a Chinese word, unless the finished list has another', () => {
+    const items = '[ITEM lang=en-US]arrogant[/ITEM] — 最常用\n[ITEM lang=en-US]haughty[/ITEM] — 正式\n'
+    const texts = (raw: string, term: string, streaming: boolean) =>
+      parseTranslation(withTerm(raw, { word: '傲慢', term, lang: 'en-US' }, streaming)).items.map((i) => i.text)
+    expect(texts('', 'haughty', true)).toEqual(['haughty'])
+    expect(texts('[ITEM lang=en-US]arro', 'haughty', true)).toEqual(['haughty'])
+    expect(texts(items.split('\n')[0] + '\n', 'haughty', true)).toEqual(['haughty', 'arrogant'])
+    expect(texts(items, 'Haughty', false)).toEqual(['haughty', 'arrogant'])
+    expect(texts(items, 'proud', false)).toEqual(['arrogant', 'haughty'])
+  })
+
+  it('leaves a sentence and an ordinary answer alone', () => {
+    const main = '[MAIN lang=zh-TW]我正在處理[/MAIN]\n'
+    expect(withTerm(main, quick, true)).toBe(main)
+    expect(withTerm('這個詞是', quick, true)).toBe('這個詞是')
+    expect(withTerm('這個詞是負面的。\n例如', quick, true)).toBe('這個詞是負面的。\n例如')
   })
 })
 

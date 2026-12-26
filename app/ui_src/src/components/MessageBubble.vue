@@ -44,7 +44,7 @@ import {
   toTsv,
 } from '../utils/replyTable'
 import { flyFromComposer, takeArrival } from '../utils/sendFlight'
-import { parseTranslation, parseWord } from '../utils/translationParser'
+import { parseTranslation, parseWord, withTerm } from '../utils/translationParser'
 import { loadingKey, playingKey, toggleSpeak } from '../utils/tts'
 import { searchActivityLabel } from '../utils/webSearch'
 import { replyParts, stepLive, type StepItem } from '../utils/replySteps'
@@ -230,8 +230,10 @@ const isTranslatePreset = computed(() => props.presetId === 'translate')
 const parsed = computed(() => {
   if (props.message.role !== 'assistant' || props.message.error) return null
   // Only a dictionary entry takes its shape while it is written: its rows fill in.
-  if (props.message.streaming && !parseWord(props.message.content)) return null
-  const res = parseTranslation(props.message.content)
+  // With its translation already there it is a card from the start.
+  const { content, quick, streaming } = props.message
+  if (streaming && !quick && !parseWord(content)) return null
+  const res = parseTranslation(streaming && quick ? withTerm(content, quick, true) : content)
   return res.structured ? res : null
 })
 

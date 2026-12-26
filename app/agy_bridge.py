@@ -572,7 +572,11 @@ INLINE_RUN = "__inline_run__"
 # usual way, the rest of its entry through this pair.
 INLINE_STANDBY_2 = "__inline_2__"
 INLINE_RUN_2 = "__inline_run_2__"
-INLINE_SESSIONS = (INLINE_STANDBY, INLINE_RUN, INLINE_STANDBY_2, INLINE_RUN_2)
+# The translation of a word asked in the main window, beside the chat's own answer
+# (FlitApp._translate_word_first). The toolbar's runs neither end it nor are ended by it.
+INLINE_RUN_CHAT = "__inline_run_chat__"
+INLINE_SESSIONS = (INLINE_STANDBY, INLINE_RUN, INLINE_STANDBY_2, INLINE_RUN_2, INLINE_RUN_CHAT)
+CHAT_RUN_PREFIX = "inline-chat-"  # its message ids
 SECOND_IDLE_S = 180.0  # the second one waits only while words are being looked up
 
 
@@ -2761,15 +2765,17 @@ class AgyBridge:
         on_delta: Callable[[str], None] | None = None,
         keep_standby: bool = True,
         images: list[dict[str, Any]] | None = None,
-        second: bool = False,
+        run_id: str = INLINE_RUN,
     ) -> None:
         """Execute a silent background AI turn for in-place text replacement without
         touching the user's visible Flit conversation history. `on_delta`
         receives streamed text chunks (agy path) as they arrive. `images` are attachments
         (a boxed part of the screen): in the message itself where the engine takes them
-        there (Claude Code answers about 1 s sooner than when it reads a file first). `second` runs beside the
-        run just started instead of taking its place, and ends with it."""
-        standby_id, run_id = (INLINE_STANDBY_2, INLINE_RUN_2) if second else (INLINE_STANDBY, INLINE_RUN)
+        there (Claude Code answers about 1 s sooner than when it reads a file first). `run_id`:
+        INLINE_RUN_2 runs beside the run just started instead of taking its place, and ends
+        with it; INLINE_RUN_CHAT has nothing to do with the toolbar's runs."""
+        standby_id = INLINE_STANDBY_2 if run_id == INLINE_RUN_2 else INLINE_STANDBY
+        of_chat = run_id == INLINE_RUN_CHAT
         pictures = list(images or [])
         prompt_text, system_prompt = whole_text(prompt_text), whole_text(system_prompt)
         served: dict[str, PresetSession] = {}
@@ -2830,7 +2836,7 @@ class AgyBridge:
             threading.Thread(target=_run_api, daemon=True, name="InlineGeminiApi").start()
             return
 
-        msg_id = f"inline-{int(time.time() * 1000)}-{secrets.token_hex(3)}"
+        msg_id = f"{CHAT_RUN_PREFIX if of_chat else 'inline-'}{int(time.time() * 1000)}-{secrets.token_hex(3)}"
 
         def _cb(resp_text: str, err: str | None) -> None:
             # The run session is single-use: discard it once the turn is over.
@@ -2842,7 +2848,7 @@ class AgyBridge:
 
         with self._lock:
             old_second = None
-            if not second:
+            if run_id == INLINE_RUN:
                 self._inline_gen += 1
                 old_second = self._sessions.pop(INLINE_RUN_2, None)
             run_gen = self._inline_gen
@@ -2893,7 +2899,7 @@ class AgyBridge:
                         session = self._start_session(run_id, model)
                         source = "cold-spawn"
                     with self._lock:
-                        if cancel_event.is_set() or self._inline_gen != run_gen:
+                        if cancel_event.is_set() or (not of_chat and self._inline_gen != run_gen):
                             stale.append(session)
                             session = None
                         else:
@@ -2973,8 +2979,9 @@ class AgyBridge:
             if expected_gen is not None and self._inline_gen != expected_gen:
                 return
             self._inline_gen += 1
-            self._inline_callbacks.clear()
-            self._inline_delta_callbacks.clear()
+            for callbacks in (self._inline_callbacks, self._inline_delta_callbacks):
+                for key in [k for k in callbacks if not k.startswith(CHAT_RUN_PREFIX)]:
+                    del callbacks[key]
             sessions = [self._sessions.pop(pid, None) for pid in (INLINE_RUN, INLINE_RUN_2)]
             codex_keys = [k for k in self._codex_procs if k.startswith("__inline_codex__")]
             codex_procs = [self._codex_procs.pop(k) for k in codex_keys]

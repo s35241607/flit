@@ -363,6 +363,13 @@ export interface HistoryRow {
   snippet: string
 }
 
+/** `lang` is set for a Chinese word: it lists translations instead of an entry. */
+export interface QuickTerm {
+  word: string
+  term: string
+  lang: string
+}
+
 export interface ChatMessage {
   id: string
   role: 'user' | 'assistant'
@@ -371,6 +378,8 @@ export interface ChatMessage {
   toolResult?: LocalToolResult
   images?: ImageAttachment[]
   streaming?: boolean
+  /** A word's translation that came before the rest of its entry. */
+  quick?: QuickTerm
   error?: boolean
   durationSeconds?: number
   totalTokens?: number
@@ -580,6 +589,8 @@ export type WindowMode = 'normal' | 'maximized' | 'fullscreen'
 export interface StreamEventPayload {
   type:
     | 'delta'
+    /** The translation of a word, there before its entry (`word`, `text`, `lang`). */
+    | 'word'
     | 'done'
     | 'error'
     | 'status'
@@ -595,6 +606,8 @@ export interface StreamEventPayload {
   presetId: string
   messageId?: string
   text?: string
+  word?: string
+  lang?: string
   error?: string
   durationSeconds?: number
   totalTokens?: number
