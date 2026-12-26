@@ -126,15 +126,15 @@ def test_a_word_is_asked_for_twice_the_translation_first() -> None:
     # Every rule more makes the model think before it answers: this one has to stay short.
     assert quick_prompt("arrogant").endswith("\narrogant") and len(quick_prompt("arrogant")) < 70
     assert "英文" in quick_prompt("傲慢") and "繁體中文" in quick_prompt("arrogant")
-    assert detail_prompt("arrogant", "傲慢的").endswith("arrogant（譯詞：傲慢的）")
-    assert "[WORD" in detail_prompt("arrogant", "傲慢的") and "[ITEM" in detail_prompt("傲慢", "arrogant")
+    assert detail_prompt("arrogant").endswith("\n\narrogant")
+    assert "[WORD" in detail_prompt("arrogant") and "[ITEM" in detail_prompt("傲慢")
     assert is_chinese("傲慢") and is_chinese("「傲慢」") and not is_chinese("取り消す") and not is_chinese("C槽 disk")
 
 
 def test_the_examples_are_in_the_format_that_is_read() -> None:
-    word = parse_word(detail_prompt("x", "y").split("\n\n")[0])
+    word = parse_word(detail_prompt("x").split("\n\n")[0])
     assert word is not None and word.word == "deadlock" and len(word.means) == 2 and word.usage and word.antonyms
-    items = parse_word(detail_prompt("傲慢", "y").split("\n\n")[0])
+    items = parse_word(detail_prompt("傲慢").split("\n\n")[0])
     assert items is not None and [i[0] for i in items.items] == ["modest", "humble"]
 
 
@@ -157,6 +157,14 @@ def test_the_entry_keeps_the_translation_already_shown() -> None:
     assert other is not None
     card = with_term(parse_word(ANSWER), other)
     assert card.means == [("自大的、傲慢的", "形容詞")] and card.synonyms == ["haughty", "conceited"]
+    full = parse_word("[WORD]full[/WORD]\n[MEAN]滿的、充滿的[/MEAN] — 形容詞\n[MEAN]完整的、全部的[/MEAN] — 形容詞")
+    term = quick_card("full", "完整")
+    assert full is not None and term is not None
+    assert [m for m, _pos in with_term(full, term).means] == ["完整、全部的", "滿的、充滿的"]
+    plane = parse_word("[WORD]take off[/WORD]\n[MEAN]離地、起飛（飛機）[/MEAN] — 動詞")
+    leaves = quick_card("take off", "起飛")
+    assert plane is not None and leaves is not None
+    assert with_term(plane, leaves).means == [("起飛、離地", "動詞")]
     echo = quick_card("arrogant", "Arrogant")
     assert echo is not None and with_term(parse_word(ANSWER), echo).paste_text == "傲慢的"
     # A sentence after all, or an answer of another kind: the translation stands.

@@ -18,6 +18,8 @@ import webview
 
 from brand import APP_VERSION
 from agy_bridge import (
+    INLINE_STANDBY,
+    INLINE_STANDBY_2,
     AgyBridge,
     fetch_available_models,
     fetch_model_quota,
@@ -1291,9 +1293,12 @@ class FlitApp:
                 break
         return str(self.settings.get("defaultModel", ""))
 
-    def prewarm_inline(self) -> None:
+    def prewarm_inline(self, word: bool = False) -> None:
+        """`word`: a word was selected, and looking one up asks two things at once."""
         if self._inline_prewarm_enabled():
-            self.bridge.prewarm("__inline__", "", self._inline_model())
+            self.bridge.prewarm(INLINE_STANDBY, "", self._inline_model())
+            if word:
+                self.bridge.prewarm(INLINE_STANDBY_2, "", self._inline_model())
 
     # What the page found about WebView2's graphics (ui_src/src/utils/gpu.ts, framePacing.ts).
     _GRAPHICS_LOG = {
@@ -2236,61 +2241,78 @@ class FlitApp:
         threading.Thread(target=self.bridge.cancel_inline, daemon=True, name="InlineCancel").start()
 
     def _look_up_word(self, name: str, text: str, model: str) -> None:
-        """A word: its translation first, as fast as the engine answers, then the rest of
-        its dictionary entry into the same card (word_card.QUICK_SYSTEM says why)."""
+        """A word: its translation and its dictionary entry, asked for at the same time.
+        The translation is there first and shown at once; the entry's rows follow into the
+        same card (word_card.QUICK_SYSTEM says why)."""
         if self._inline_cancel is not None:
             self._inline_cancel.set()
         cancel_ev = self._inline_cancel = threading.Event()
         tip = self.selection_tooltip
         tip.show_busy(name, card=True, word=True)
         t0 = time.perf_counter()
+        # Two engine threads answer: `lock` guards what both change.
+        lock = threading.Lock()
+        quick: list[Any] = []  # [card of the translation, or None when that failed]
+        entry: list[Any] = [None, False]  # its card so far, complete
+        raw: list[str] = []
+        shown = [""]
+        error = [""]
+        took = [0.0]  # until the translation was there: the time the card shows
 
-        def _ask(prompt: str, system: str, on_complete: Any, on_delta: Any = None) -> None:
+        def _show() -> None:  # under `lock`
+            card = with_term(entry[0], quick[0]) if quick and quick[0] is not None else entry[0]
+            if card is not None and not card.paste_text:
+                card = None  # only the word itself so far
+            done = bool(quick) and entry[1]
+            if done:
+                if self._inline_cancel is cancel_ev:
+                    self._inline_cancel = None  # closing the toolbar has nothing left to cancel
+                if card is None:
+                    tip.show_error(error[0] or "模型未回傳內容")
+                else:
+                    tip.show_result(name, card.paste_text, elapsed=took[0], word=card)
+            elif card is not None and quick and card.plain() != shown[0]:
+                shown[0] = card.plain()
+                tip.show_result(name, card.paste_text, streaming=True, word=card)
+
+        def _translated(answer: str, err: str | None) -> None:
+            with lock:
+                if cancel_ev.is_set():
+                    return
+                took[0] = time.perf_counter() - t0
+                log.info("word lookup: translation in %.2fs%s", took[0], " (failed)" if err else "")
+                error[0] = err or ""
+                quick.append(None if err else quick_card(text, answer))
+                _show()
+
+        def _on_delta(delta: str) -> None:
+            with lock:
+                raw.append(delta)
+                if cancel_ev.is_set() or "\n" not in delta and "]" not in delta:
+                    return  # a row counts once its closing tag is there
+                entry[0] = parse_word("".join(raw))
+                _show()
+
+        def _on_entry(answer: str, err: str | None) -> None:
+            with lock:
+                if cancel_ev.is_set():
+                    return
+                log.info("word lookup: entry in %.2fs%s", time.perf_counter() - t0, " (failed)" if err else "")
+                # Without an entry (a sentence, a failure) the translation stands.
+                entry[:] = [None if err else parse_word(answer), True]
+                error[0] = error[0] or err or ""
+                _show()
+
+        def _ask(prompt: str, system: str, on_complete: Any, on_delta: Any = None, second: bool = False) -> None:
             self.bridge.run_inline_oneshot(
                 prompt_text=prompt, system_prompt=system, model=model,
                 gemini_api_key=str(self.settings.get("geminiApiKey") or ""), cancel_event=cancel_ev,
                 on_complete=on_complete, on_delta=on_delta, keep_standby=self._inline_prewarm_enabled(),
+                second=second,
             )
 
-        def _finished() -> None:
-            if self._inline_cancel is cancel_ev:
-                self._inline_cancel = None  # closing the toolbar has nothing left to cancel
-
-        def _translated(answer: str, err: str | None) -> None:
-            if cancel_ev.is_set():
-                return
-            quick = None if err else quick_card(text, answer)
-            if quick is None:
-                _finished()
-                tip.show_error(err or "模型未回傳內容")
-                return
-            log.info("word lookup: translated in %.2fs", time.perf_counter() - t0)
-            tip.show_result(name, quick.paste_text, streaming=True, word=quick)
-            raw: list[str] = []
-            shown = [quick.plain()]
-
-            def _on_delta(delta: str) -> None:
-                raw.append(delta)
-                if cancel_ev.is_set() or "\n" not in delta and "]" not in delta:
-                    return  # a row counts once its closing tag is there
-                card = with_term(parse_word("".join(raw)), quick)
-                if card.plain() != shown[0]:
-                    shown[0] = card.plain()
-                    tip.show_result(name, card.paste_text, streaming=True, word=card)
-
-            def _on_entry(entry: str, err: str | None) -> None:
-                if cancel_ev.is_set():
-                    return
-                _finished()
-                elapsed = time.perf_counter() - t0
-                # Without an entry (a sentence, a failure) the translation stands.
-                card = with_term(None if err else parse_word(entry), quick)
-                log.info("word lookup: entry in %.2fs%s", elapsed, " (failed)" if err else "")
-                tip.show_result(name, card.paste_text, elapsed=elapsed, word=card)
-
-            _ask(detail_prompt(text, quick.paste_text), DETAIL_SYSTEM, _on_entry, _on_delta)
-
         _ask(quick_prompt(text), QUICK_SYSTEM, _translated)
+        _ask(detail_prompt(text), DETAIL_SYSTEM, _on_entry, _on_delta, second=True)
 
     def _on_tooltip_select_action(self, action_id: str, text: str) -> None:
         self._auto_selected_text = False
@@ -2796,7 +2818,7 @@ class FlitApp:
         if mode == "tooltip" and text:
             # Make sure the inline standby process is warm while the user picks an action
             # (no-op when it already is).
-            self.prewarm_inline()
+            self.prewarm_inline(word=not self._selection_in_place and looks_like_word(text))
             actions = self.settings.get("selectionActions") or []
             if self.selection_tooltip.show(text, actions, anchor, skin_id=skin, ui_zoom=zoom):
                 log.info("selection tooltip shown after %.0fms", (time.perf_counter() - t_hotkey) * 1000)

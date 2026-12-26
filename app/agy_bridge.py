@@ -568,6 +568,12 @@ class PresetSession:
 # process start-up, and the finished run is discarded.
 INLINE_STANDBY = "__inline__"
 INLINE_RUN = "__inline_run__"
+# A word asks two things at the same time (FlitApp._look_up_word): its translation goes the
+# usual way, the rest of its entry through this pair.
+INLINE_STANDBY_2 = "__inline_2__"
+INLINE_RUN_2 = "__inline_run_2__"
+INLINE_SESSIONS = (INLINE_STANDBY, INLINE_RUN, INLINE_STANDBY_2, INLINE_RUN_2)
+SECOND_IDLE_S = 180.0  # the second one waits only while words are being looked up
 
 
 def _close_pipes(proc: Any, stderr_thread: threading.Thread | None = None) -> None:
@@ -841,7 +847,7 @@ class AgyBridge:
                     # The single standby inline process is the selection-action fast
                     # path; reclaiming it would bring back the ~3.6s cold start.
                     continue
-                if sess.last_activity < cutoff:
+                if sess.last_activity < (now - SECOND_IDLE_S if pid == INLINE_STANDBY_2 else cutoff):
                     to_reap.append(self._sessions.pop(pid))
         for sess in waiting:
             self._expire_approvals(sess, now)
@@ -882,7 +888,7 @@ class AgyBridge:
 
     def _start_session(self, preset_id: str, model: str, caps: SessionCaps = NO_CAPS) -> PresetSession:
         engine, raw_model = split_engine(model)
-        if engine != ENGINE_CLAUDE_CODE or preset_id in (INLINE_STANDBY, INLINE_RUN):
+        if engine != ENGINE_CLAUDE_CODE or preset_id in INLINE_SESSIONS:
             # Selection-toolbar runs never get capabilities.
             caps = NO_CAPS
         cwd = str(get_scratch_dir())
@@ -1033,7 +1039,7 @@ class AgyBridge:
             except Exception:
                 pass
             return
-        if session.preset_id in (INLINE_STANDBY, INLINE_RUN):
+        if session.preset_id in INLINE_SESSIONS:
             return
         self._emit(
             {
@@ -1088,7 +1094,7 @@ class AgyBridge:
             except Exception:
                 pass
             return
-        if session.preset_id in (INLINE_STANDBY, INLINE_RUN):
+        if session.preset_id in INLINE_SESSIONS:
             return
         if ok:
             if text.strip():
@@ -1162,7 +1168,7 @@ class AgyBridge:
     def _emit_activity(self, session: PresetSession, activity_id: str, content: dict[str, Any]) -> None:
         """A search step of the running turn, shaped like AG-UI's ActivitySnapshot (each
         event replaces the previous state of the same activity)."""
-        if session.preset_id in (INLINE_STANDBY, INLINE_RUN) or not session.current_message_id:
+        if session.preset_id in INLINE_SESSIONS or not session.current_message_id:
             return
         self._emit(
             {
@@ -1312,7 +1318,7 @@ class AgyBridge:
         sent as snapshots: each event replaces the previous state of the same call."""
         call.pop("described", None)
         message_id = call.get("messageId") or session.current_message_id
-        if not message_id or session.preset_id in (INLINE_STANDBY, INLINE_RUN):
+        if not message_id or session.preset_id in INLINE_SESSIONS:
             return
         self._emit(
             {
@@ -1748,7 +1754,7 @@ class AgyBridge:
                 if session.engine == ENGINE_CLAUDE_CODE:
                     err_final = friendly_claude_code_error(err_final)
                 self._turn_finished(session, False, "", err_final)
-            elif is_current and session.preset_id not in (INLINE_STANDBY, INLINE_RUN):
+            elif is_current and session.preset_id not in INLINE_SESSIONS:
                 self._emit(
                     {
                         "type": "status",
@@ -2755,12 +2761,15 @@ class AgyBridge:
         on_delta: Callable[[str], None] | None = None,
         keep_standby: bool = True,
         images: list[dict[str, Any]] | None = None,
+        second: bool = False,
     ) -> None:
         """Execute a silent background AI turn for in-place text replacement without
         touching the user's visible Flit conversation history. `on_delta`
         receives streamed text chunks (agy path) as they arrive. `images` are attachments
         (a boxed part of the screen): in the message itself where the engine takes them
-        there (Claude Code answers about 1 s sooner than when it reads a file first)."""
+        there (Claude Code answers about 1 s sooner than when it reads a file first). `second` runs beside the
+        run just started instead of taking its place, and ends with it."""
+        standby_id, run_id = (INLINE_STANDBY_2, INLINE_RUN_2) if second else (INLINE_STANDBY, INLINE_RUN)
         pictures = list(images or [])
         prompt_text, system_prompt = whole_text(prompt_text), whole_text(system_prompt)
         served: dict[str, PresetSession] = {}
@@ -2832,7 +2841,10 @@ class AgyBridge:
                 on_complete(resp_text, err)
 
         with self._lock:
-            self._inline_gen += 1
+            old_second = None
+            if not second:
+                self._inline_gen += 1
+                old_second = self._sessions.pop(INLINE_RUN_2, None)
             run_gen = self._inline_gen
             self._inline_callbacks[msg_id] = _cb
             if on_delta is not None:
@@ -2841,6 +2853,9 @@ class AgyBridge:
                         on_delta(delta)
 
                 self._inline_delta_callbacks[msg_id] = _dcb
+
+        if old_second is not None:
+            self._retire_inline_run(old_second)
 
         def _dispatch_inline() -> None:
             source = "standby"
@@ -2858,9 +2873,9 @@ class AgyBridge:
                 stale.clear()
 
             try:
-                with self._preset_lock(INLINE_RUN):
+                with self._preset_lock(run_id):
                     with self._lock:
-                        standby = self._sessions.pop(INLINE_STANDBY, None)
+                        standby = self._sessions.pop(standby_id, None)
                     usable = (
                         standby is not None
                         and not standby.refused
@@ -2875,24 +2890,24 @@ class AgyBridge:
                         if standby is not None:
                             stale.append(standby)
                         # Spawn outside self._lock so chat turns stay responsive.
-                        session = self._start_session(INLINE_RUN, model)
+                        session = self._start_session(run_id, model)
                         source = "cold-spawn"
                     with self._lock:
                         if cancel_event.is_set() or self._inline_gen != run_gen:
                             stale.append(session)
                             session = None
                         else:
-                            session.preset_id = INLINE_RUN
-                            previous_run = self._sessions.get(INLINE_RUN)
+                            session.preset_id = run_id
+                            previous_run = self._sessions.get(run_id)
                             if previous_run is not None and previous_run is not session:
                                 stale.append(previous_run)
-                            self._sessions[INLINE_RUN] = session
+                            self._sessions[run_id] = session
                             served["session"] = session
                 log.info("inline dispatch: session=%s model=%s", source, model)
                 _retire_stale()
                 # Refill the standby right away so the next action is warm too.
                 if keep_standby:
-                    self.prewarm(INLINE_STANDBY, "", model)
+                    self.prewarm(standby_id, "", model)
 
                 if session is None or cancel_event.is_set():
                     with self._lock:
@@ -2943,8 +2958,8 @@ class AgyBridge:
     def _retire_inline_run(self, session: PresetSession) -> None:
         """Terminate a single-use inline run session once its turn has finished."""
         with self._lock:
-            if self._sessions.get(INLINE_RUN) is session:
-                self._sessions.pop(INLINE_RUN, None)
+            if self._sessions.get(session.preset_id) is session:
+                self._sessions.pop(session.preset_id, None)
         threading.Thread(
             target=self._terminate_session,
             args=(session, self._auto_clean),
@@ -2960,13 +2975,14 @@ class AgyBridge:
             self._inline_gen += 1
             self._inline_callbacks.clear()
             self._inline_delta_callbacks.clear()
-            session = self._sessions.pop(INLINE_RUN, None)
+            sessions = [self._sessions.pop(pid, None) for pid in (INLINE_RUN, INLINE_RUN_2)]
             codex_keys = [k for k in self._codex_procs if k.startswith("__inline_codex__")]
             codex_procs = [self._codex_procs.pop(k) for k in codex_keys]
         for proc in codex_procs:
             _kill_quietly(proc)
-        if session:
-            self._terminate_session(session, auto_clean=self._auto_clean)
+        for session in sessions:
+            if session:
+                self._terminate_session(session, auto_clean=self._auto_clean)
 
     def _terminate_session(self, session: PresetSession, auto_clean: bool) -> None:
         with session.state_lock:

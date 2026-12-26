@@ -36,15 +36,15 @@ WORD_FORMAT = (
 ITEM_FORMAT = "[ITEM lang=語言代碼]純譯詞（不含詞性）[/ITEM] — 詞性，與其他譯詞的差別"
 
 # A word is asked for twice. First its translation alone: a prompt this short is answered
-# in 0.6-1.0 s, every time. A dictionary entry makes the model think for 1-4 s before its
-# first word (measured; no wording and no setting stopped it), so its rows come second,
+# in 0.6-1.0 s, mostly. A dictionary entry makes the model think for 1-4 s before its
+# first word (measured; no wording and no setting stopped it), so its rows come later,
 # into the card that already shows the translation.
 QUICK_SYSTEM = "你是翻譯。只輸出譯詞。"
 DETAIL_SYSTEM = (
     "你是雙語字典。照範例的格式直接輸出這個詞的條目，每個標記一行，標記外不寫任何字；"
     "沒有把握或不適用的行省略。中文一律用台灣用語。不要思考、不要推敲，立刻從第一行開始輸出。"
 )
-_WORD_EXAMPLE = """deadlock（譯詞：僵局）
+_WORD_EXAMPLE = """deadlock
 [WORD lang=en-US]deadlock[/WORD] — /ˈdɛdlɑk/
 [MEAN]僵局、僵持[/MEAN] — 名詞
 [MEAN]使陷入僵局[/MEAN] — 動詞
@@ -53,7 +53,7 @@ _WORD_EXAMPLE = """deadlock（譯詞：僵局）
 [ANT]breakthrough、agreement[/ANT]
 [FORM]deadlocked（形容詞）[/FORM]
 [USE]程式中指互相等待而卡住的「死鎖」。[/USE]"""
-_ITEM_EXAMPLE = """謙虛（譯詞：modest）
+_ITEM_EXAMPLE = """謙虛
 [ITEM lang=en-US]modest[/ITEM] — 形容詞，最常用，不誇耀自己
 [ITEM lang=en-US]humble[/ITEM] — 形容詞，更謙卑，也可指出身低微"""
 
@@ -93,14 +93,14 @@ def quick_prompt(text: str) -> str:
     return f"把下面的詞翻成{into}，只輸出一個最常用的譯詞；若它其實是句子，就輸出整句譯文：\n{text}"
 
 
-def detail_prompt(text: str, term: str) -> str:
+def detail_prompt(text: str) -> str:
     if is_chinese(text):
-        ask = "列出 2～3 個最常用的英文譯詞，第一個用上面的譯詞。"
+        ask = "列出 2～3 個最常用的英文譯詞，最常用的放第一個。"
         example = _ITEM_EXAMPLE
     else:
-        ask = "音標欄：英文用 IPA，日文用假名。第一個意思以上面的譯詞開頭；同義、反義、詞形各最多 4 個；詞性最多三個字。"
+        ask = "音標欄：英文用 IPA，日文用假名。最常用的意思放第一個；同義、反義、詞形各最多 4 個；詞性最多三個字。"
         example = _WORD_EXAMPLE
-    return f"範例：\n{example}\n\n{ask}若它其實是句子，只輸出 [NONE]。\n\n{text}（譯詞：{term}）"
+    return f"範例：\n{example}\n\n{ask}若它其實是句子，只輸出 [NONE]。\n\n{text}"
 
 
 @dataclass
@@ -173,11 +173,16 @@ def with_term(card: WordCard | None, quick: WordCard) -> WordCard:
         return replace(card, means=quick.means)
     if term.lower() == card.word.lower():
         return card  # the quick answer only repeated the word: the entry knows better
-    first, pos = card.means[0]
-    if card.paste_text != term:
-        others = [w.strip() for w in _LIST.split(first) if w.strip() and w.strip() != term]
-        first = "、".join([term, *others])
-    return replace(card, means=[(first, pos), *card.means[1:]])
+    # The meaning the translation belongs to comes first, and begins with it: 傲慢 and
+    # 傲慢的 are the same word.
+    def same(word: str) -> bool:
+        return re.sub(r"[（(].*", "", word).strip().rstrip("的地") == term.rstrip("的地")
+
+    rows = [([w.strip() for w in _LIST.split(m) if w.strip()], pos) for m, pos in card.means]
+    at = next((i for i, (words, _pos) in enumerate(rows) if any(map(same, words))), 0)
+    words, pos = rows[at]
+    first = "、".join([term, *(w for w in words if not same(w))])
+    return replace(card, means=[(first, pos), *(m for i, m in enumerate(card.means) if i != at)])
 
 
 def _words(text: str) -> list[str]:

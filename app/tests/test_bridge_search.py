@@ -7,12 +7,13 @@ import io
 import json
 import logging
 import threading
+import time
 from typing import Any
 
 import pytest
 
 import agy_bridge
-from agy_bridge import INLINE_RUN, AgyBridge, PresetSession
+from agy_bridge import INLINE_RUN, INLINE_RUN_2, INLINE_STANDBY_2, AgyBridge, PresetSession
 from engines import ENGINE_CLAUDE_CODE, NO_CAPS, SessionCaps
 
 SEARCH = SessionCaps(web_search=True)
@@ -183,6 +184,56 @@ def test_a_reply_without_tools_keeps_the_cli_result(bridge: AgyBridge) -> None:
     bridge._handle_claude_code_event(s, _text("嗨"))
     bridge._handle_claude_code_event(s, _result("嗨！"))
     assert bridge.events[-1]["text"] == "嗨！"  # type: ignore[attr-defined]
+
+
+def test_a_second_toolbar_run_goes_beside_the_first(bridge: AgyBridge, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A word's translation and its entry are asked for together; a new run ends both."""
+    ended: list[Any] = []
+    monkeypatch.setattr(bridge, "_start_session", lambda pid, _m, *_c: PresetSession(
+        preset_id=pid, model=MODEL, proc=_FakeProc(), engine=ENGINE_CLAUDE_CODE  # type: ignore[arg-type]
+    ))
+    monkeypatch.setattr(bridge, "_write_user", lambda *_a: None)
+    monkeypatch.setattr(bridge, "_terminate_session", lambda s, auto_clean=False: ended.append(s))
+
+    def until(ready: Any) -> None:
+        end = time.monotonic() + 5
+        while not ready() and time.monotonic() < end:
+            time.sleep(0.005)
+        assert ready()
+
+    got: list[str] = []
+
+    def run(name: str, second: bool = False) -> None:
+        bridge.run_inline_oneshot(
+            name, "", MODEL, "", threading.Event(), lambda t, _e: got.append(f"{name}:{t}"),
+            keep_standby=False, second=second,
+        )
+
+    def busy(pid: str) -> bool:
+        return pid in bridge._sessions and bridge._sessions[pid].busy
+
+    run("term")
+    run("entry", second=True)
+    until(lambda: busy(INLINE_RUN) and busy(INLINE_RUN_2))
+    first, second = bridge._sessions[INLINE_RUN], bridge._sessions[INLINE_RUN_2]
+    bridge._handle_claude_code_event(first, _result("滿的"))
+    until(lambda: first in ended)
+    assert got == ["term:滿的"] and bridge._sessions[INLINE_RUN_2] is second and second not in ended
+    run("next")
+    until(lambda: second in ended and busy(INLINE_RUN))
+    run("more", second=True)
+    until(lambda: busy(INLINE_RUN_2))
+    both = [bridge._sessions[INLINE_RUN], bridge._sessions[INLINE_RUN_2]]
+    bridge.cancel_inline()
+    assert all(s in ended for s in both) and INLINE_RUN_2 not in bridge._sessions
+
+
+def test_the_second_standby_goes_first(bridge: AgyBridge) -> None:
+    waiting = _session(bridge, preset_id=INLINE_STANDBY_2, busy=False)
+    bridge._reap_once(waiting.last_activity + agy_bridge.SECOND_IDLE_S - 1)
+    assert INLINE_STANDBY_2 in bridge._sessions
+    bridge._reap_once(waiting.last_activity + agy_bridge.SECOND_IDLE_S + 1)
+    assert INLINE_STANDBY_2 not in bridge._sessions
 
 
 def test_selection_toolbar_sessions_send_no_activity(bridge: AgyBridge) -> None:
