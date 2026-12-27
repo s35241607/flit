@@ -1,4 +1,8 @@
-# Flit's Python dependencies (install.ps1 installs these into app\.venv with uv).
+# What Flit needs, as version ranges. install.ps1 and deploy-local.ps1 do not read this file:
+# they install requirements-lock.txt, the exact versions with their SHA-256 hashes.
+# After a change here, or to take newer versions (add --upgrade), write the lock again from
+# app\ and commit both files:
+#   uv pip compile requirements.txt --python-version 3.12 --python-platform windows --generate-hashes -o requirements-lock.txt
 # Lower bounds are the versions Flit is tested with; the upper bounds keep a major
 # release from changing behaviour under an installed copy.
 pywebview>=6.2.1,<7

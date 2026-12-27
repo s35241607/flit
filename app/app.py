@@ -464,8 +464,11 @@ class JsApi:
     def stop_generation(self, preset_id: str) -> dict[str, Any]:
         return self._app.stop_generation(preset_id)
 
-    def clear_session(self, preset_id: str) -> dict[str, Any]:
-        return self._app.clear_session(preset_id)
+    def clear_session(self, preset_id: str, undo_id: str = "") -> dict[str, Any]:
+        return self._app.clear_session(str(preset_id or ""), str(undo_id or ""))
+
+    def undo_clear(self, preset_id: str, undo_id: str) -> dict[str, Any]:
+        return self._app.undo_clear(str(preset_id or ""), str(undo_id or ""))
 
     def switch_model(self, preset_id: str, model_override: str = "") -> dict[str, Any]:
         return self._app.switch_model(str(preset_id or ""), str(model_override or ""))
@@ -1527,12 +1530,18 @@ class FlitApp:
         self.bridge.stop_generation(preset_id, auto_clean=auto_clean)
         return {"ok": True}
 
-    def clear_session(self, preset_id: str) -> dict[str, Any]:
+    def clear_session(self, preset_id: str, undo_id: str = "") -> dict[str, Any]:
         self._notices.turn_stopped(preset_id)
         auto_clean = bool(self.settings.get("autoCleanConversations", True))
-        self.bridge.clear_session(preset_id, auto_clean=auto_clean)
+        self.bridge.clear_session(preset_id, auto_clean=auto_clean, undo_id=undo_id)
         self.prewarm_preset(preset_id, self._model_overrides.get(preset_id, ""))
         return {"ok": True}
+
+    def undo_clear(self, preset_id: str, undo_id: str) -> dict[str, Any]:
+        """復原 after 清空: the engines know the conversation again (from memory only)."""
+        restored = self.bridge.undo_clear(preset_id, undo_id)
+        log.info("clear undone: %s", restored)
+        return {"ok": restored}
 
     def switch_model(self, preset_id: str, model_override: str = "") -> dict[str, Any]:
         """Switch a preset's model without clearing its conversation history/transcript."""
@@ -2479,16 +2488,18 @@ class FlitApp:
                     f"{first:.2f}s" if first is not None else "n/a",
                     elapsed,
                 )
-                if err:  # logged by the bridge
+                if err and not resp_text:  # logged by the bridge
                     self.selection_tooltip.show_error(err)
                     return
-                cleaned = clean_result(resp_text)
+                # An answer cut short leaves its tag or fence open.
+                cleaned = preview_result(resp_text) if err else clean_result(resp_text)
                 if not cleaned:
                     self.selection_tooltip.show_error("模型未回傳可替換的文字")
                     return
-                if not in_place:
+                if not in_place or err:
+                    # Cut short (err): shown with the reason, never put over the user's text.
                     log.info("inline result [%s] shown in tooltip (chars=%d)", action_name, len(cleaned))
-                    self.selection_tooltip.show_result(action_name, cleaned, elapsed=elapsed)
+                    self.selection_tooltip.show_result(action_name, cleaned, elapsed=elapsed, note=err or "")
                     return
                 if target_hwnd and input_blocked(target_hwnd):
                     copy_to_clipboard(cleaned, private=True)
@@ -2729,12 +2740,13 @@ class FlitApp:
                 self._inline_cancel = None
             elapsed = time.perf_counter() - t0
             log.info("screen capture: %s answered in %.2fs%s", action_id, elapsed, " (failed)" if err else "")
-            result, original = split_picture_answer(answer, done=True)
-            if err or not result:
+            # An answer cut short (text and err) leaves its tag open, like one still coming.
+            result, original = split_picture_answer(answer, done=not err)
+            if not result:
                 self.selection_tooltip.show_error(err or "模型沒有回傳內容")
                 return
             _original(original)
-            self.selection_tooltip.show_result(name, result, elapsed=elapsed)
+            self.selection_tooltip.show_result(name, result, elapsed=elapsed, note=err or "")
 
         def _run() -> None:
             url = encode_image(part.picture)

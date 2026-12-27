@@ -143,7 +143,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 
 安裝程式會：
 
-1. 把 `app\` 複製到 `%LOCALAPPDATA%\Programs\Flit\app`，用 `uv` 建立 Python 環境並安裝相依套件。
+1. 把 `app\` 複製到 `%LOCALAPPDATA%\Programs\Flit\app`，用 `uv` 建立 Python 環境並安裝相依套件（固定版本，並核對 SHA-256）。
 2. 從舊版 Antigravity Quick Chat 搬移設定、對話紀錄與擴充外掛（有的話）。
 3. 建立開始選單捷徑「Flit」、開啟開機自動啟動，然後啟動 Flit。
 4. 列出偵測到的 AI 引擎；一個都沒有時會提醒你。
@@ -228,6 +228,7 @@ powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\Programs\Flit\uninst
 | `Ctrl + Shift + V` | 把最新回覆貼回剛才的視窗 |
 | `Ctrl + Shift + R` | 朗讀 / 停止朗讀最新回覆 |
 | `Ctrl + L` 或 `/clear` | 清空目前分頁的對話 |
+| `Ctrl + Z` | 復原剛清空的對話、草稿與附件（10 秒內，輸入框是空的時候；也可以按提示上的「復原」） |
 | `Ctrl + H` | 開關對話紀錄 |
 | `Alt + ←` / `→` | 移動表格欄位（表頭聚焦時） |
 | `/export` | 把目前分頁的對話存成 Markdown 檔 |
@@ -324,6 +325,7 @@ flit/
     ├── speech_player.py          # 動作列的語音播放
     ├── selection_tooltip.py      # 原生 WinForms 反白浮動動作列
     ├── inline_text.py            # 動作列結果的文字整理
+    ├── cut_short.py              # 哪些 API 停止原因代表回覆不完整
     ├── word_card.py              # 單字字典卡：給模型的格式與解析
     ├── notices.py                # 完成通知的判斷
     ├── window_switcher.py        # Alt+W 視窗清單、圖示快取與切換

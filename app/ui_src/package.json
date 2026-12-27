@@ -20,7 +20,7 @@
     "typescript": "^5.7.2",
     "vite": "^6.0.6",
     "vite-plugin-singlefile": "^2.0.3",
-    "vitest": "^3",
+    "vitest": "^4.1.12",
     "vue-tsc": "^3.4.1"
   }
 }

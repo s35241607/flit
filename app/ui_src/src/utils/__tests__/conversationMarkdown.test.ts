@@ -44,3 +44,11 @@ describe('an exported answer', () => {
     expect(exportFileName('a\ud83d')).not.toMatch(/[\ud800-\udfff]/)
   })
 })
+
+describe('a reply the API cut short', () => {
+  it('says so in the export', () => {
+    const md = conversationToMarkdown('t', [{ user: 'q', assistant: '一半', incomplete: 'length' }])
+    expect(md).toContain('一半\n\n_（回覆不完整：已達單次回覆的長度上限。')
+    expect(conversationToMarkdown('t', [{ user: 'q', assistant: '全部' }])).not.toContain('不完整')
+  })
+})

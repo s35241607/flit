@@ -131,6 +131,8 @@
      they are deleted when its answer is complete; otherwise with the engine's process: after an answer about a
      boxed picture in the card, on `/clear`, a model change, an idle timeout or shutdown. What a crash leaves behind is deleted
      once it is over a day old.
+   - A conversation cleared with `Ctrl + L` or `/clear` can be undone for 10 seconds. What that needs stays in memory for
+     less than a minute and is never written to disk; permissions given in 操作電腦 do not come back with it.
    - Temporary `agy` CLI sessions are automatically cleaned with `agy conversations clean --yes <id>` when cleared or reclaimed after idle timeout.
 
 11. **Installation**

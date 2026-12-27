@@ -2135,6 +2135,7 @@ class FloatingSelectionTooltip:
         # A run just finished: {"t0": when}; the beam's finish plays until done_duration.
         self._done: dict[str, float] | None = None
         self._result_elapsed: float | None = None
+        self._result_note: str = ""  # why the answer on the card is not whole
         # Coalesced partial answers (show_result): the newest one, and whether a flush
         # is already queued on the UI thread.
         self._stream_lock = threading.Lock()
@@ -2454,12 +2455,13 @@ class FloatingSelectionTooltip:
 
     def show_result(
         self, title: str, result: str, streaming: bool = False, elapsed: float | None = None,
-        word: WordCard | None = None,
+        word: WordCard | None = None, note: str = "",
     ) -> None:
         """Show an AI result (e.g. translation of read-only text) inside the tooltip,
         with Copy / Paste / Close in the header and Retry / Switch action / Original /
         Continue in the footer, instead of replacing the selection. ``streaming`` marks
-        a partial answer that is still being written.
+        a partial answer that is still being written. ``note`` stands beside the title in
+        place of the time: the answer was cut short, and why.
 
         Partial answers are coalesced: at most one waits for the UI thread and it
         renders the newest text. Each render measures and lays out the whole answer, so
@@ -2476,10 +2478,12 @@ class FloatingSelectionTooltip:
                     self._stream_next = None
             return
         self._drop_pending_stream()  # the final answer replaces a partial still waiting
-        self._post(
-            lambda: self._show_result_on_ui_thread(title, result, False, elapsed, word=word),
-            "show_result",
-        )
+
+        def _ui_result() -> None:
+            self._result_note = note
+            self._show_result_on_ui_thread(title, result, False, elapsed, word=word)
+
+        self._post(_ui_result, "show_result")
 
     def _drop_pending_stream(self) -> None:
         with self._stream_lock:
@@ -4366,6 +4370,8 @@ class FloatingSelectionTooltip:
             if self._word is not None:
                 return "補上例句與用法" + "." * (int(now / 0.4) % 3 + 1)
             return ("思考中" if self._pending else "回覆中") + "." * (int(now / 0.4) % 3 + 1)
+        if self._result_note:
+            return self._result_note
         if self._result_elapsed is not None:
             said = f"{self._result_elapsed:.1f}s"
             if self._word is not None:  # no dictionary was opened: say who wrote it
@@ -4539,6 +4545,8 @@ class FloatingSelectionTooltip:
         snapshot = None if slides else self._snapshot_for(view)  # before anything changes
         old_progress = self._needs_progress()
         streaming = streaming or pending
+        if streaming or word is not None:
+            self._result_note = ""  # another answer than the one it was about
         if view != self._view or self._mode != "result":
             self._hover_t = {}  # new buttons; a streamed re-layout keeps its hover fade
             self._press = None
@@ -5164,7 +5172,8 @@ class FloatingSelectionTooltip:
                     suffix = self._result_suffix(now, max(1, sw))
                 if suffix:
                     if sw > 4:
-                        texts.append(("label", suffix, sx, int(ry), sx + sw, int(ry + rh), c_muted,
+                        texts.append(("label", suffix, sx, int(ry), sx + sw, int(ry + rh),
+                                      rgb["warning"] if mode == "result" and self._result_note else c_muted,
                                       DT_LABEL | DT_END_ELLIPSIS, None))
                 continue
 

@@ -129,6 +129,12 @@ How to check: at full motion, press each control and sample `getBoundingClientRe
 - The text lines up over the `＋` (`6px` in). An empty box is one line: a placeholder longer than the box is cut, never wrapped into a scrolled second line. Typed text grows the box to `136px`, then scrolls; the tool row stays under it.
 - In a narrow window the model name shortens first (the gap before send gives way to it), and the work-folder button drops its name below `450px` (icon and arrow stay).
 
+### Undoing 清空
+- Clearing never asks first. Instead the toast that says `已清空「閒聊」` carries one button, `復原`, for `10` seconds (`useClearUndo.ts`); its key, `Ctrl + Z`, is in its hint. It brings back the conversation, the draft, its attachments and the quote. Text typed since stays, after the draft. Nothing to bring back: the plain toast.
+- `Ctrl + Z` does this only while the composer is empty; with text in it, it undoes typing as anywhere.
+- It belongs to the preset that was cleared and is shown only there. It ends when that preset gets a new message or another conversation. Clearing the empty chat once more keeps it. Another toast covers it for its own time; Settings, the help and the lightbox hide it.
+- What it needs is in memory only, never on disk: with 保存對話 off the user wants nothing kept.
+
 ### Quoted Follow-ups (引用追問)
 - Text selected in one reply shows one pill (`引用追問`) at the end of the selection once the pointer or `Shift` is up; it goes away with the selection, on scroll and on resize. Text selected across replies, or in the user's own messages, shows nothing. `Ctrl+Shift+Q` does the same from the keyboard.
 - The passage then sits above the composer as a `qc-quote` (accent rule, two lines) until the message is sent; `×`, `Esc` or clearing the conversation drops it. It belongs to the preset it was picked in. The sent bubble shows it above the question (four lines), and editing that message brings it back.
@@ -145,6 +151,10 @@ How to check: at full motion, press each control and sample `getBoundingClientRe
 - Open, a group is a thread: one `26px` row per step, a `20px` round icon on a line that joins them, what kind of step, the query or the command / path (mono) cut with an ellipsis, and a status word coloured by outcome (accent with a spinner while running, `--warning` waiting, `--danger` failed or blocked, muted otherwise). The row's title has the full text and, for a blocked one, why. More than six rows fold to the newest six behind `還有 N 個步驟`.
 - A search that found links opens them under its row: the site (`example.com`), then the title, one line each, opened through `open_url`. The links and titles are the search service's text, shown as plain text, http(s) only and at most ten (`engines.web_search_links`).
 - A failed reply shows its steps above the error. A conversation reopened from 對話紀錄 has no step places: its tool calls come first, its searches are not kept.
+
+### Replies Cut Short
+- A reply the API ended early (length limit, conversation too long, safety filter, connection) keeps what arrived, with one line under it in `--warning`: an alert icon and `回覆不完整：` plus why and what helps (`utils/incomplete.ts`). No box: the red box means there is no reply. It is there again when the conversation is reopened, and in the export.
+- The toolbar's result card says `結果不完整：` and why beside its title, in the warning colour, where the time stands otherwise. An in-place action then shows this card instead of replacing the text; 貼回 is the user's choice.
 
 ### Reply Tables
 - A finished GFM table in a reply is a tool, not just text (`utils/replyTable.ts`, rendered by `utils/markdown.ts`): a frame like a code block's (`9px`, `--border-subtle`, the cells' outer borders hidden into it) with a bar on top. On the bar's right 複製 (tab-separated: pasted into Excel or a sheet it fills cells), `MD` (a Markdown table) and `CSV` (a file through the native save dialog, UTF-8 with a BOM so Excel reads Chinese). Every copy is of the rows and columns as shown: filtered out rows are left out, sorted rows and moved columns in their order.
@@ -285,7 +295,7 @@ How to check: at full motion, press each control and sample `getBoundingClientRe
   - `1–9`: Execute selection action immediately (both in floating tooltip and in-window bar when composer is empty). With the floating action bar in front, the selection hotkey again (`Alt+E`, `E`) runs the first action, as `1` does; past the action bar it does nothing, and never copies from the toolbar itself.
   - `Ctrl + 1..9`: Switch presets (the rail's buttons, top to bottom)
   - `Ctrl + + / - / 0` & `Ctrl + Wheel`: Zoom in/out/reset
-  - `Ctrl + Shift + Q`: Quote the text selected in a reply · `Ctrl + Shift + C`: Copy latest reply · `Ctrl + Shift + V`: Paste back to previous window · `Ctrl + Shift + R`: Speak latest reply · `Ctrl + L`: Clear session
+  - `Ctrl + Shift + Q`: Quote the text selected in a reply · `Ctrl + Shift + C`: Copy latest reply · `Ctrl + Shift + V`: Paste back to previous window · `Ctrl + Shift + R`: Speak latest reply · `Ctrl + L`: Clear session · `Ctrl + Z` (empty composer, within 10 s): undo that
   - `Ctrl + Shift + S` / `Ctrl + Shift + D`: Turn the active preset's 網路搜尋 / 操作電腦 on or off (the composer's globe and laptop buttons; a model that cannot use it gets a toast saying why)
   - `Ctrl + Shift + Y` / `Ctrl + Shift + N`: Allow / decline the oldest approval card of the conversation (操作電腦)
 

@@ -48,6 +48,7 @@ from engines import (
 import job_guard
 import model_store
 import tool_policy
+from cut_short import CUT_KINDS, claude_cut, cut_note, gemini_cut
 from storage import get_scratch_dir, whole_text
 
 log = logging.getLogger("flit")
@@ -580,6 +581,10 @@ INLINE_RUN_2 = "__inline_run_2__"
 # The translation of a word asked in the main window, beside the chat's own answer
 # (FlitApp._translate_word_first). The toolbar's runs neither end it nor are ended by it.
 INLINE_RUN_CHAT = "__inline_run_chat__"
+# A cleared conversation can be put back for this long (undo_clear). The page offers it for
+# UNDO_CLEAR_MS (useClearUndo.ts), which must be shorter. Kept in memory only, never on disk:
+# with 保存對話 off the user wants nothing kept.
+CLEARED_KEEP_S = 30.0
 INLINE_SESSIONS = (INLINE_STANDBY, INLINE_RUN, INLINE_STANDBY_2, INLINE_RUN_2, INLINE_RUN_CHAT)
 CHAT_RUN_PREFIX = "inline-chat-"  # its message ids
 SECOND_IDLE_S = 180.0  # the second one waits only while words are being looked up
@@ -692,8 +697,9 @@ class TurnLog:
             )
         if kind == "done":
             log.info(
-                "chat turn ok [%s]: first_token=%s done=%s chars=%d%s",
+                "chat turn ok [%s]: first_token=%s done=%s chars=%d%s%s",
                 model, first, took, len(str(event.get("text") or "")), searches,
+                f" incomplete={event['incomplete']}" if event.get("incomplete") else "",
             )
         else:
             error = str(event.get("error") or "")
@@ -719,6 +725,21 @@ class TurnLog:
             del self._stopped[: -self.MAX_OPEN]
         for turn in turns:
             log.info("chat turn stopped by user [%s] after %.2fs", turn["model"], time.perf_counter() - turn["t0"])
+
+
+@dataclass
+class ClearedConversation:
+    """What the engines knew of a conversation that was just cleared (AgyBridge.undo_clear)."""
+
+    preset_id: str
+    undo_id: str
+    at: float
+    transcript: list[tuple[str, str]] | None
+    transcript_engine: str | None
+    last_engine: str | None
+    gemini: list[dict[str, Any]] | None
+    claude: list[dict[str, Any]] | None
+    codex: list[tuple[str, str]] | None
 
 
 class AgyBridge:
@@ -766,6 +787,8 @@ class AgyBridge:
         # (waiting for it to start) compares the count it was sent at: the process now
         # starts outside self._lock, so stop_generation finds no session to end then.
         self._stop_marks: dict[str, int] = {}
+        # The conversation cleared last, for undo_clear (one at a time).
+        self._cleared: ClearedConversation | None = None
         # Computer access: what the user allowed for the rest of a conversation
         # (tool_policy.remember_key values; memory only, cleared with the conversation),
         # kept with the powers and folder they were given for: a session started with
@@ -840,6 +863,8 @@ class AgyBridge:
         stalled: list[PresetSession] = []
         waiting: list[PresetSession] = []
         with self._lock:
+            if self._cleared is not None and now - self._cleared.at > CLEARED_KEEP_S:
+                self._cleared = None
             for pid, sess in list(self._sessions.items()):
                 if sess.busy:
                     if sess.approvals:
@@ -2070,6 +2095,7 @@ class AgyBridge:
             acc = []
             total_tokens: int | None = None
             block_reason = ""
+            finish_reason = ""
             try:
                 with urllib.request.urlopen(req, timeout=45) as resp:
                     with self._lock:
@@ -2099,9 +2125,7 @@ class AgyBridge:
                         candidates = chunk.get("candidates") or []
                         if not candidates:
                             continue
-                        finish_reason = str(candidates[0].get("finishReason") or "")
-                        if finish_reason in ("SAFETY", "RECITATION", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII"):
-                            block_reason = finish_reason
+                        finish_reason = str(candidates[0].get("finishReason") or "") or finish_reason
                         parts = (candidates[0].get("content") or {}).get("parts") or []
                         for part in parts:
                             if part.get("thought") is True:
@@ -2120,13 +2144,15 @@ class AgyBridge:
                 if cancel_ev.is_set():
                     return
                 full_text = "".join(acc)
-                if not full_text and block_reason:
+                incomplete = gemini_cut(finish_reason, block_reason)
+                if not full_text and incomplete:
+                    code = block_reason or finish_reason
                     self._emit(
                         {
                             "type": "error",
                             "presetId": preset_id,
                             "messageId": message_id,
-                            "error": f"Gemini API 未回傳內容（原因：{block_reason}）。",
+                            "error": f"Gemini API 未回傳內容（原因：{CUT_KINDS[incomplete]}{f'，{code}' if code else ''}）。",
                         }
                     )
                     return
@@ -2144,6 +2170,7 @@ class AgyBridge:
                         "text": full_text,
                         "durationSeconds": round(time.perf_counter() - t0, 2),
                         "totalTokens": total_tokens,
+                        "incomplete": incomplete,
                     }
                 )
             except urllib.error.HTTPError as err:
@@ -2192,7 +2219,7 @@ class AgyBridge:
         user_content: list[dict[str, Any]],
         cancel_ev: threading.Event,
         on_delta: Callable[[str], None],
-        on_done: Callable[[str, float, Any], None],
+        on_done: Callable[[str, float, Any, str], None],
         on_error: Callable[[str], None],
         preset_id: str = "",
     ) -> None:
@@ -2297,6 +2324,11 @@ class AgyBridge:
             on_error(f"模型拒絕回答這個請求{f'（{category}）' if category else ''}。")
             return
         text = "".join(getattr(b, "text", "") for b in final.content if getattr(b, "type", "") == "text")
+        incomplete = claude_cut(final.stop_reason)
+        if incomplete and not text.strip():
+            # Cut before its first word (still thinking): nothing to show or to go on from.
+            on_error(f"Claude API 未回傳內容（原因：{CUT_KINDS[incomplete]}）。")
+            return
         # Keep the assistant turn exactly as returned (thinking / fallback blocks included).
         with self._history_lock:
             history.append(user_turn)
@@ -2311,7 +2343,7 @@ class AgyBridge:
                 int(getattr(usage, k, 0) or 0)
                 for k in ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
             )
-        on_done(text, round(time.perf_counter() - t0, 2), tokens)
+        on_done(text, round(time.perf_counter() - t0, 2), tokens, incomplete)
 
     def _run_codex(
         self,
@@ -2445,7 +2477,7 @@ class AgyBridge:
         def on_delta(delta: str) -> None:
             self._emit({"type": "delta", "presetId": preset_id, "messageId": message_id, "text": delta})
 
-        def on_done(text: str, elapsed: float, tokens: Any) -> None:
+        def on_done(text: str, elapsed: float, tokens: Any, incomplete: str = "") -> None:
             if on_success is not None:
                 on_success(text)
             self._emit(
@@ -2456,6 +2488,7 @@ class AgyBridge:
                     "text": text,
                     "durationSeconds": elapsed,
                     "totalTokens": tokens,
+                    "incomplete": incomplete,
                 }
             )
 
@@ -2591,9 +2624,13 @@ class AgyBridge:
             if on_delta is not None and not cancel_event.is_set():
                 on_delta(d)
 
-        def _done(text: str, _elapsed: float, _tokens: Any) -> None:
-            if not cancel_event.is_set():
-                on_complete(text.strip(), None if text.strip() else "模型未回傳文字")
+        def _done(text: str, _elapsed: float, _tokens: Any, incomplete: str = "") -> None:
+            if cancel_event.is_set():
+                return
+            if not text.strip():
+                on_complete("", "模型未回傳文字")
+            else:
+                on_complete(text.strip(), cut_note(incomplete) if incomplete else None)
 
         def _error(msg: str) -> None:
             if not cancel_event.is_set():
@@ -2646,6 +2683,8 @@ class AgyBridge:
             return
         with self._lock:
             self._last_engine[preset_id] = engine
+            if self._cleared is not None and self._cleared.preset_id == preset_id:
+                self._cleared = None  # a new conversation has begun in its place
         if engine == ENGINE_CLAUDE_API:
             self._send_via_claude_api(preset_id, message_id, text, system_prompt, model, img_list)
             return
@@ -2818,7 +2857,9 @@ class AgyBridge:
         touching the user's visible Flit conversation history. `on_delta`
         receives streamed text chunks (agy path) as they arrive. `images` are attachments
         (a boxed part of the screen): in the message itself where the engine takes them
-        there (Claude Code answers about 1 s sooner than when it reads a file first). `run_id`:
+        there (Claude Code answers about 1 s sooner than when it reads a file first).
+        `on_complete` gets (text, None), ("", error), or a text and an error together: an
+        answer the API cut short, which must never replace the user's text. `run_id`:
         INLINE_RUN_2 runs beside the run just started instead of taking its place, and ends
         with it; INLINE_RUN_CHAT has nothing to do with the toolbar's runs."""
         standby_id = INLINE_STANDBY_2 if run_id == INLINE_RUN_2 else INLINE_STANDBY
@@ -2874,8 +2915,16 @@ class AgyBridge:
                         cands = data.get("candidates") or []
                         parts = ((cands[0].get("content") or {}).get("parts") or []) if cands else []
                         text_out = "".join(str(p.get("text") or "") for p in parts).strip()
+                        incomplete = gemini_cut(
+                            cands[0].get("finishReason") if cands else "",
+                            (data.get("promptFeedback") or {}).get("blockReason"),
+                        )
                         if not cancel_event.is_set():
-                            on_complete(text_out, None if text_out else "模型未回傳文字")
+                            if not text_out:
+                                why = f"（原因：{CUT_KINDS[incomplete]}）" if incomplete else ""
+                                on_complete("", f"模型未回傳文字{why}")
+                            else:
+                                on_complete(text_out, cut_note(incomplete) if incomplete else None)
                 except Exception as exc:
                     if not cancel_event.is_set():
                         on_complete("", f"API 連線失敗：{exc}")
@@ -3118,19 +3167,58 @@ class AgyBridge:
         if stale is not None:
             self._terminate_session(stale, auto_clean=auto_clean)
 
-    def clear_session(self, preset_id: str, auto_clean: bool = True) -> None:
+    def clear_session(self, preset_id: str, auto_clean: bool = True, undo_id: str = "") -> None:
+        """Forget the preset's conversation. With an `undo_id`, what every engine knew of it
+        is kept in memory for CLEARED_KEEP_S, so undo_clear can put it back; the same id
+        again (an empty chat cleared once more) keeps the one already there for longer."""
         # Stop running streams FIRST so a racing _turn_finished cannot repopulate
         # _transcripts or histories after they are cleared.
         self.stop_generation(preset_id, auto_clean=auto_clean)
         with self._history_lock:
-            self._api_histories.pop(preset_id, None)
-            self._claude_histories.pop(preset_id, None)
-            self._codex_histories.pop(preset_id, None)
+            gemini = self._api_histories.pop(preset_id, None)
+            claude = self._claude_histories.pop(preset_id, None)
+            codex = self._codex_histories.pop(preset_id, None)
         with self._lock:
-            self._transcripts.pop(preset_id, None)
-            self._transcript_engine.pop(preset_id, None)
-            self._last_engine.pop(preset_id, None)
-            self._grants.pop(preset_id, None)
+            transcript = self._transcripts.pop(preset_id, None)
+            transcript_engine = self._transcript_engine.pop(preset_id, None)
+            last_engine = self._last_engine.pop(preset_id, None)
+            self._grants.pop(preset_id, None)  # (what was allowed does not come back)
+            if not undo_id:
+                return
+            now = time.monotonic()
+            kept = self._cleared
+            if kept is not None and (kept.preset_id, kept.undo_id) == (preset_id, undo_id):
+                kept.at = now
+                return
+            self._cleared = ClearedConversation(
+                preset_id, undo_id, now, transcript, transcript_engine, last_engine, gemini, claude, codex
+            )
+
+    def undo_clear(self, preset_id: str, undo_id: str) -> bool:
+        """Put back the conversation clear_session kept under `undo_id`, in every engine's
+        history. False when it is gone, or when the preset has gone on without it. A CLI
+        engine reads it from the transcript: its new process has been sent nothing yet."""
+        with self._lock:
+            kept = self._cleared
+            if kept is None or (kept.preset_id, kept.undo_id) != (preset_id, undo_id):
+                return False
+            self._cleared = None
+            if time.monotonic() - kept.at > CLEARED_KEEP_S or self._transcripts.get(preset_id):
+                return False
+            if kept.transcript:
+                self._transcripts[preset_id] = kept.transcript
+            if kept.transcript_engine is not None:
+                self._transcript_engine[preset_id] = kept.transcript_engine
+            if kept.last_engine is not None:
+                self._last_engine[preset_id] = kept.last_engine
+        with self._history_lock:
+            if kept.gemini:
+                self._api_histories[preset_id] = kept.gemini
+            if kept.claude:
+                self._claude_histories[preset_id] = kept.claude
+            if kept.codex:
+                self._codex_histories[preset_id] = kept.codex
+        return True
 
     def last_user_text(self, preset_id: str) -> str:
         with self._lock:
@@ -3200,6 +3288,7 @@ class AgyBridge:
                 ev.set()
             closers = list(self._api_closers.values())
             self._api_closers.clear()
+            self._cleared = None
             self._transcripts.clear()
             self._transcript_engine.clear()
             self._last_engine.clear()
