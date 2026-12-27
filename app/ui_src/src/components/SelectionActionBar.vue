@@ -5,6 +5,7 @@ import PresetIcon from './PresetIcon.vue'
 import type { SelectionAction } from '../types'
 import { glideStyle, useGlide } from '../composables/useGlide'
 import { fullMotion } from '../utils/dom'
+import { countChars } from '../utils/localTools'
 
 const props = defineProps<{
   text: string
@@ -17,7 +18,7 @@ const emit = defineEmits<{
 }>()
 
 const expanded = ref(false)
-const charCount = computed(() => Array.from(props.text).length)
+const charCount = computed(() => countChars(props.text).toLocaleString('en-US'))
 
 // The preview shows two lines. Whether the text goes past them is measured, so a short
 // text that wraps in a narrow window also fades out and offers 展開原文. The value is
@@ -66,7 +67,7 @@ const hoverChip = (e: MouseEvent) => placeGlide(e.currentTarget as HTMLElement)
       <div class="sel-title-row">
         <span class="icon-badge"><Sparkles :size="12" /></span>
         <span class="sel-title">反白快選動作</span>
-        <span class="count-pill">{{ charCount }} 字</span>
+        <span class="count-pill">{{ charCount }} 字元</span>
       </div>
       <div class="sel-head-right">
         <button

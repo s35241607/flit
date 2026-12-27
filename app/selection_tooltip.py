@@ -25,7 +25,7 @@ from hotkey import (
     get_monitor_dpi,
     get_window_monitor_rects,
 )
-from screen_text import count_words
+from screen_text import count_chars
 from word_card import WordCard, is_chinese
 
 log = logging.getLogger("flit")
@@ -4826,9 +4826,9 @@ class FloatingSelectionTooltip:
             )
         close = {"kind": "close", "id": "__close__", "key": "Esc", "hint": "關閉", "label": "×", "clickable": True}
         foot: list[dict[str, Any]] = []
-        words = 0
+        chars = 0
         if self._show_custom:
-            words = count_words(text)
+            chars = count_chars(text)
             if text.strip() and self._on_speak is not None:
                 # The selected text itself, read at once: no model is asked.
                 foot.append({"kind": "speak_sel", "id": "__speak__", "num": "S", "clickable": True, "quiet": True,
@@ -4854,9 +4854,9 @@ class FloatingSelectionTooltip:
             w += sc(8) + sc(18) + sc(6) if it.get("num") else sc(9)
             return min(w, max_bar_w - 2 * sc(7))  # a very long action name
 
-        count = {"kind": "count", "label": f"已選 {words:,} 字" if words else "", "clickable": False}
+        count = {"kind": "count", "label": f"已選 {chars:,} 字元" if chars else "", "clickable": False}
         chips, line, rule, total_w, total_h = bar_layout(
-            [width(it) for it in items], sc(6) + self._text_w("label", count["label"]) + sc(2) if words else 0,
+            [width(it) for it in items], sc(6) + self._text_w("label", count["label"]) + sc(2) if chars else 0,
             [width(it) for it in foot], max_bar_w, sc,
         )
         rects = [(*r, it) for r, it in zip(chips, items)]

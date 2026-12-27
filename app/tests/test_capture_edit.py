@@ -54,10 +54,10 @@ def test_english_lines_come_from_the_english_reading() -> None:
 
 @pytest.mark.parametrize(
     ("text", "count"),
-    [("The deployment rolled back.", 4), ("請把 API 調成 30 秒，謝謝。", 9), ("sk-test-12 0912-345-678", 2), ("", 0), ("，。!", 0)],
+    [("The deployment rolled back.", 27), ("請把 API 調成 30 秒，謝謝。", 18), ("two\nlines\r\n", 8), ("", 0), ("，。!", 3), ("𠮷😀", 2)],
 )
-def test_count_words(text: str, count: int) -> None:
-    assert screen_text.count_words(text) == count
+def test_count_chars(text: str, count: int) -> None:
+    assert screen_text.count_chars(text) == count
 
 
 def test_changing_the_box() -> None:

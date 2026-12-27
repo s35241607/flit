@@ -1101,6 +1101,12 @@ export async function computeHashes(text: string): Promise<LocalToolResult> {
   }
 }
 
+/** How much is selected, as the toolbar and the Alt+Q panel count it (count_chars in
+ *  screen_text.py): spaces and punctuation too, no line breaks. */
+export function countChars(text: string): number {
+  return Array.from(text.replace(/[\r\n]/g, '')).length
+}
+
 export function countTextStats(text: string): LocalToolResult {
   const chars = Array.from(text).length
   const noSpace = Array.from(text.replace(/\s+/g, '')).length

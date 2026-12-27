@@ -73,7 +73,6 @@ _CJK = r"\u2e80-\u303f\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uff00
 _CJK_GAP = re.compile(rf"(?<=[{_CJK}])[ \t]+(?=[{_CJK}])")
 _CJK_COMMA = re.compile(rf"(?<=[{_CJK}])[ \t]*,[ \t]*(?=[{_CJK}]|$)")
 _IS_CJK = re.compile(r"[\u3041-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]")
-_WORD = re.compile(r"[\u3041-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]|[^\W\u3041-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]+(?:['’.,:/@_-][^\W\u3041-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]+)*")
 _KANA = re.compile(r"[\u3041-\u3096\u30a1-\u30fa]")
 _HANGUL = re.compile(r"[\uac00-\ud7af]")
 _HAN = re.compile(r"[\u4e00-\u9fff]")
@@ -780,10 +779,10 @@ def with_missing_words(lines: list[Line], other: list[Line], cjk: bool) -> list[
     return out
 
 
-def count_words(text: str) -> int:
-    """As a word processor counts: a Chinese or Japanese character is one, and so is a
-    Latin word or a number."""
-    return len(_WORD.findall(text))
+def count_chars(text: str) -> int:
+    """The characters of a text, spaces and punctuation too. Line breaks are not counted: in a
+    picture they only say where a line was full. The page counts the same (countChars)."""
+    return len(text) - text.count("\n") - text.count("\r")
 
 
 def join_words(line: Line) -> str:
