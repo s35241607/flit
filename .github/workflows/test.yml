@@ -25,11 +25,46 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      # Pillow and edge-tts as in app/requirements.txt: without them some tests are skipped.
-      - run: python -m pip install pytest "pillow>=13.0.0,<14" "edge-tts>=7.4.2,<8"
-      - name: Syntax of every module (app.py needs pywebview, so no test imports it)
+      # The versions Flit is installed with: without Pillow and edge-tts some tests are skipped.
+      - run: python -m pip install uv pytest
+      - run: uv pip install --system --require-hashes -r app/requirements-lock.txt --build-constraints app/requirements-build.txt
+      - name: Syntax of every module
         run: python -m compileall -q -x ui_src app
       - run: python -m pytest app/tests -q -rs
+
+  # What a user does: install.ps1, then deploy-local.ps1 over it, in Windows PowerShell 5.1.
+  install:
+    name: Install and start (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: python -m pip install uv
+      - name: install.ps1
+        run: .\install.ps1 -NoLaunch -NoAutoStart
+      - name: The installed packages are the locked ones
+        run: |
+          $venv = "$env:LOCALAPPDATA\Programs\Flit\app\.venv\Scripts\python.exe"
+          uv pip check --python $venv
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $locked = Select-String -Path app\requirements-lock.txt -Pattern '^([\w.-]+==\S+)' | ForEach-Object { $_.Matches[0].Groups[1].Value }
+          $installed = uv pip freeze --python $venv
+          $different = Compare-Object @($locked) @($installed)
+          if ($different) { $different | Out-String | Write-Host; exit 1 }
+          Write-Host "$(@($installed).Count) packages, all as locked"
+      - name: app.py loads
+        working-directory: app
+        run: |
+          $env:FLIT_DATA_DIR = (New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\flit-smoke").FullName
+          & "$env:LOCALAPPDATA\Programs\Flit\app\.venv\Scripts\python.exe" -c "import app; print('app.py loaded, version', app.APP_VERSION)"
+      - name: deploy-local.ps1 starts Flit and its page answers
+        run: .\scripts\deploy-local.ps1 -TimeoutSeconds 120
 
   frontend:
     name: Frontend

@@ -19,6 +19,7 @@ import capture_look
 import capture_snap as snap
 import screen_capture as sc
 import screen_text
+from capture_answer import Answer
 from capture_style import COLOURS, FIRST, TEAL, clean
 from selection_tooltip import HINT_TEXT_DIP
 
@@ -719,6 +720,7 @@ def test_questions_take_the_place_of_the_actions(monkeypatch: pytest.MonkeyPatch
     picker._swap_buttons = lambda: None
     done: list[str] = []
     monkeypatch.setattr(picker, "_finish", lambda name, _path="": done.append(name))
+    monkeypatch.setattr(picker, "_ask", done.append)
     monkeypatch.setattr(picker, "_go", lambda *_a: done.append("left"))
     press = lambda key: picker._key(key, ctrl=False, shift=False)  # noqa: E731
     press("D4")
@@ -1001,8 +1003,11 @@ def test_no_attribute_takes_the_name_of_a_method() -> None:
     assert taken == []
 
 
+@pytest.mark.parametrize("answer", ["", "wait", "done", "failed"])
 @pytest.mark.parametrize("tool", ["", *cm.TOOLS])
-def test_the_panel_and_the_window_are_drawn_with_every_tool(tool: str, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_panel_and_the_window_are_drawn_with_every_tool(
+    tool: str, answer: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """The real drawing code, on a stand-in for System.Drawing."""
     drawing = MagicMock()
     for name in ("System", "System.Drawing", "System.Drawing.Drawing2D", "System.Drawing.Text", "System.Windows.Forms"):
@@ -1013,8 +1018,16 @@ def test_the_panel_and_the_window_are_drawn_with_every_tool(tool: str, monkeypat
     del picker._draw_panel
     look = MagicMock(rgb=collections.defaultdict(lambda: (90, 90, 90)), scale=1.0, fluent=True)
     look.measure.side_effect = lambda text, *_a: (len(text) * 13, 17)
+    look.char_ends.side_effect = _Font().char_ends
     picker._look = look
     picker._use_look = lambda: look
+    if answer:
+        monkeypatch.setattr(capture_look.TextLayout, "page", lambda *_a: MagicMock(w=400, h=900))
+        picker._answer, picker._answer_h = Answer("explain", "原文 " * 20), 93
+        if answer != "wait":
+            picker._answer.put("答案" * 90 if answer == "done" else "", "" if answer == "done" else "沒有連線", 1.0)
+            picker._answer.selected = (3, 60) if answer == "done" else None
+        picker._speaking = ["words"]
     card = MagicMock(w=480, h=178)
     card.room.side_effect = lambda x, y: (x, y, x + 480, y + 178)
     picker._panel, picker._form, picker._tool = card, MagicMock(), tool

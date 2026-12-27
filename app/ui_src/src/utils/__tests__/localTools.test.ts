@@ -3,8 +3,11 @@ import {
   analyzeJson,
   base64Decode,
   base64Encode,
+  calcExpression,
+  convertColor,
   convertTimestamp,
   decodeJwt,
+  detectInstantSuggestions,
   evaluateMathExpr,
   expandPluginTemplate,
 } from '../localTools'
@@ -34,6 +37,50 @@ describe('evaluateMathExpr', () => {
   it('returns null for empty or unbalanced input', () => {
     expect(evaluateMathExpr('')).toBeNull()
     expect(evaluateMathExpr('(1 + 2')).toBeNull()
+  })
+
+  it('reads full-width characters and printed operators', () => {
+    expect(evaluateMathExpr('１＋２')).toBe(3)
+    expect(evaluateMathExpr('3×4÷2')).toBe(6)
+    expect(evaluateMathExpr('（１，２８０\u3000－\u300080）×１．０５')).toBe(1260)
+    expect(evaluateMathExpr('５ − 7')).toBe(-2)
+    expect(evaluateMathExpr('２＊＊３')).toBe(8)
+    expect(evaluateMathExpr('ｍａｘ（1，2）')).toBe(2)
+  })
+
+  it('does not guess at characters that mean something else', () => {
+    expect(evaluateMathExpr('3²')).toBeNull()
+    expect(evaluateMathExpr('３×')).toBeNull()
+    expect(evaluateMathExpr('ａｌｅｒｔ（１）')).toBeNull()
+  })
+
+  it('starts at a half-width or a full-width equals sign', () => {
+    expect(calcExpression('= 1+2')).toBe(' 1+2')
+    expect(calcExpression('＝１＋２')).toBe('１＋２')
+    expect(calcExpression('=')).toBeNull()
+    expect(calcExpression('1+2')).toBeNull()
+    expect(detectInstantSuggestions('＝３×４', [])[0]?.copyValue).toBe('12')
+    expect(detectInstantSuggestions('＝３×４', [], ['calc'])).toEqual([])
+  })
+})
+
+describe('convertColor', () => {
+  const values = (raw: string) => convertColor(raw)?.items.map((i) => i.value)
+
+  it('keeps every transparency, through the hex, rgba and hsla it gives', () => {
+    for (let alpha = 0; alpha < 255; alpha++) {
+      const hex = `#112233${alpha.toString(16).padStart(2, '0').toUpperCase()}`
+      const [asHex, asRgb, asHsl] = values(hex)!
+      expect(asHex).toBe(hex)
+      expect(values(asRgb)![0]).toBe(hex)
+      expect(values(asHsl)![0].slice(7)).toBe(hex.slice(7))
+    }
+  })
+
+  it('writes the alpha as short as it can be', () => {
+    expect(values('#11223344')![1]).toBe('rgba(17, 34, 51, 0.267)')
+    expect(values('#11223380')![1]).toBe('rgba(17, 34, 51, 0.5)')
+    expect(values('#112233FF')).toEqual(values('#112233'))
   })
 })
 

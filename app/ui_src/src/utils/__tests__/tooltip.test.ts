@@ -59,6 +59,13 @@ describe('formatHint', () => {
   })
 })
 
+describe('an address as a hint', () => {
+  it('keeps a trailing "(C)" as part of the address', () => {
+    const url = 'https://en.wikipedia.org/wiki/Vitamin_(C)'
+    expect(formatHint(url)).toEqual([{ label: url, keys: [] }])
+  })
+})
+
 describe('placeHint', () => {
   const viewport = { width: 600, height: 400 }
   const size = { width: 120, height: 28 }

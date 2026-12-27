@@ -28,9 +28,11 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+import capture_answer
 import capture_inspector as inspector
 import capture_snap as snap
 import capture_style
+from capture_answer import Answer, Desk
 from capture_look import Card, Look, TextLayout, colour, round_fill
 from capture_marks import (
     BOXES,
@@ -267,22 +269,24 @@ def virtual_screen() -> Rect:
 
 @dataclass
 class Picked:
-    """What the user chose to do with the box: `action` is one of ACTIONS or QUESTIONS
-    (`自己輸入` is "ask"), "image" (copy the picture) or "save" (to `path`). `picture` has the marks in it. `text` is what
-    Windows read in the box, None when it had not finished."""
+    """What the panel closes for: `action` is "copy" (the words), "table", "ask" (`自己輸入`),
+    "image" (copy the picture), "save" (to `path`), or "paste" / "continue" for the `answer` on
+    the panel, which was to the question `about`. `picture` has the marks in it, `text` is what
+    is read in the box. What stays in the panel (朗讀 and the answers) goes through `Desk`."""
 
     box: Rect
     picture: Image.Image
     action: str
-    text: str | None = None
+    text: str = ""
     path: str = ""
+    answer: str = ""
+    about: str = ""
     # Where the panel was on the screen, and whether it stood above the box: what comes
     # next opens there.
     spot: Rect | None = None
     above: bool = False
 
 
-# Also what the toolbar offers under 換動作, in the same order.
 ACTIONS: tuple[tuple[str, str, str], ...] = (
     ("translate", "翻譯", "languages"),
     ("speak", "朗讀", "volume-2"),
@@ -296,6 +300,7 @@ QUESTIONS: tuple[tuple[str, str, str], ...] = (
     ("points", "抓重點", "target"),
     ("own", "自己輸入…", "message-circle"),
 )
+ANSWERED = tuple(capture_answer.NAMES)  # in the panel; it closes for the others
 # What a button does and its key, for the hint beside it: never on the button (DESIGN.md).
 TOOL_HINTS: dict[str, tuple[str, str]] = {
     "rect": ("方框", "R"), "arrow": ("箭頭", "A"), "pen": ("畫筆", "P"), "marker": ("螢光筆", "L"),
@@ -303,10 +308,11 @@ TOOL_HINTS: dict[str, tuple[str, str]] = {
     "select": ("選取", "V"), "hide": ("用馬賽克蓋住，可復原", "H"), "back": ("返回", "Esc"),
     "undo": ("復原", "Ctrl+Z"), "redo": ("重做", "Ctrl+Y"),
     "image": ("複製圖片", "Ctrl+C"), "save": ("儲存圖片", "Ctrl+S"), "close": ("關閉", "Esc"), "more": ("展開全部文字", ""),
-    "translate": ("AI 看圖翻譯", "Enter"), "speak": ("朗讀圖中文字", "2"), "copy": ("複製圖中文字", "3"),
+    "translate": ("AI 看圖翻譯", "Enter"), "speak": ("朗讀圖中文字", "2"), "copy": ("複製圖中文字並關閉", "3"),
     "ask": ("附上這張圖問 AI", "4"),
-    "explain": ("把圖交給 AI，在卡片回答", "Enter"), "table": ("把圖交給 AI，在主視窗回答", "2"),
-    "points": ("把圖交給 AI，在卡片回答", "3"), "own": ("在主視窗輸入問題", "4"),
+    "explain": ("把圖交給 AI，在這裡回答", "Enter"), "table": ("把圖交給 AI，在主視窗回答", "2"),
+    "points": ("把圖交給 AI，在這裡回答", "3"), "own": ("在主視窗輸入問題", "4"),
+    **capture_answer.HINTS,
 }
 REST_HINT = "拖曳邊角可調整範圍"
 STRETCH_HINT = "拖曳調整面板大小，點兩下還原"
@@ -325,7 +331,7 @@ TOOL_HINT_ON = {
 }
 TOOL_GLYPHS = {"undo": "\ue7a7", "redo": "\ue7a6", "save": "\ue896", "back": "\ue72b"}
 IMAGE_CHIP = ("image", "複製圖片", "copy")
-PANEL_W, PANEL_H = RESULT_W_DIP, 178.0  # as wide as the result card that takes its place
+PANEL_W, PANEL_H = RESULT_W_DIP, 178.0  # as wide as the toolbar's result card
 STRIP_H = 90.0  # what stays of the panel while a tool is on: its lower part, the actions and the tools
 HINT_X = 114.0  # where the panel's hint starts: past "框到 1234 個字"
 WITHOUT_SIZE = ("mark", "shift", "grip", "move", "panel", "side", "adjust", "stretch")  # drags that keep the size
@@ -631,6 +637,7 @@ class RegionPicker:
         self._sides: dict[int, Card] = {}  # the style card at each height it has had
         self._motion = "off"  # full / reduced / off, read at each opening
         self._pump = _FramePump(get_host_form, self._frame)
+        self._desk: Desk | None = None
         self._on_pick: Callable[[Picked], None] | None = None
         self._on_cancel: Callable[[], None] | None = None
         self._cutting = threading.Lock()  # held while a worker copies from a surface
@@ -714,6 +721,11 @@ class RegionPicker:
         self._stretch_edge = ""  # the edge or corner of the panel under the pointer
         self._stretch_to: Rect | None = None  # where a pull has it, until the next frame
         self._stretched_at: tuple[float, str] = (0.0, "")  # the last press on an edge
+        self._answer: Answer | None = None  # under the actions (capture_answer.py)
+        self._answer_h = 0  # its part of the panel's height
+        self._original: tuple[str, list[Rect]] | None = None  # the words as the model read them, under which mosaic
+        self._speaking: Any = None  # ["words" or "answer"] of the clip being made or played
+        self._waiting_for = ""  # speak or copy, chosen before the words had been read
         self._scroll = 0  # of the words, in pixels
         self._words: TextLayout | None = None
         self._pages: dict[bool, _Surface] = {}  # the words drawn once: as they are, selected
@@ -735,13 +747,14 @@ class RegionPicker:
         palette: dict[str, Any],
         on_pick: Callable[[Picked], None],
         on_cancel: Callable[[], None],
+        desk: Desk | None = None,
         on_grabbed: Callable[[], None] | None = None,
         zoom: float = 1.0,
         motion: str = "off",
     ) -> bool:
         """Show the picker (any thread). `on_pick(picked)` or `on_cancel()` is called
         once, on a worker thread, after it has closed; `on_grabbed` as soon as the
-        screen has been copied."""
+        screen has been copied. `desk` does what the panel stays open for."""
 
         def _ui_open() -> None:
             if self._leave is not None:
@@ -753,6 +766,7 @@ class RegionPicker:
             try:
                 self._motion = motion
                 self._zoom = max(0.7, min(1.5, zoom))
+                self._desk = desk
                 self._open_on_ui_thread(palette, on_pick, on_cancel)
                 if on_grabbed is not None:
                     on_grabbed()
@@ -902,6 +916,7 @@ class RegionPicker:
             if e.Button == WF.MouseButtons.Left and self._leave is None:
                 self._even, self._free = self._modifiers()
                 self._release_at(self._pointer(e))
+                self._fit_answer()  # what came meanwhile
 
         @_guarded
         def _on_mouse_wheel(_sender: Any, e: Any) -> None:
@@ -937,6 +952,9 @@ class RegionPicker:
             # Another window came to the front (Alt+Tab): it stays there. While the
             # picker is still coming up the focus may bounce once; the save dialog is ours.
             if self._form is form and not self._modal and self._leave is None and _now() - opened > 0.4:
+                if self._answer is not None and self._answer.running:
+                    threading.Thread(target=self._after_blur, args=(form, hwnd), daemon=True, name="CaptureBlur").start()
+                    return
                 self._close(self._on_cancel if get_foreground_info()[0] == 0 else None)
 
         form.Paint += _on_paint
@@ -971,6 +989,25 @@ class RegionPicker:
             self._pump.start()
         log.info("screen capture: picker open")
 
+    def _after_blur(self, form: Any, hwnd: int) -> None:
+        """The focus left while the model answers (worker thread): an engine's console may
+        take it for a moment as it starts, and that must not end what it was started for."""
+        time.sleep(0.05)
+        front, desk = get_foreground_info()[0], self._desk
+        if front == hwnd or self._form is not form:
+            return
+        ours = desk is not None and (front == 0 or desk.is_engine())
+
+        def _settle() -> None:
+            if self._form is not form or self._leave is not None:
+                return
+            if ours:
+                force_foreground("", always_on_top=True, hwnd=hwnd)
+            else:
+                self._close(None)
+
+        self._post(_settle)
+
     @staticmethod
     def _pointer(e: Any) -> tuple[int, int]:
         return int(e.X), int(e.Y)
@@ -1004,8 +1041,10 @@ class RegionPicker:
             self._end_typing(keep=True)
             if not self._button_at(p) and not step:
                 return  # this click only ended the text
-        if self._note:
+        if self._note or (self._answer is not None and self._answer.copied):
             self._note = ""
+            if self._answer is not None:
+                self._answer.copied = False
             self._draw_panel()
         if not self._editing or self._box is None:
             self._drag = ("new", p, None, "")
@@ -1029,6 +1068,9 @@ class RegionPicker:
             if self._on_words(p):
                 self._press_words(p, extend)
                 return
+            if self._on_answer(p):
+                self._press_answer(p, extend)
+                return
             if button in ("in:sv", "in:hue"):
                 self._turn += 1
                 self._drag = ("adjust", p, None, button[3:])
@@ -1049,6 +1091,8 @@ class RegionPicker:
             self._draw_panel()
             return
         self._select(0, 0)
+        if self._answer is not None and self._answer.clear():
+            self._draw_panel()
         grip = self._grip_at(p)
         if grip:
             self._drag = ("grip", p, self._box, grip)
@@ -1091,6 +1135,9 @@ class RegionPicker:
         if self._selecting is not None:
             self._drag_words(p)
             return
+        if self._answer is not None and self._answer.selecting is not None:
+            self._drag_answer(p)
+            return
         if self._drag is None:
             self._hover_at(p)
             return
@@ -1111,7 +1158,7 @@ class RegionPicker:
                 self._stretched_at = (0.0, "")  # no click
             gap, work = self._sc(8), self._work
             self._stretch_to = stretched(
-                box, edges, p[0] - start[0], p[1] - start[1], (self._sc(PANEL_W), self._sc(PANEL_H)),
+                box, edges, p[0] - start[0], p[1] - start[1], (self._sc(PANEL_W), self._sc(PANEL_H) + self._answer_wants()),
                 (work[0] + gap, work[1] + gap, work[2] - gap, work[3] - gap),
             )
             self._pump.start()  # the next frame has it so (_animate)
@@ -1188,6 +1235,9 @@ class RegionPicker:
         if self._selecting is not None:
             self._selecting, self._pull = None, 0
             return
+        if self._answer is not None and self._answer.selecting is not None:
+            self._answer.selecting = None
+            return
         if self._pressed:
             pressed, self._pressed = self._pressed, ""
             self._draw_panel()
@@ -1214,6 +1264,8 @@ class RegionPicker:
         if what == "panel":
             if not how:
                 self._select(0, 0)  # a click beside the words
+                if self._answer is not None and self._answer.clear():
+                    self._draw_panel()
             self._hover_at(p)
             return
         if what in ("shift", "grip"):
@@ -1309,7 +1361,7 @@ class RegionPicker:
         if edge:
             if self._form.Cursor != self._cursors[edge]:
                 self._form.Cursor = self._cursors[edge]
-        elif button == "panel" and self._on_words(p):
+        elif button == "panel" and (self._on_words(p) or self._on_answer(p)):
             self._form.Cursor = self._cursors["text"]
         elif button in ("panel", "in:"):
             self._form.Cursor = self._arrow_cursor()
@@ -1327,6 +1379,8 @@ class RegionPicker:
         name = name.removeprefix("in:")
         if name == "more" and self._unfolded:
             return "收合文字", ""
+        if (name == "speak" and self._is_speaking("words")) or (name == "an:speak" and self._is_speaking("answer")):
+            return "停止朗讀", TOOL_HINTS[name][1]
         if self._selected and name in ("speak", "copy"):
             return "朗讀選取的文字" if name == "speak" else "複製選取的文字", TOOL_HINTS[name][1]
         text, key = TOOL_HINTS.get(name) or inspector.HINTS.get(name) or ("", "")
@@ -1414,8 +1468,8 @@ class RegionPicker:
         return WF.Cursors.Default
 
     def _back(self) -> None:
-        """Esc or a right click: one layer at a time (what is typed, a colour being mixed, the
-        questions, tool, mark, picker)."""
+        """Esc or a right click: one layer at a time (what is typed, a colour being mixed, selected
+        words, the answer, the questions, tool, mark, picker)."""
         if self._entry is not None:
             self._end_entry(keep=False)
         elif self._typing is not None:
@@ -1427,11 +1481,17 @@ class RegionPicker:
             self._drag = self._stretch_to = None
         elif self._picking or self._mixing:
             self._command("pick" if self._picking else "mixback")
+        elif self._selected:
+            self._select(0, 0)
+        elif self._answer is not None and self._answer.selected:
+            self._answer.clear()
+            self._draw_panel()
+        elif self._answer is not None and not self._tool:
+            self._drop_answer()
+            self._put_panel()
         elif self._asking:
             self._asking = False
             self._swap_buttons()
-        elif self._selected:
-            self._select(0, 0)
         elif self._tool:
             self._set_tool("")
         elif self._chosen is not None:
@@ -1472,6 +1532,9 @@ class RegionPicker:
             return True
         if ctrl and key == "C" and self._selected:
             self._copy_selection()
+            return True
+        if ctrl and key == "C" and self._answer is not None and self._answer.selected:
+            self._answer_command("an:copy")
             return True
         if ctrl:
             command = {"C": "image", "S": "save", "Z": "redo" if shift else "undo", "Y": "redo", "D": "again"}.get(key)
@@ -1573,6 +1636,12 @@ class RegionPicker:
             self._go(self._on_cancel)
         elif name == "save":
             self._save()
+        elif name.startswith("an:"):
+            self._answer_command(name)
+        elif name == "speak":
+            self._speak()
+        elif name in ANSWERED:
+            self._ask(name)
         else:
             self._finish(name)
 
@@ -2216,6 +2285,7 @@ class RegionPicker:
             if not none and not self._changed:
                 self._read_words()  # the box has changed since
             self._refine()
+            self._words_settled()
 
         threading.Thread(target=_read, daemon=True, name="CaptureRead").start()
 
@@ -2268,6 +2338,7 @@ class RegionPicker:
                     self._mark_words()
             self._draw_panel()
             self._refine()  # the box has changed since
+            self._words_settled()
 
         threading.Thread(target=_read, daemon=True, name="CaptureRefine").start()
 
@@ -2283,7 +2354,9 @@ class RegionPicker:
         if self._private != was:
             for r in (*was, *self._private):
                 self._invalidate(r)
-        text = lines_text(kept)
+        if self._original is not None and self._original[1] != self._marks.hidden():
+            self._original = None  # what mosaic covers now may be in it
+        text = lines_text(kept) if self._original is None else self._original[0]
         if text != self._text:
             self._text, self._selected, self._selecting, self._copied = text, None, None, ""
         if self._bars != old:
@@ -2330,6 +2403,9 @@ class RegionPicker:
         self._scan_t0 = self._beam_t0 = self._beam_done = self._handles_t0 = 0.0
         self._box = box
         self._unfolded, self._scroll = bool(self._styles["panel"]["open"]), 0  # other words
+        self._drop_answer()
+        self._original, self._waiting_for = None, ""
+        self._stop_speech()
         self._asking, self._note, self._chosen = False, "", None
         self._part, self._mixing, self._picking = "line", False, False
         self._selecting = None
@@ -2900,6 +2976,8 @@ class RegionPicker:
                 if all([s.settled(now, 0.3) for s in springs[:3]]):
                     setattr(self, name, (*springs[:3], True))
                 moving = True
+        if self._answer is not None and self._answer.state == "wait" and self._motion == "full" and not self._tool:
+            moving = True  # its placeholder lines
         if self._press_at0:
             if now - self._press_at0[1] >= PRESS_S:
                 self._press_at0 = None
@@ -2987,7 +3065,7 @@ class RegionPicker:
             return
         if to == (*self._panel_at, self._panel_at[0] + self._panel.w, self._panel_at[1] + self._panel.h):
             return
-        more = to[3] - to[1] - self._sc(PANEL_H)
+        more = max(0, to[3] - to[1] - self._sc(PANEL_H) - self._answer_wants())  # the answer keeps its height
         self._unfolded = more > 0
         self._styles["panel"].update(wide=(to[2] - to[0]) / self._scale, more=more / self._scale, open=int(more > 0))
         self._dragged_to = to[:2]
@@ -3037,12 +3115,19 @@ class RegionPicker:
                 max(work[0] + gap, min(work[2] - gap - w, dragged[0])),
                 max(work[1] + gap, min(work[3] - gap - h, dragged[1])),
             )
-        self._taller = 0
-        if self._unfolded:
-            pulled = self._sc(self._styles["panel"]["more"])
-            more = pulled or self._words_height() - 2 * used.measure("字")[1]
-            at, tall = panel_unfold(b, at, h, more, work, self._sc(12) if dragged is None else gap, dragged is not None, pulled > 0)
-            self._taller, h = tall - h, tall
+        self._taller = self._answer_h = 0
+        if self._unfolded or self._answer is not None:
+            words = pulled = 0
+            if self._unfolded:
+                pulled = self._sc(self._styles["panel"]["more"])
+                words = pulled or max(0, self._words_height() - 2 * used.measure("字")[1])
+            answer = self._answer_wants()
+            least = min(answer, self._sc(capture_answer.CHROME_DIP) + capture_answer.LEAST_LINES * used.measure("字")[1])
+            at, tall = panel_unfold(
+                b, at, h, words + answer, work, self._sc(12) if dragged is None else gap, dragged is not None, pulled > 0,
+            )
+            self._taller, self._answer_h = capture_answer.share_room(tall - h, words, answer, least)
+            h = tall
         if self._tool:
             at, h = (at[0], at[1] + self._cut_off), self._sc(STRIP_H)
             if dragged is not None:
@@ -3082,7 +3167,14 @@ class RegionPicker:
     def _cut_off(self) -> int:
         """How much of the panel's top is gone while a tool is on. Its lower edge and the
         tools stay where they are."""
-        return self._sc(PANEL_H) + self._taller - self._sc(STRIP_H) if self._tool else 0
+        return self._sc(PANEL_H) + self._taller + self._answer_h - self._sc(STRIP_H) if self._tool else 0
+
+    def _row(self, dip: float, tools: bool = False) -> int:
+        """Where something `dip` from the top of the plain panel is now: the unfolded words
+        push it down, the row of tools the answer as well. The strip has neither."""
+        if self._tool:
+            return self._sc(dip) - (self._sc(PANEL_H) - self._sc(STRIP_H))
+        return self._sc(dip) + self._taller + (self._answer_h if tools else 0)
 
     def _fold_panel(self) -> None:
         """The panel becomes the strip of tools, or the whole panel again."""
@@ -3110,6 +3202,10 @@ class RegionPicker:
         """Buttons in panel pixels. Every place is fixed: nothing moves as words are
         found, a tool is chosen or a hint changes (DESIGN.md "Steady Width")."""
         self._buttons = [*([] if self._tool else self._word_buttons()), *self._action_buttons(), *self._tool_buttons()]
+        if self._answer is not None and not self._tool:
+            self._buttons += capture_answer.lay_out(
+                self._use_look().measure, self._sc, self._wide - self._sc(10), self._row(138),
+            )
 
     def _word_buttons(self) -> list[tuple[Rect, str]]:
         """What the strip leaves out."""
@@ -3123,7 +3219,7 @@ class RegionPicker:
     def _action_buttons(self) -> list[tuple[Rect, str]]:
         sc, look = self._sc, self._use_look()
         out: list[tuple[Rect, str]] = []
-        x, y = sc(10), sc(94) + self._taller - self._cut_off
+        x, y = sc(10), self._row(94)
         if self._asking:
             out.append(((x, y, x + sc(28), y + sc(30)), "back"))
             x += sc(28) + sc(6)
@@ -3140,7 +3236,7 @@ class RegionPicker:
     def _tool_buttons(self) -> list[tuple[Rect, str]]:
         sc = self._sc
         out: list[tuple[Rect, str]] = []
-        y = sc(142) + self._taller - self._cut_off
+        y = self._row(142, tools=True)
         x = sc(10)
         for name in ("select", *TOOLS):
             out.append(((x, y, x + sc(28), y + sc(28)), name))
@@ -3283,6 +3379,11 @@ class RegionPicker:
             return
         if self._tool or not at or at.startswith("in:") or not delta:
             return
+        if self._answer is not None and _inside(self._answer_field(), (p[0] - self._panel_at[0], p[1] - self._panel_at[1])):
+            by = 3 * self._use_look().measure("字")[1]
+            if self._answer.scroll_to(self._answer.scroll - (by if delta > 0 else -by), self._answer_overflow()):
+                self._draw_panel()
+            return
         step = self._layout().line_h * (3 if self._unfolded else 1)
         if self._scroll_to(self._scroll - (step if delta > 0 else -step)):
             self._draw_panel()
@@ -3328,6 +3429,8 @@ class RegionPicker:
         )
 
     def _press_words(self, p: tuple[int, int], extend: bool) -> None:
+        if self._answer is not None:
+            self._answer.clear()
         words, at, now = self._layout(), self._index_at(p), _now()
         again = self._clicked is not None and now - self._clicked[0] <= _user32.GetDoubleClickTime() / 1000 and (
             abs(p[0] - self._clicked[1][0]) + abs(p[1] - self._clicked[1][1]) <= self._sc(5)
@@ -3402,6 +3505,9 @@ class RegionPicker:
             return self._marks.can_undo
         if name == "redo":
             return self._marks.can_redo
+        if name.startswith("an:"):
+            answer = self._answer
+            return answer is not None and (not answer.running if name == "an:retry" else answer.usable)
         if name in ("speak", "copy"):
             return bool(self._text) or not self._text_ready() or self._refining is not None
         return True
@@ -3429,7 +3535,10 @@ class RegionPicker:
         elif self._selected:
             hint = self._copied or f"已選 {count_words(self._selection())} 個字　Ctrl+C 複製"
         else:
-            hint = self._note or (MARKS_HINT if self._marks.done else REST_HINT)
+            hint = self._note or (
+                "等文字辨識完成" if self._waiting_for else "朗讀中" if self._speaking is not None
+                else MARKS_HINT if self._marks.done else REST_HINT
+            )
         shown = self._words_shown() if not strip else 0
         if not strip:
             texts.append(("label", title, pad + sc(2), sc(6), card.w // 2, sc(32), rgb["text"], DT_LABEL, None))
@@ -3449,8 +3558,16 @@ class RegionPicker:
                 round_fill(
                     g, (field[2] - sc(18), y, field[2] - sc(14), y + thumb), sc(2), mix_rgb(rgb["border"], rgb["muted"], 0.5),
                 )
-        rule, y = mix_rgb(rgb["bg"], rgb["border"], 0.7), sc(133) + self._taller - self._cut_off
-        round_fill(g, (pad, y, right, y + self._line), 0.5, rule)
+        answer = self._answer if not strip else None
+        rule = mix_rgb(rgb["bg"], rgb["border"], 0.7)
+        for y in {self._row(133), self._row(133, tools=True)}:
+            round_fill(g, (pad, y, right, y + self._line), 0.5, rule)
+        if answer is not None:
+            first = next(r for r, name in self._buttons if name == "an:speak")
+            answer.draw(
+                g, texts, look, self._answer_field(), (pad + sc(2), first[1], first[0] - sc(6), first[3]),
+                self._answer_width(), sc, line, now, self._motion == "full",
+            )
         places = {name: r for r, name in self._buttons}
         for before, after in (("spotlight", "undo"), ("redo", "save")):  # between the groups of a row
             l, t, _r, b = places[after]  # beside the group on the right, however wide the panel is
@@ -3465,7 +3582,8 @@ class RegionPicker:
         actions = {a[0]: a for a in row}
         for r, name in self._buttons:
             if (name in actions and name != row[0][0]) or (name == "hide" and self._offered("hide")) or name == "image":
-                round_fill(g, r, sc(7), rgb["bg"], rgb["border"], line)
+                stops = name == "speak" and self._is_speaking("words")
+                round_fill(g, r, sc(7), rgb["accent_bg" if stops else "bg"], rgb["accent" if stops else "border"], line)
         if spot is not None:
             on_chip = self._hover in actions or self._hover in ("hide", "image")
             round_fill(g, spot, sc(7), rgb["accent_bg" if on_chip else "hover"], rgb["accent"] if on_chip else None, line)
@@ -3487,6 +3605,10 @@ class RegionPicker:
                 self._draw_chip(g, texts, r, IMAGE_CHIP, False, on, lit, now)
             elif name == "hide":
                 self._draw_hide(g, texts, r, lit)
+            elif name.startswith("an:"):
+                if answer is not None:
+                    tone = mix_rgb(rgb["muted"], rgb["text"], lit) if on else mix_rgb(rgb["bg"], rgb["muted"], 0.5)
+                    capture_answer.draw_button(texts, name, r, tone, answer, self._is_speaking("answer"), look.measure, sc)
             elif name == "number":
                 self._draw_tool_icon(g, r, name, rgb["accent" if name == self._tool else "muted"])
                 texts.append(("num", "1", *r, rgb["accent" if name == self._tool else "muted"], DT_LABEL_CENTER, None))
@@ -3512,6 +3634,10 @@ class RegionPicker:
                     t, b = max(t, self._scroll), min(b, self._scroll + shown, page.h)
                     if t < b:
                         _gdi32.BitBlt(card.face.hdc, x + l, y + t - self._scroll, r - l, b - t, page.hdc, l, t, SRCCOPY)
+        if answer is not None:
+            card.face.flush()
+            for page, x, y, w, h, l, t in answer.parts(look, self._answer_field(), self._answer_width(), sc):
+                _gdi32.BitBlt(card.face.hdc, x, y, w, h, page.hdc, l, t, SRCCOPY)
         card.compose(moving=bool(self._panel_t0) or self._ghost is not None)
         self._invalidate(card.room(*self._panel_at))
 
@@ -3557,6 +3683,7 @@ class RegionPicker:
         sc, look = self._sc, self._look
         assert look is not None
         rgb, k = look.rgb, self._squeeze(action[0], now)
+        stops = action[0] == "speak" and self._is_speaking("words")  # as wide as 朗讀
         if primary:
             fill = mix_rgb(rgb["accent"], rgb["accent_hover"], lit)
             mx, my = (r[2] - r[0]) * (1 - k) / 2, (r[3] - r[1]) * (1 - k) / 2
@@ -3565,11 +3692,13 @@ class RegionPicker:
         else:
             ink = mix_rgb(rgb["text"], rgb["accent"], lit) if on else mix_rgb(rgb["bg"], rgb["muted"], 0.5)
             icon = mix_rgb(rgb["muted"], rgb["accent"], lit) if on else ink
+            if stops:
+                ink = icon = rgb["accent"]
         x = r[0] + sc(9)
         if not self._asking or action is IMAGE_CHIP:
-            texts.append(("icon", action_glyph(action[2], look.fluent), x, r[1], x + sc(13), r[3], icon, DT_LABEL_CENTER, None))
+            texts.append(("icon", ICON_GLYPHS["stop"] if stops else action_glyph(action[2], look.fluent), x, r[1], x + sc(13), r[3], icon, DT_LABEL_CENTER, None))
             x += sc(13) + sc(6)
-        texts.append(("label", action[1], x, r[1], r[2], r[3], ink, DT_LABEL, None))
+        texts.append(("label", "停止" if stops else action[1], x, r[1], r[2], r[3], ink, DT_LABEL, None))
 
     def _draw_hide(self, g: Any, texts: list[tuple[Any, ...]], r: Rect, lit: float) -> None:
         """遮住 N 處個資, with the colour its finds have on the picture."""
@@ -3681,25 +3810,26 @@ class RegionPicker:
             self._form.Activate()
 
     def _finish(self, action: str, path: str = "") -> None:
+        """Close and hand over what was chosen."""
         if not self._enabled(action):
             return
         if action == "copy" and self._selected:
             self._copy_selection()
             return
-        if self._typing is not None:
-            self._end_typing(keep=True)
-        self._end_entry(keep=False)
+        if action == "copy" and not self._settled():
+            self._wait_for("copy")
+            return
+        self._end_typed()
         box = self._box
         assert box is not None
         left, top = self._screen[:2]
-        # Read aloud or copied: the better reading is waited for (ScreenPart.read).
-        wait = action in ("speak", "copy") and self._refining == box
         picked = Picked(
             (box[0] + left, box[1] + top, box[2] + left, box[3] + top),
-            self._cut(self._shown, box), action,
-            (self._selection() if action == "speak" else "")
-            or (self._text if self._text_ready() and not self._no_ocr and not wait else None), path,
+            self._cut(self._shown, box), action, self._text, path,
         )
+        if self._answer is not None:
+            picked.about = self._answer.action
+            picked.answer = self._answer.text if action == "continue" else self._answer.chosen()
         if self._panel_at is not None and self._panel is not None:
             x, y = self._panel_at
             picked.spot = (x + left, y - self._cut_off + top, x + left + self._panel.w, y + top + self._panel.h)
@@ -3711,9 +3841,199 @@ class RegionPicker:
         )
         self._go(lambda: on_pick(picked) if on_pick is not None else None)
 
+    def _end_typed(self) -> None:
+        if self._typing is not None:
+            self._end_typing(keep=True)
+        self._end_entry(keep=False)
+
+    # ---- UI thread: what the panel stays open for ------------------------------------
+
+    def _settled(self) -> bool:
+        """The words are read, also by 加強文字辨識."""
+        return self._text_ready() and self._refining is None
+
+    def _wait_for(self, action: str) -> None:
+        """朗讀 or 複製文字 goes on by itself once the words are there; again, it does not."""
+        self._waiting_for = "" if self._waiting_for == action else action
+        self._draw_panel()
+
+    def _words_settled(self) -> None:
+        if not self._waiting_for or not self._settled() or self._leave is not None:
+            return
+        action, self._waiting_for = self._waiting_for, ""
+        if self._text:
+            self._command(action)
+        else:
+            self._draw_panel()
+
+    def _is_speaking(self, what: str) -> bool:
+        return self._speaking is not None and self._speaking[0] == what
+
+    def _speak(self, what: str = "words") -> None:
+        """Read the words (the selected ones) or the answer aloud, or stop."""
+        if self._is_speaking(what):
+            self._stop_speech()
+            self._draw_panel()
+            return
+        if not self._enabled("speak" if what == "words" else "an:speak") or self._desk is None:
+            return
+        if what == "words" and not self._selected and not self._settled():
+            self._wait_for("speak")
+            return
+        text = self._answer.chosen() if what == "answer" and self._answer is not None else self._selection() or self._text
+        clip = self._speaking = [what]  # a new one each time: compared by identity
+        self._waiting_for = self._note = ""
+
+        def _ended(error: str | None) -> None:
+            if self._speaking is not clip:
+                return
+            self._speaking = None
+            self._note = "朗讀失敗，請再試一次" if error else ""
+            self._draw_panel()
+
+        self._desk.speak(text, lambda error: self._post(lambda: _ended(error)))
+        self._draw_panel()
+
+    def _stop_speech(self) -> None:
+        if self._speaking is not None:
+            self._speaking = None
+            if self._desk is not None:
+                self._desk.stop_speech()
+
+    def _ask(self, action: str) -> None:
+        """Send the picture to the model; what it says comes under the actions."""
+        desk, box = self._desk, self._box
+        if desk is None or box is None or (self._answer is not None and self._answer.running and self._answer.action == action):
+            return
+        self._end_typed()
+        self._drop_answer(replaced=True)
+        self._set_tool("")  # the strip has no room for it
+        self._asking = action != "translate"
+        self._waiting_for = self._note = ""
+        answer = self._answer = Answer(action, self._text)
+        answer.since = _now()
+        answer.wants_more(self._use_look(), self._answer_width())
+        picture = self._cut(self._shown, box)
+        log.info(
+            "screen capture: %s %dx%d (marks=%d chars=%d)",
+            action, picture.width, picture.height, len(self._marks.done), len(self._text),
+        )
+        self._put_panel()
+        self._hover_at(self._pointer_at)
+        self._pump.start()
+        hidden = self._marks.hidden()
+        latest: list[tuple[str, str, str, float | None]] = []
+        lock = threading.Lock()
+
+        def _show(text: str, original: str, error: str, elapsed: float | None) -> None:
+            with lock:
+                waiting = bool(latest)
+                latest[:] = [(text, original, error, elapsed)]
+            if not waiting:  # one render at a time, of the newest text
+                self._post(_render)
+
+        def _render() -> None:
+            with lock:
+                text, original, error, elapsed = latest.pop()
+            if self._answer is not answer or self._leave is not None:
+                return
+            answer.put(text, error, elapsed)
+            if original and not self._selected and self._selecting is None and hidden == self._marks.hidden():
+                self._original = original, hidden
+                self._mark_words()
+            self._fit_answer()
+            self._draw_panel()
+
+        desk.answer(action, picture, _show)
+
+    def _drop_answer(self, replaced: bool = False) -> None:
+        """`replaced`: the next question ends the run itself."""
+        answer, self._answer = self._answer, None
+        if answer is None:
+            return
+        if self._is_speaking("answer"):
+            self._stop_speech()
+        if answer.running and not replaced and self._desk is not None:
+            self._desk.cancel()
+        answer.dispose()
+
+    def _answer_command(self, name: str) -> None:
+        answer = self._answer
+        if answer is None or not self._enabled(name):
+            return
+        if name == "an:speak":
+            self._speak("answer")
+        elif name == "an:copy":
+            answer.copied = set_clipboard_text(answer.chosen())
+            self._note = "" if answer.copied else "沒有複製成功，請再試一次"
+            log.info("screen capture: answer copied (%s)", "ok" if answer.copied else "failed")
+            self._draw_panel()
+        elif name == "an:retry":
+            self._ask(answer.action)
+        else:
+            self._finish(name.removeprefix("an:"))
+
+    def _fit_answer(self) -> None:
+        """Make the panel larger for the lines that have come, unless the user is in the
+        middle of something the panel's going and coming back would end."""
+        answer = self._answer
+        if (
+            answer is None or self._panel_at is None or self._tool or self._drag is not None or self._pressed
+            or self._selecting is not None or answer.selecting is not None or self._entry is not None
+        ):
+            return
+        if answer.wants_more(self._use_look(), self._answer_width()):
+            self._put_panel()
+            self._hover_at(self._pointer_at)
+
+    def _answer_field(self) -> Rect:
+        """Where the answer's words are, in panel pixels."""
+        return self._sc(10), self._row(168), self._wide - self._sc(10), self._row(125, tools=True)
+
+    def _answer_wants(self) -> int:
+        """How much taller the panel is to be for the answer, in pixels."""
+        return self._answer.height(self._use_look(), self._sc) if self._answer is not None else 0
+
+    def _answer_width(self) -> int:
+        return self._wide - self._sc(20) - self._sc(9) - self._sc(18)
+
+    def _answer_overflow(self) -> int:
+        if self._answer is None:
+            return 0
+        return self._answer.overflow(self._use_look(), self._answer_field(), self._answer_width(), self._sc)
+
+    def _on_answer(self, p: tuple[int, int]) -> bool:
+        if self._answer is None or not self._answer.text or self._tool or self._panel_at is None or self._button_at(p) != "panel":
+            return False
+        return _inside(self._answer_field(), (p[0] - self._panel_at[0], p[1] - self._panel_at[1]))
+
+    def _in_answer(self, p: tuple[int, int]) -> tuple[int, int]:
+        """`p` from the top left of the answer's first line that shows."""
+        assert self._panel_at is not None
+        l, t, _r, _b = self._answer_field()
+        return p[0] - self._panel_at[0] - l - self._sc(9), p[1] - self._panel_at[1] - t - self._sc(8)
+
+    def _press_answer(self, p: tuple[int, int], extend: bool) -> None:
+        assert self._answer is not None
+        self._select(0, 0)
+        self._answer.layout(self._use_look(), self._answer_width())
+        self._answer.press(self._in_answer(p), extend, _now(), _user32.GetDoubleClickTime() / 1000, self._sc(5))
+        self._draw_panel()
+
+    def _drag_answer(self, p: tuple[int, int]) -> None:
+        assert self._answer is not None
+        self._answer.drag(self._in_answer(p), self._use_look(), self._answer_field(), self._answer_overflow(), self._sc)
+        self._draw_panel()
+
+    def _end_work(self) -> None:
+        """The panel goes: nothing goes on that it was open for."""
+        self._stop_speech()
+        self._drop_answer()
+
     def _go(self, then: Callable[[], None] | None) -> None:
         """Leave: `then` runs at once, on a worker thread, while the picker fades out
         (motion off: once it is gone)."""
+        self._end_work()
         form = self._form
         if self._motion == "off" or form is None:
             self._close(then)
@@ -3741,6 +4061,7 @@ class RegionPicker:
 
     def _close(self, then: Callable[[], None] | None) -> None:
         """Take the picker down, free the pictures, then run `then` on a worker thread."""
+        self._end_work()
         form, self._form = self._form, None
         self._pump.stop()
         self._tip.dispose()
@@ -3752,7 +4073,7 @@ class RegionPicker:
         self._sides = {}
         self._painter.dispose()
         self._reset()
-        self._on_pick = self._on_cancel = None
+        self._on_pick = self._on_cancel = self._desk = None
         if form is not None:
             try:
                 form.Hide()
