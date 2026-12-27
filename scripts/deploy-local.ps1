@@ -4,7 +4,8 @@
 
 .DESCRIPTION
   1. robocopy app\ into %LOCALAPPDATA%\Programs\Flit\app (/MIR; keeps .venv; skips ui_src and tests)
-  2. uv pip install -r requirements.txt into the installed venv (a no-op when nothing changed)
+  2. uv pip install -r requirements-lock.txt (exact versions, SHA-256 checked) into the installed
+     venv (a no-op when nothing changed)
   3. remove stale __pycache__ folders in the installed app (outside .venv)
   4. stop Flit (launcher first, then the app and the interpreters uv's trampoline started),
      wait until its WebView2 processes have left the profile (Flit\webview), stopping any
@@ -55,7 +56,8 @@ if ($rc -ge 8) { throw "robocopy failed with exit code $rc" }
 Write-Host "  robocopy exit code $rc (0-7 = success)"
 Copy-Item (Join-Path $repo 'uninstall.ps1') $InstallDir -Force
 
-uv pip install --python $python --quiet -r (Join-Path $dest 'requirements.txt')
+uv pip install --python $python --quiet --require-hashes -r (Join-Path $dest 'requirements-lock.txt') `
+    --build-constraints (Join-Path $dest 'requirements-build.txt')
 if ($LASTEXITCODE -ne 0) { throw 'uv pip install failed' }
 
 Get-ChildItem $dest -Directory -Recurse -Filter __pycache__ -ErrorAction SilentlyContinue |

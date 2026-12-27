@@ -4,7 +4,7 @@
 
 .DESCRIPTION
   1. 把 app\ 複製到 %LOCALAPPDATA%\Programs\Flit\app（更新時保留 Python 環境）
-  2. 用 uv 建立 Python 3.12 環境並安裝 requirements.txt（不需要 Node.js / pnpm）
+  2. 用 uv 建立 Python 3.12 環境並安裝 requirements-lock.txt 的套件，核對 SHA-256（不需要 Node.js / pnpm）
   3. 從舊版「Antigravity Quick Chat」外掛搬移設定、歷史紀錄與擴充外掛到 %LOCALAPPDATA%\Flit
   4. 移除舊外掛（%USERPROFILE%\.gemini\config\plugins\quick-chat）與它的開機啟動項目
   5. 建立開始選單捷徑、開啟開機自動啟動，然後啟動 Flit
@@ -150,7 +150,8 @@ try {
         uv venv .venv --python 3.12 --quiet
         if ($LASTEXITCODE -ne 0) { throw 'uv venv 失敗' }
     }
-    uv pip install --python $Python --quiet -r requirements.txt
+    # The exact versions of the lock, each file checked against its SHA-256.
+    uv pip install --python $Python --quiet --require-hashes -r requirements-lock.txt --build-constraints requirements-build.txt
     if ($LASTEXITCODE -ne 0) { throw '安裝 Python 套件失敗' }
 } finally {
     Pop-Location
