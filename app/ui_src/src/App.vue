@@ -2690,6 +2690,8 @@ async function initBridge() {
     glassSupported.value = state.glassSupported === true
     appVersion.value = typeof state.appVersion === 'string' ? state.appVersion : ''
     void loadResumeCandidates()
+    // A docked sidebar mounted before the bridge was there: its first search found nothing.
+    historyPanelRef.value?.refresh()
     applyTheme()
     applyZoom()
     resizeTextarea()
