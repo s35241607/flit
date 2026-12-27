@@ -6,6 +6,7 @@ import {
   calcExpression,
   convertColor,
   convertTimestamp,
+  countChars,
   decodeJwt,
   detectInstantSuggestions,
   evaluateMathExpr,
@@ -138,5 +139,19 @@ describe('convertTimestamp', () => {
   it('refuses a day that does not exist', () => {
     expect(convertTimestamp('2026-02-30')).toBeNull()
     expect(convertTimestamp('2028-02-29')).not.toBeNull()
+  })
+})
+
+describe('countChars', () => {
+  // The same texts and numbers as test_count_chars in app/tests/test_capture_edit.py.
+  it.each([
+    ['The deployment rolled back.', 27],
+    ['請把 API 調成 30 秒，謝謝。', 18],
+    ['two\nlines\r\n', 8],
+    ['', 0],
+    ['，。!', 3],
+    ['𠮷😀', 2],
+  ])('counts characters, spaces and punctuation, no line breaks: %j', (text, count) => {
+    expect(countChars(text)).toBe(count)
   })
 })
