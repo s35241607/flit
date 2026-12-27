@@ -87,7 +87,7 @@ from hotkey import (
 )
 from private_text import find_private
 from fine_text import FineText, better_reading
-from screen_text import NotWanted, OcrUnavailable, count_words, free_memory, lines_text, read_lines
+from screen_text import NotWanted, OcrUnavailable, count_chars, free_memory, lines_text, read_lines
 from selection_tooltip import (
     _BLENDFUNCTION,
     BEAM_LEN,
@@ -324,7 +324,7 @@ TOOL_GLYPHS = {"undo": "\ue7a7", "redo": "\ue7a6", "save": "\ue896", "back": "\u
 IMAGE_CHIP = ("image", "複製圖片", "copy")
 PANEL_W, PANEL_H = RESULT_W_DIP, 178.0  # as wide as the toolbar's result card
 STRIP_H = 90.0  # what stays of the panel while a tool is on: its lower part, the actions and the tools
-HINT_X = 114.0  # where the panel's hint starts: past "框到 1234 個字"
+HINT_X = 124.0  # where the panel's hint starts: past "框到 12,345 字元"
 WITHOUT_SIZE = ("mark", "shift", "grip", "move", "panel", "side", "adjust", "stretch")  # drags that keep the size
 LOUPE = 11  # screen pixels across the glass of the colour picker
 SIDES_FROM = 44.0  # a shorter side of a mark has no handle of its own
@@ -3462,7 +3462,7 @@ class RegionPicker:
     def _copy_selection(self) -> None:
         """The panel stays: another part may be wanted."""
         done = set_clipboard_text(self._selection())
-        self._copied = f"已複製 {count_words(self._selection())} 個字" if done else "沒有複製成功，請再試一次"
+        self._copied = f"已複製 {count_chars(self._selection()):,} 字元" if done else "沒有複製成功，請再試一次"
         log.info("screen capture: %d selected chars copied (%s)", len(self._selection()), "ok" if done else "failed")
         self._draw_panel()
 
@@ -3484,7 +3484,7 @@ class RegionPicker:
         """(what was boxed, the words)."""
         if self._text:
             settled = self._text_ready() and self._refining is None
-            return f"框到 {count_words(self._text)} 個字" + ("" if settled else "，更新中"), self._text
+            return f"框到 {count_chars(self._text):,} 字元" + ("" if settled else "，更新中"), self._text
         if not self._text_ready() or self._refining is not None:
             return "正在辨識文字", ""
         if self._no_ocr:
@@ -3524,7 +3524,7 @@ class RegionPicker:
         if self._stretch_edge:
             hint = STRETCH_HINT
         elif self._selected:
-            hint = self._copied or f"已選 {count_words(self._selection())} 個字　Ctrl+C 複製"
+            hint = self._copied or f"已選 {count_chars(self._selection()):,} 字元　Ctrl+C 複製"
         else:
             hint = self._note or (
                 "等文字辨識完成" if self._waiting_for else "朗讀中" if self._speaking is not None
