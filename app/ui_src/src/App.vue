@@ -75,7 +75,7 @@ import { detectSoftwareRendering, graphicsCap, markSlowFrames } from './utils/gp
 import { FramePacer } from './utils/framePacing'
 import { conversationToMarkdown, exportFileName, type ExportTurn } from './utils/conversationMarkdown'
 import { composerTextOrigin, planSendFlight } from './utils/sendFlight'
-import { parseTranslation, pasteTerm, withTerm } from './utils/translationParser'
+import { parseTranslation, pasteTerm, stripStreamingTags, withTerm } from './utils/translationParser'
 import { stopSpeaking, toggleSpeak } from './utils/tts'
 import { installTooltips, releaseTooltip } from './utils/tooltip'
 import { DEFAULT_SELECTION_ACTIONS, DEFAULT_WEB_SHORTCUTS } from './utils/webShortcuts'
@@ -1244,6 +1244,7 @@ async function handleExport() {
     turns.push({
       user: prev.content,
       assistant: m.content,
+      incomplete: m.incomplete,
       ts: m.timestamp,
       attachments: prev.images?.map((a) => a.name),
     })
@@ -1302,7 +1303,13 @@ function turnsToMessages(turns: HistoryTurn[]): ChatMessage[] {
       // Text-only turns can be regenerated; attachments are not kept in history.
       request: t.attachments?.length ? undefined : { prompt: user },
     })
-    out.push({ id: `h-a-${t.ts}-${i}`, role: 'assistant', content: t.assistant, timestamp: t.ts })
+    out.push({
+      id: `h-a-${t.ts}-${i}`,
+      role: 'assistant',
+      content: t.assistant,
+      incomplete: t.incomplete,
+      timestamp: t.ts,
+    })
   })
   return out
 }
@@ -1352,6 +1359,7 @@ function saveTurnToHistory(pid: string, reply: ChatMessage) {
     ts: Date.now(),
     user: user.content,
     assistant: reply.content,
+    incomplete: reply.incomplete,
     attachments: user.images?.map((a) => a.name),
     messageId: reply.id,
   }).then(() => historyPanelRef.value?.refresh())
@@ -1814,6 +1822,11 @@ function finishTurn(pid: string, target: ChatMessage, payload: StreamEventPayloa
   target.approvals = undefined
   target.durationSeconds = payload.durationSeconds
   target.totalTokens = payload.totalTokens
+  target.incomplete = payload.incomplete || undefined
+  // Cut inside a translation's tag, no card can be drawn: keep its words, not the tag.
+  if (target.incomplete && !parseTranslation(target.content).structured) {
+    target.content = stripStreamingTags(target.content)
+  }
   streamingByPreset[pid] = false
   warmStateByPreset[pid] = 'warm'
   scrollToBottom()

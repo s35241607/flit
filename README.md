@@ -324,6 +324,7 @@ flit/
     ├── speech_player.py          # 動作列的語音播放
     ├── selection_tooltip.py      # 原生 WinForms 反白浮動動作列
     ├── inline_text.py            # 動作列結果的文字整理
+    ├── cut_short.py              # 哪些 API 停止原因代表回覆不完整
     ├── word_card.py              # 單字字典卡：給模型的格式與解析
     ├── notices.py                # 完成通知的判斷
     ├── window_switcher.py        # Alt+W 視窗清單、圖示快取與切換

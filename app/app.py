@@ -2479,16 +2479,18 @@ class FlitApp:
                     f"{first:.2f}s" if first is not None else "n/a",
                     elapsed,
                 )
-                if err:  # logged by the bridge
+                if err and not resp_text:  # logged by the bridge
                     self.selection_tooltip.show_error(err)
                     return
-                cleaned = clean_result(resp_text)
+                # An answer cut short leaves its tag or fence open.
+                cleaned = preview_result(resp_text) if err else clean_result(resp_text)
                 if not cleaned:
                     self.selection_tooltip.show_error("模型未回傳可替換的文字")
                     return
-                if not in_place:
+                if not in_place or err:
+                    # Cut short (err): shown with the reason, never put over the user's text.
                     log.info("inline result [%s] shown in tooltip (chars=%d)", action_name, len(cleaned))
-                    self.selection_tooltip.show_result(action_name, cleaned, elapsed=elapsed)
+                    self.selection_tooltip.show_result(action_name, cleaned, elapsed=elapsed, note=err or "")
                     return
                 if target_hwnd and input_blocked(target_hwnd):
                     copy_to_clipboard(cleaned, private=True)
@@ -2729,12 +2731,13 @@ class FlitApp:
                 self._inline_cancel = None
             elapsed = time.perf_counter() - t0
             log.info("screen capture: %s answered in %.2fs%s", action_id, elapsed, " (failed)" if err else "")
-            result, original = split_picture_answer(answer, done=True)
-            if err or not result:
+            # An answer cut short (text and err) leaves its tag open, like one still coming.
+            result, original = split_picture_answer(answer, done=not err)
+            if not result:
                 self.selection_tooltip.show_error(err or "模型沒有回傳內容")
                 return
             _original(original)
-            self.selection_tooltip.show_result(name, result, elapsed=elapsed)
+            self.selection_tooltip.show_result(name, result, elapsed=elapsed, note=err or "")
 
         def _run() -> None:
             url = encode_image(part.picture)

@@ -48,6 +48,7 @@ from engines import (
 import job_guard
 import model_store
 import tool_policy
+from cut_short import CUT_KINDS, claude_cut, cut_note, gemini_cut
 from storage import get_scratch_dir, whole_text
 
 log = logging.getLogger("flit")
@@ -692,8 +693,9 @@ class TurnLog:
             )
         if kind == "done":
             log.info(
-                "chat turn ok [%s]: first_token=%s done=%s chars=%d%s",
+                "chat turn ok [%s]: first_token=%s done=%s chars=%d%s%s",
                 model, first, took, len(str(event.get("text") or "")), searches,
+                f" incomplete={event['incomplete']}" if event.get("incomplete") else "",
             )
         else:
             error = str(event.get("error") or "")
@@ -2070,6 +2072,7 @@ class AgyBridge:
             acc = []
             total_tokens: int | None = None
             block_reason = ""
+            finish_reason = ""
             try:
                 with urllib.request.urlopen(req, timeout=45) as resp:
                     with self._lock:
@@ -2099,9 +2102,7 @@ class AgyBridge:
                         candidates = chunk.get("candidates") or []
                         if not candidates:
                             continue
-                        finish_reason = str(candidates[0].get("finishReason") or "")
-                        if finish_reason in ("SAFETY", "RECITATION", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII"):
-                            block_reason = finish_reason
+                        finish_reason = str(candidates[0].get("finishReason") or "") or finish_reason
                         parts = (candidates[0].get("content") or {}).get("parts") or []
                         for part in parts:
                             if part.get("thought") is True:
@@ -2120,13 +2121,15 @@ class AgyBridge:
                 if cancel_ev.is_set():
                     return
                 full_text = "".join(acc)
-                if not full_text and block_reason:
+                incomplete = gemini_cut(finish_reason, block_reason)
+                if not full_text and incomplete:
+                    code = block_reason or finish_reason
                     self._emit(
                         {
                             "type": "error",
                             "presetId": preset_id,
                             "messageId": message_id,
-                            "error": f"Gemini API 未回傳內容（原因：{block_reason}）。",
+                            "error": f"Gemini API 未回傳內容（原因：{CUT_KINDS[incomplete]}{f'，{code}' if code else ''}）。",
                         }
                     )
                     return
@@ -2144,6 +2147,7 @@ class AgyBridge:
                         "text": full_text,
                         "durationSeconds": round(time.perf_counter() - t0, 2),
                         "totalTokens": total_tokens,
+                        "incomplete": incomplete,
                     }
                 )
             except urllib.error.HTTPError as err:
@@ -2192,7 +2196,7 @@ class AgyBridge:
         user_content: list[dict[str, Any]],
         cancel_ev: threading.Event,
         on_delta: Callable[[str], None],
-        on_done: Callable[[str, float, Any], None],
+        on_done: Callable[[str, float, Any, str], None],
         on_error: Callable[[str], None],
         preset_id: str = "",
     ) -> None:
@@ -2297,6 +2301,11 @@ class AgyBridge:
             on_error(f"模型拒絕回答這個請求{f'（{category}）' if category else ''}。")
             return
         text = "".join(getattr(b, "text", "") for b in final.content if getattr(b, "type", "") == "text")
+        incomplete = claude_cut(final.stop_reason)
+        if incomplete and not text.strip():
+            # Cut before its first word (still thinking): nothing to show or to go on from.
+            on_error(f"Claude API 未回傳內容（原因：{CUT_KINDS[incomplete]}）。")
+            return
         # Keep the assistant turn exactly as returned (thinking / fallback blocks included).
         with self._history_lock:
             history.append(user_turn)
@@ -2311,7 +2320,7 @@ class AgyBridge:
                 int(getattr(usage, k, 0) or 0)
                 for k in ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
             )
-        on_done(text, round(time.perf_counter() - t0, 2), tokens)
+        on_done(text, round(time.perf_counter() - t0, 2), tokens, incomplete)
 
     def _run_codex(
         self,
@@ -2445,7 +2454,7 @@ class AgyBridge:
         def on_delta(delta: str) -> None:
             self._emit({"type": "delta", "presetId": preset_id, "messageId": message_id, "text": delta})
 
-        def on_done(text: str, elapsed: float, tokens: Any) -> None:
+        def on_done(text: str, elapsed: float, tokens: Any, incomplete: str = "") -> None:
             if on_success is not None:
                 on_success(text)
             self._emit(
@@ -2456,6 +2465,7 @@ class AgyBridge:
                     "text": text,
                     "durationSeconds": elapsed,
                     "totalTokens": tokens,
+                    "incomplete": incomplete,
                 }
             )
 
@@ -2591,9 +2601,13 @@ class AgyBridge:
             if on_delta is not None and not cancel_event.is_set():
                 on_delta(d)
 
-        def _done(text: str, _elapsed: float, _tokens: Any) -> None:
-            if not cancel_event.is_set():
-                on_complete(text.strip(), None if text.strip() else "模型未回傳文字")
+        def _done(text: str, _elapsed: float, _tokens: Any, incomplete: str = "") -> None:
+            if cancel_event.is_set():
+                return
+            if not text.strip():
+                on_complete("", "模型未回傳文字")
+            else:
+                on_complete(text.strip(), cut_note(incomplete) if incomplete else None)
 
         def _error(msg: str) -> None:
             if not cancel_event.is_set():
@@ -2818,7 +2832,9 @@ class AgyBridge:
         touching the user's visible Flit conversation history. `on_delta`
         receives streamed text chunks (agy path) as they arrive. `images` are attachments
         (a boxed part of the screen): in the message itself where the engine takes them
-        there (Claude Code answers about 1 s sooner than when it reads a file first). `run_id`:
+        there (Claude Code answers about 1 s sooner than when it reads a file first).
+        `on_complete` gets (text, None), ("", error), or a text and an error together: an
+        answer the API cut short, which must never replace the user's text. `run_id`:
         INLINE_RUN_2 runs beside the run just started instead of taking its place, and ends
         with it; INLINE_RUN_CHAT has nothing to do with the toolbar's runs."""
         standby_id = INLINE_STANDBY_2 if run_id == INLINE_RUN_2 else INLINE_STANDBY
@@ -2874,8 +2890,16 @@ class AgyBridge:
                         cands = data.get("candidates") or []
                         parts = ((cands[0].get("content") or {}).get("parts") or []) if cands else []
                         text_out = "".join(str(p.get("text") or "") for p in parts).strip()
+                        incomplete = gemini_cut(
+                            cands[0].get("finishReason") if cands else "",
+                            (data.get("promptFeedback") or {}).get("blockReason"),
+                        )
                         if not cancel_event.is_set():
-                            on_complete(text_out, None if text_out else "模型未回傳文字")
+                            if not text_out:
+                                why = f"（原因：{CUT_KINDS[incomplete]}）" if incomplete else ""
+                                on_complete("", f"模型未回傳文字{why}")
+                            else:
+                                on_complete(text_out, cut_note(incomplete) if incomplete else None)
                 except Exception as exc:
                     if not cancel_event.is_set():
                         on_complete("", f"API 連線失敗：{exc}")
