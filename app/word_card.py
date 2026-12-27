@@ -208,8 +208,8 @@ class WordMemory:
                 return
             del self._asked[message_id]
             answer = str(event.get("text") or "")
-            if kind == "error" or parse_word(answer) is None:
-                return  # a sentence after all, or an answer to something else
+            if kind == "error" or event.get("incomplete") or parse_word(answer) is None:
+                return  # a sentence after all, an answer to something else, or half an entry
             while len(self._known) >= self.MAX_WORDS:
                 del self._known[next(iter(self._known))]
             self._known[asked["key"]] = (answer, asked["quick"])

@@ -337,9 +337,13 @@ export interface HistoryRecord {
   attachments?: string[]
   /** The reply this record saves: the host attaches its tool calls (never the page). */
   messageId?: string
+  incomplete?: IncompleteKind
   /** Read back from history: what the turn did with computer access. */
   tools?: { kind: ToolKind; tool: string; summary: string; status: ToolCallStatus }[]
 }
+
+/** Why an API cut a reply short (cut_short.py CUT_KINDS). */
+export type IncompleteKind = 'length' | 'context' | 'safety' | 'recitation' | 'ended' | 'other'
 
 export type HistoryTurn = HistoryRecord
 
@@ -385,6 +389,8 @@ export interface ChatMessage {
   totalTokens?: number
   /** Stopped by the user: the engine never kept this reply as context. */
   stopped?: boolean
+  /** The API ended this reply before it was complete, and why (utils/incomplete.ts). */
+  incomplete?: IncompleteKind
   timestamp: number
   /** User messages: what was actually sent, so the reply can be regenerated. */
   request?: { prompt: string; images?: ImageAttachment[] }
@@ -611,6 +617,8 @@ export interface StreamEventPayload {
   error?: string
   durationSeconds?: number
   totalTokens?: number
+  /** done: why the reply is not whole; '' or absent when it is. */
+  incomplete?: IncompleteKind | ''
   statusText?: string
   quota?: QuotaGroup[]
   models?: ModelOption[]

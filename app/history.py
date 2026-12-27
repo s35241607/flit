@@ -17,6 +17,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from cut_short import CUT_KINDS
 from storage import get_data_dir
 
 log = logging.getLogger("flit")
@@ -134,6 +135,8 @@ def _parse(line: str) -> dict[str, Any] | None:
     for key in ("attachments", "tools"):
         if not isinstance(rec.get(key, []), list):
             rec[key] = []
+    if "incomplete" in rec and not (isinstance(rec["incomplete"], str) and rec["incomplete"] in CUT_KINDS):
+        del rec["incomplete"]
     return rec
 
 
@@ -227,6 +230,9 @@ def append(record: dict[str, Any]) -> bool:
         "assistant": assistant,
         "attachments": [str(a)[:200] for a in attachments][:20] if isinstance(attachments, list) else [],
     }
+    incomplete = str(record.get("incomplete") or "")
+    if incomplete in CUT_KINDS:  # why the API cut the reply short
+        clean["incomplete"] = incomplete
     tools = _tools(record.get("tools"))
     if tools:
         clean["tools"] = tools

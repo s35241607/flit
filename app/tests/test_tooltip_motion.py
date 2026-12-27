@@ -26,7 +26,7 @@ def test_resolve_motion_matches_the_page():
 def test_a_run_with_nothing_new_for_a_minute_says_so():
     tip = object.__new__(st.FloatingSelectionTooltip)
     tip._streaming, tip._pending, tip._progress_at, tip._result_elapsed = True, True, 100.0, None
-    tip._word = None
+    tip._word, tip._result_note = None, ""
     assert tip._result_suffix(100.0 + st.STALL_HINT_S - 1).startswith("思考中")
     assert tip._result_suffix(175.4) == "已 75 秒沒有新內容"
     tip._text_w = lambda _font, text: len(text) * 10
@@ -37,6 +37,9 @@ def test_a_run_with_nothing_new_for_a_minute_says_so():
     assert tip._result_suffix(175.4).startswith("回覆中")
     tip._streaming, tip._result_elapsed = False, 80.0
     assert tip._result_suffix(900.0) == "80.0s"
+    tip._result_note = "結果不完整：已達長度上限"  # an answer cut short: why, not how long
+    assert tip._result_suffix(900.0) == "結果不完整：已達長度上限"
+    tip._result_note = ""
     tip._word = WordCard(word="x")  # a dictionary entry says who wrote it
     assert tip._result_suffix(900.0) == "80.0s · AI 產生"
     assert tip._result_suffix(900.0, 60) == "80.0s"
