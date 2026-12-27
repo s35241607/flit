@@ -2297,21 +2297,23 @@ def set_glass_backdrop(hwnd: int, on: bool) -> bool:
     return extended == 0 and backdrop == 0
 
 
-def copy_to_clipboard(text: str, private: bool = False) -> None:
+def copy_to_clipboard(text: str, private: bool = False) -> bool:
+    """Whether the text is on the clipboard now."""
     if set_clipboard_text(text, private=private):
-        return
+        return True
     if private:
-        return  # clip.exe cannot mark the entry private: leave the clipboard as it is
+        return False  # clip.exe cannot mark the entry private: leave the clipboard as it is
     try:
-        subprocess.run(
+        done = subprocess.run(
             ["clip"],
             input=text.encode("utf-16", errors="surrogatepass"),
             creationflags=subprocess.CREATE_NO_WINDOW,
             check=False,
             timeout=3,
         )
+        return done.returncode == 0
     except Exception:
-        pass
+        return False
 
 
 def _startup_dir() -> Path:

@@ -2089,14 +2089,12 @@ class FloatingSelectionTooltip:
         get_motion: Callable[[], str] | None = None,
         on_speak: Callable[[str, str, str], None] | None = None,
         on_stop_speech: Callable[[], None] | None = None,
-        on_hidden: Callable[[], None] | None = None,
     ) -> None:
         self._get_host_form = get_host_form
         # (kind of the button, text, its language or "") -> read it aloud; the app reports the end with
-        # speech_ended(). `on_hidden` runs on the UI thread each time the toolbar hides.
+        # speech_ended().
         self._on_speak = on_speak
         self._on_stop_speech = on_stop_speech
-        self._on_hidden = on_hidden
         # The button (one of SPEECH_KINDS) whose text is being read, or just failed.
         self._speaking: str = ""
         self._speak_failed: str = ""
@@ -2290,18 +2288,9 @@ class FloatingSelectionTooltip:
 
         return self._post(_ui_warm, "warm")
 
-    def prepare(
-        self,
-        text: str,
-        actions: list[dict[str, Any]],
-        anchor: dict[str, int],
-        action_id: str,
-        skin_id: str = "midnight",
-        ui_zoom: int = 100,
-    ) -> bool:
-        """The action was chosen elsewhere (the capture panel): set the toolbar up for it
-        without showing the action bar. show_busy, show_result or show_toast then opens it
-        at the anchor; 重新生成 runs `action_id` and 換動作 offers `actions`."""
+    def prepare(self, anchor: dict[str, int], skin_id: str = "midnight", ui_zoom: int = 100) -> bool:
+        """Set the toolbar up at `anchor` without showing it: the next show_toast opens
+        there (what was chosen in the capture panel)."""
 
         def _ui_prepare() -> None:
             self._stop_speech()
@@ -2309,37 +2298,11 @@ class FloatingSelectionTooltip:
             self._show_custom = False
             self._orig_expanded = False
             self._result_elapsed = None
-            self._result_text = ""
-            self._text = text
-            self._last_actions = [dict(a) for a in actions]
-            self._last_action_id = action_id
+            self._result_text = self._text = ""
+            self._last_actions, self._last_action_id = [], ""
             self._set_look(anchor, skin_id, ui_zoom)
 
         return self._post(_ui_prepare, "prepare")
-
-    def set_original(self, text: str, still: Callable[[], bool] = lambda: True) -> None:
-        """The original text came after the toolbar was up (text read from a picture):
-        what 原文 and 朗讀原文 use from now on. Ignored unless `still()`."""
-
-        def _ui_set() -> None:
-            if not self._is_shown() or not still() or text == self._text:
-                return
-            self._text = text
-            if self._mode == "result":
-                self._relayout_result()
-
-        self._post(_ui_set, "set_original")
-
-    def press(self, kind: str) -> None:
-        """Press a button of the view that is up, as a click would."""
-
-        def _ui_press() -> None:
-            for _x, _y, _w, _h, it in self._rects:
-                if self._is_shown() and it.get("kind") == kind and it.get("clickable"):
-                    self._trigger_item(it)
-                    return
-
-        self._post(_ui_press, "press")
 
     def speech_ended(self, kind: str, failed: bool = False) -> None:
         """The clip `kind` started has ended (or could not be made)."""
@@ -3622,8 +3585,6 @@ class FloatingSelectionTooltip:
         self._sync_pump()
         if restore_prev:
             self._on_dismiss(True)
-        if self._on_hidden is not None:
-            self._on_hidden()
 
     def _start_ghost(self) -> None:
         form = self._form
