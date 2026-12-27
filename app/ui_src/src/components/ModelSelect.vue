@@ -375,7 +375,7 @@ defineExpose({ toggle, close, isOpen: open })
   padding: 0 5px;
   border-radius: 4px;
   background: var(--bg-hover);
-  color: var(--text-muted);
+  color: var(--text-secondary);
   font-size: 10.5px;
   font-weight: 500;
   line-height: 17px;

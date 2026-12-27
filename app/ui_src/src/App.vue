@@ -4597,6 +4597,17 @@ html[data-motion='full'] .slash-row.active {
   white-space: nowrap;
 }
 
+/* Muted text is too faint on the selected fill (DESIGN.md "Contrast"). */
+.slash-row:hover .slash-desc,
+.slash-row.active .slash-desc {
+  color: var(--text-secondary);
+}
+
+.slash-row:hover .kbd,
+.slash-row.active .kbd {
+  color: var(--text-primary);
+}
+
 .instant-strip {
   display: flex;
   flex-direction: column;
