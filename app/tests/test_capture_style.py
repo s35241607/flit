@@ -91,10 +91,30 @@ def test_a_mixed_colour_is_the_one_it_began_with() -> None:
     assert ci.hsv_of("#808080", 0.6)[0] == 0.6  # a grey keeps the hue that was there
 
 
+def test_the_common_sizes() -> None:
+    for (kind, key), values in cs.PRESETS.items():
+        low, high = cs.limits(kind, key)
+        assert len(values) == 5 and list(values) == sorted(set(values)) and low <= values[0] and values[-1] <= high
+        assert cs.FIRST[kind][key] in values  # what a mark starts with shows as chosen
+    assert set(cs.PRESETS) == {(k, key) for k, look in cs.FIRST.items() for key in ("size", "alpha") if key in look}
+
+
+def test_a_common_size_is_one_press_and_any_other_is_typed(monkeypatch: pytest.MonkeyPatch) -> None:
+    picker = _picker(monkeypatch)
+    _add(picker, "arrow", (400, 200), (500, 260))
+    picker._command("in:set:size:10")
+    picker._command("in:set:size:16")
+    picker._typed("size", "7")
+    assert picker._chosen.width == 7 and picker._styles["arrow"]["size"] == 7
+    for width in (16, 10, 4):
+        assert picker._marks.undo() and picker._marks.done[0].width == width
+    picker._tool, picker._chosen = "spotlight", None
+    picker._command("in:set:alpha:75")
+    assert picker._styles["spotlight"]["alpha"] == 75
+
+
 def test_a_slider_reaches_both_ends() -> None:
-    view, r = ci.View("marker", dict(cs.FIRST["marker"])), (12, 0, 188, 18)
-    assert [ci.slid(view, "size", r, x, 7) for x in (-50, 19, 181, 900)] == [8, 8, 64, 64]
-    assert ci.slid(view, "alpha", r, 100, 7) == 52
+    assert [ci.part_at((12, 0, 188, 18), x, 7) for x in (-50, 19, 100, 181, 900)] == [0, 0, 0.5, 1, 1]
 
 
 def test_the_chosen_mark_changes_and_the_next_one_looks_the_same(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -119,30 +139,31 @@ def test_a_box_never_becomes_invisible(monkeypatch: pytest.MonkeyPatch) -> None:
     _add(picker, "rect", (400, 200), (500, 260))
     picker._command("in:c:")  # no line: it is filled with that colour
     assert (picker._chosen.colour, picker._chosen.fill) == ("", "#E0555A")
-    assert not ci.usable(picker._view(), "slide:size") and picker._chosen.hit((450, 230), 5)
+    assert not ci.usable(picker._view(), "set:size:4") and picker._chosen.hit((450, 230), 5)
     picker._command("in:part:fill")
     picker._command("in:c:")
     assert (picker._chosen.colour, picker._chosen.fill) == ("#E0555A", "")
     assert not picker._chosen.hit((450, 230), 5)
 
 
-def test_one_pull_of_a_slider_is_one_step_to_undo(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_one_pull_along_the_hues_is_one_step_to_undo(monkeypatch: pytest.MonkeyPatch) -> None:
     picker = _picker(monkeypatch)
     _add(picker, "arrow", (400, 200), (500, 260))
     picker._side_at, picker._side = (920, 100), SimpleNamespace(w=200, h=300)
     picker._panel = SimpleNamespace(w=480, h=178)
     monkeypatch.setattr(picker, "_hover_at", lambda _p: None)
+    picker._command("in:mix")
     picker._laid = ci.lay_out(picker._view(), picker._sc, picker._look.measure)
-    r = picker._laid.rect("slide:size")
+    r = picker._laid.rect("hue")
     at = lambda x: (920 + x, 100 + r[1] + 5)  # noqa: E731
     for ends in ((60, 90, 130), (100, 40)):
         picker._press_at(at(ends[0]))
         for x in ends[1:]:
             picker._move_to(at(x))
         picker._release_at(at(ends[-1]))
-    assert picker._chosen.width == ci.slid(picker._view(), "size", r, 40, 7) < 6
-    assert picker._marks.undo() and picker._marks.done[0].width > 9
-    assert picker._marks.undo() and picker._marks.done[0].width == 4 and picker._drag is None
+    last = picker._chosen.colour
+    assert picker._marks.undo() and picker._marks.done[0].colour not in (last, "#E0555A")
+    assert picker._marks.undo() and picker._marks.done[0].colour == "#E0555A" and picker._drag is None
 
 
 def test_the_look_of_a_text(monkeypatch: pytest.MonkeyPatch) -> None:

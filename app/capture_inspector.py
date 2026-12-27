@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from capture_look import Look, colour, round_fill
-from capture_style import COLOURS, TEAL, limits, may_be_none
+from capture_style import COLOURS, PRESETS, TEAL, may_be_none
 from selection_tooltip import DT_BODY, DT_LABEL, DT_LABEL_CENTER, SRCCOPY, _gdi32, _make_round_path, _Surface, hex_rgb, mix_rgb
 
 Rect = tuple[int, int, int, int]
@@ -40,6 +40,7 @@ HINTS: dict[str, tuple[str, str]] = {
     "mix": ("自訂顏色與吸色", ""), "mixback": ("回到色盤", "Esc"), "pick": ("從畫面吸取顏色", ""),
     "dash:0": ("實線", ""), "dash:1": ("虛線", ""), "dash:2": ("點線", ""),
     "round:0": ("直角", ""), "round:1": ("圓角", ""), "round:2": ("大圓角", ""),
+    "type:size": ("自訂大小，點一下輸入", ""), "type:alpha": ("自訂濃淡，點一下輸入", ""),
     "ends:1": ("單向", ""), "ends:2": ("雙向", ""), "ends:0": ("只有線", ""),
 }
 GLYPHS = {"again": "\ue8c8", "delete": "\ue74d", "mixback": "\ue72b", "pick": "\uef3c"}
@@ -79,7 +80,8 @@ class Laid:
 
 def usable(view: View, name: str) -> bool:
     """Whether a control changes anything now: a box without a line has no thickness."""
-    key = name.partition(":")[2] if name.startswith(("slide:", "type:")) else name.partition(":")[0]
+    parts = name.split(":")
+    key = parts[1] if parts[0] in ("set", "type") else parts[0]
     if view.kind == "rect" and key in ("size", "dash"):
         return bool(view.style["line"])
     if view.kind == "rect" and key == "alpha":
@@ -87,7 +89,7 @@ def usable(view: View, name: str) -> bool:
     return True
 
 
-def sliders(view: View) -> tuple[str, ...]:
+def amounts(view: View) -> tuple[str, ...]:
     """A box has its thickness beside the line's colour, the strength beside the fill's: the
     card keeps its height when the tab changes."""
     if view.kind == "rect":
@@ -146,12 +148,11 @@ def lay_out(view: View, sc: Callable[[float], int], measure: Callable[..., tuple
                 x = (a + b - sc(26)) // 2
                 out.buttons.append(((x, y + row * sc(28), x + sc(26), y + row * sc(28) + sc(26)), name))
             y += 2 * sc(28)
-        for key in sliders(view):
+        for key in amounts(view):  # the common ones, and a field for any other
             y += sc(6)
             out.buttons.append(((right - sc(46), y + sc(1), right, y + sc(23)), f"type:{key}"))
-            y = label(LABELS.get((view.kind, key), "粗細"), f"slide:{key}") + sc(2)
-            out.buttons.append(((left, y, right, y + sc(18)), f"slide:{key}"))
-            y += sc(18)
+            y = label(LABELS.get((view.kind, key), "粗細"), f"type:{key}") + sc(2)
+            y = segments([f"set:{key}:{v}" for v in PRESETS[view.kind, key]], y)
         for key, text in CHOICES.get(view.kind, ()):
             y += sc(4)
             y = segments([f"{key}:{i}" for i in ORDER.get(key, (0, 1, 2))], label(text, f"{key}:0"))
@@ -167,11 +168,6 @@ def lay_out(view: View, sc: Callable[[float], int], measure: Callable[..., tuple
 def part_at(r: Rect, x: float, thumb: float) -> float:
     """How far along a slider `x` is, 0 to 1: the thumb never leaves its ends."""
     return max(0.0, min(1.0, (x - r[0] - thumb) / max(1.0, r[2] - r[0] - 2 * thumb)))
-
-
-def slid(view: View, key: str, r: Rect, x: float, thumb: float) -> int:
-    low, high = limits(view.kind, key)
-    return round(low + part_at(r, x, thumb) * (high - low))
 
 
 def hsv_of(text: str, hue: float = 0.0) -> tuple[float, float, float]:
@@ -215,12 +211,16 @@ class Painter:
             if sort == "c" or sort == "mix":
                 self._swatch(g, look, view, r, name, lit, sc, line)
             elif sort == "type":
-                round_fill(g, r, sc(7), rgb["elev"], mix_rgb(rgb["border"], rgb["accent"], 0.6 if lit else 0.0), line)
+                # Ringed like a chosen button when the size is none of the common ones.
+                own = on and (view.kind, value) in PRESETS and view.style[value] not in PRESETS[view.kind, value]
+                round_fill(g, r, sc(7), rgb["elev"], rgb["accent"] if own else mix_rgb(rgb["border"], rgb["accent"], 0.6 if lit else 0.0), line)
                 texts.append(("num", self.value(view, value), *r, rgb["text"] if on else faint, DT_LABEL_CENTER, None))
-            elif sort == "slide":
-                self._slider(g, rgb, view, r, value, on, sc)
-            elif sort in ("part", "dash", "round", "ends"):
-                now = view.part if sort == "part" else str(view.style.get(sort))
+            elif sort in ("part", "set", "dash", "round", "ends"):
+                key, _, amount = value.partition(":")
+                if sort == "set":
+                    now, value = str(view.style[key]), amount
+                else:
+                    now = view.part if sort == "part" else str(view.style.get(sort))
                 chosen = value == now
                 if chosen:
                     round_fill(g, r, sc(6), rgb["bg"], rgb["border"], line)
@@ -232,6 +232,8 @@ class Painter:
                     y = (r[1] + r[3] - sc(9)) // 2
                     self._dot(g, look, (x, y, x + sc(9), y + sc(9)), view.style[value], line)
                     texts.append(("label", text, x + sc(14), r[1], r[2], r[3], ink, DT_LABEL, None))
+                elif sort == "set":
+                    texts.append(("num", value, *r, ink, DT_LABEL_CENTER, None))
                 else:
                     self._line_icon(g, r, name, ink, sc)
             elif name in GLYPHS:
@@ -290,20 +292,6 @@ class Painter:
             pen = Drawing.Pen(colour(look.rgb["accent" if chosen else "border"]), float(max(1.5, 1.6 * line)))
             g.DrawEllipse(pen, x - o, y - o, d + 2 * o, d + 2 * o)
             pen.Dispose()
-
-    @staticmethod
-    def _slider(g: Any, rgb: dict[str, Any], view: View, r: Rect, key: str, on: bool, sc: Callable[[float], int]) -> None:
-        low, high = limits(view.kind, key)
-        thumb = sc(7)
-        part = max(0.0, min(1.0, (view.style[key] - low) / (high - low)))
-        x, y = r[0] + thumb + part * (r[2] - r[0] - 2 * thumb), (r[1] + r[3]) / 2
-        half = sc(4) / 2
-        round_fill(g, (r[0], y - half, r[2], y + half), half, rgb["hover"])
-        if on:
-            round_fill(g, (r[0], y - half, x, y + half), half, rgb["accent"])
-        round_fill(g, (x - thumb, y - thumb, x + thumb, y + thumb), thumb, rgb["bg"])
-        inner = thumb - sc(2)
-        round_fill(g, (x - inner, y - inner, x + inner, y + inner), inner, rgb["accent"] if on else mix_rgb(rgb["bg"], rgb["muted"], 0.5))
 
     @staticmethod
     def _line_icon(g: Any, r: Rect, name: str, ink: tuple[int, int, int], sc: Callable[[float], int]) -> None:

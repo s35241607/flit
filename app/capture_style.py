@@ -20,7 +20,7 @@ COLOURS = (
 )
 TEAL = "#2BA7B5"  # takes the place of "none" where a colour is needed
 STROKES_DIP = (1, 2, 3, 4, 5, 6, 8, 10, 12, 16)
-# The sizes the wheel, [ and ] go through; the slider takes any between the first and the last.
+# The sizes the wheel, [ and ] go through; the field takes any between the first and the last.
 SIZES_DIP: dict[str, tuple[int, ...]] = {
     "rect": STROKES_DIP, "arrow": STROKES_DIP, "pen": STROKES_DIP,
     "marker": (8, 10, 12, 14, 18, 22, 26, 32, 40, 48, 64),
@@ -28,6 +28,17 @@ SIZES_DIP: dict[str, tuple[int, ...]] = {
     "text": (10, 12, 14, 16, 18, 20, 24, 28, 32, 36, 42, 48, 56, 64, 80, 96),
     # A tile is about as tall as a line of screen text or taller: no letter keeps its shape.
     "mosaic": (12, 14, 16, 20, 24, 28, 32, 40),
+}
+# The common sizes and strengths the style card offers as buttons.
+PRESETS: dict[tuple[str, str], tuple[int, ...]] = {
+    **{(kind, "size"): (2, 4, 6, 10, 16) for kind in ("rect", "arrow", "pen")},
+    ("marker", "size"): (14, 22, 32, 48, 64),
+    ("number", "size"): (18, 26, 36, 50, 60),
+    ("text", "size"): (16, 24, 32, 48, 64),
+    ("mosaic", "size"): (12, 16, 24, 32, 40),
+    ("marker", "alpha"): (20, 38, 60, 80, 100),
+    ("rect", "alpha"): (10, 25, 50, 75, 100),
+    ("spotlight", "alpha"): (30, 45, 60, 75, 90),
 }
 ROUNDS_DIP = (0, 6, 16)  # a box's corners: square, round, very round
 

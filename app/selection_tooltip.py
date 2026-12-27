@@ -25,6 +25,7 @@ from hotkey import (
     get_monitor_dpi,
     get_window_monitor_rects,
 )
+from screen_text import count_words
 from word_card import WordCard, is_chinese
 
 log = logging.getLogger("flit")
@@ -992,6 +993,43 @@ def chip_progress(order: int, elapsed: float) -> float:
 def chips_duration(count: int) -> float:
     """Seconds until the last of `count` chips has fully appeared."""
     return CHIP_LEAD_S + min(max(count - 1, 0), 8) * CHIP_STAGGER_S + CHIP_S
+
+
+def bar_layout(
+    chips: list[int], left: int, right: list[int], max_w: int, sc: Callable[[float], int]
+) -> tuple[list[tuple[int, int, int, int]], list[tuple[int, int, int, int]], int, int, int]:
+    """The action bar: the actions, in rows, over a quiet line that says how much is selected
+    (`left` wide, 0 for nothing) and holds the other buttons at its right end (`right`, the
+    last one parted from them). Without `right` there is no such line. Returns the places of
+    the actions, those of the line (what is selected first), the hairline's y (-1: none), and
+    the bar's width and height."""
+    pad, gap, high, low = sc(7), sc(5), sc(30), sc(28)
+    rows: list[tuple[int, int, int, int]] = []
+    x = y = pad
+    for w in chips:
+        if x > pad and x + w + pad > max_w:
+            x, y = pad, y + high + gap
+        rows.append((x, y, w, high))
+        x += w + gap
+    wide = max((r[0] + r[2] for r in rows), default=pad) + pad
+    bottom = y + high + pad if rows else 0
+    if not right:
+        return rows, [], -1, wide, bottom
+    part = sc(9)  # around the hairline before the last button
+    group = sum(right) + sc(2) * max(0, len(right) - 2) + (part if len(right) > 1 else 0)
+    wide = max(wide, pad + left + (sc(16) if left else 0) + group + pad)
+    rule = bottom if rows else -1
+    top = bottom + (max(1, sc(1)) if rows else 0) + sc(3)
+    foot = [(pad, top, left, low)]
+    x = wide - pad - group
+    for i, w in enumerate(right):
+        if i and i == len(right) - 1:
+            x += part
+        elif i:
+            x += sc(2)
+        foot.append((x, top, w, low))
+        x += w
+    return rows, foot, rule, wide, top + low + sc(3)
 
 
 def _item_key(item: dict[str, Any]) -> tuple[str, str]:
@@ -4817,55 +4855,49 @@ class FloatingSelectionTooltip:
                     "clickable": True,
                 }
             )
-        if text.strip() and self._on_speak is not None and self._show_custom:  # (a capture has its own)
-            # The selected text itself, read at once: no model is asked.
-            items.append({"kind": "speak_sel", "id": "__speak__", "num": "S", "clickable": True,
-                          **self._speak_look("speak_sel")})
+        close = {"kind": "close", "id": "__close__", "key": "Esc", "hint": "關閉", "label": "×", "clickable": True}
+        foot: list[dict[str, Any]] = []
+        words = 0
         if self._show_custom:
-            items.append({"kind": "custom", "id": "__custom__", "label": "自訂…", "clickable": True})
-        items.append({"kind": "close", "id": "__close__", "key": "Esc", "hint": "關閉", "label": "×", "clickable": True})
-        self._items = items
+            words = count_words(text)
+            if text.strip() and self._on_speak is not None:
+                # The selected text itself, read at once: no model is asked.
+                foot.append({"kind": "speak_sel", "id": "__speak__", "num": "S", "clickable": True, "quiet": True,
+                             **self._speak_look("speak_sel")})
+            foot.append({"kind": "custom", "id": "__custom__", "label": "自訂…", "clickable": True, "quiet": True,
+                         "glyph": ACTION_GLYPHS["pen-line"]})
+            foot.append(close)
+        else:
+            items.append(close)  # a capture's panel has said and offered the rest
+        self._items = [*items, *foot]
 
         work_left = int(anchor.get("workLeft", 0))
         work_right = int(anchor.get("workRight", 1920))
         max_bar_w = (work_right - work_left) - sc(24)
 
-        pad_x = sc(7)
-        pad_y = sc(6)
-        gap_x = sc(5)
-        gap_y = sc(5)
-        btn_h = sc(30)
-        badge_w = sc(18)
-
         has_icon = bool(self._res is not None and self._res.hfonts.get("icon"))
-        widths: list[int] = []
-        for it in items:
+
+        def width(it: dict[str, Any]) -> int:
             if it["kind"] == "close":
-                widths.append(sc(26))
-                continue
-            text_w = self._text_w("label", it["label"])
-            if it["kind"] in ("action", "speak_sel"):
-                # icon, name, then its key (↵ / 1-9) on the right.
-                lead = sc(9) + (sc(13) + sc(6) if has_icon else 0)
-                widths.append(lead + text_w + sc(8) + badge_w + sc(6))
-            else:
-                widths.append(sc(10) + text_w + sc(10))
-        widths = [min(w, max_bar_w - 2 * pad_x) for w in widths]  # a very long action name
+                return sc(28)
+            # icon, name, then its key (↵ / 1-9) on the right.
+            w = sc(9) + (sc(13) + sc(6) if has_icon else 0) + self._text_w("label", it["label"])
+            w += sc(8) + sc(18) + sc(6) if it.get("num") else sc(9)
+            return min(w, max_bar_w - 2 * sc(7))  # a very long action name
 
-        rects: list[tuple[int, int, int, int, dict[str, Any]]] = []
-        cur_x = pad_x
-        cur_y = pad_y
-        max_row_right = pad_x
-        for it, bw in zip(items, widths):
-            if cur_x > pad_x and cur_x + bw + pad_x > max_bar_w:
-                cur_x = pad_x
-                cur_y += btn_h + gap_y
-            rects.append((cur_x, cur_y, bw, btn_h, it))
-            cur_x += bw + gap_x
-            max_row_right = max(max_row_right, cur_x - gap_x)
-
-        total_w = max_row_right + pad_x
-        total_h = cur_y + btn_h + pad_y
+        count = {"kind": "count", "label": f"已選 {words:,} 字" if words else "", "clickable": False}
+        chips, line, rule, total_w, total_h = bar_layout(
+            [width(it) for it in items], sc(6) + self._text_w("label", count["label"]) + sc(2) if words else 0,
+            [width(it) for it in foot], max_bar_w, sc,
+        )
+        rects = [(*r, it) for r, it in zip(chips, items)]
+        rects += [(*r, it) for r, it in zip(line, [count, *foot])]
+        hair = max(1, sc(1))
+        if rule >= 0:
+            rects.append((0, rule, total_w, hair, {"kind": "rule", "label": "", "clickable": False}))
+        if len(line) > 2:
+            x, y, _w, h = line[-1]
+            rects.append((x - sc(5), y + sc(5), hair, h - 2 * sc(5), {"kind": "rule", "label": "", "clickable": False}))
         self._rects = rects
         self._chip_count = len(rects)
         self._hover_idx = -1
@@ -5061,6 +5093,10 @@ class FloatingSelectionTooltip:
             if clip is not None and (rx > clip[2] or ry > clip[3] or rx + rw < clip[0] or ry + rh < clip[1]):
                 continue
             kind = it["kind"]
+            if kind == "rule":
+                brush.Color = gcol(c_border)
+                ov["fill_rect"](g, brush, float(rx), float(ry), float(rw), float(rh))
+                continue
             hv = self._hover_level(idx, it)
             appear = 1.0
             if chips_elapsed is not None:
@@ -5130,6 +5166,11 @@ class FloatingSelectionTooltip:
                     if sw > 4:
                         texts.append(("label", suffix, sx, int(ry), sx + sw, int(ry + rh), c_muted,
                                       DT_LABEL | DT_END_ELLIPSIS, None))
+                continue
+
+            if kind == "count":  # how much is selected: said, not pressed
+                texts.append(("label", str(it["label"]), int(round(rx + 6 * s)), int(ry), int(rx + rw), int(ry + rh),
+                              mix_rgb(c_bg, c_muted, appear), DT_LABEL, None))
                 continue
 
             if kind == "orig_body":
@@ -5215,8 +5256,9 @@ class FloatingSelectionTooltip:
             elif kind == "lookup":
                 rest_fill, hover_fill = c_bg, c_accent_bg
                 txt = mix_rgb(c_text, c_accent, hv)
-            elif kind in ("custom", "cancel") or pill:
-                rest_fill = c_elev if kind != "custom" else c_bg
+            elif it.get("quiet") or kind == "cancel" or pill:
+                # (quiet: under the actions, no outline until hovered)
+                rest_fill = c_bg if it.get("quiet") else c_elev
                 hover_fill = c_accent_bg
                 txt = mix_rgb(c_muted, c_accent, hv)
             else:
@@ -5224,7 +5266,7 @@ class FloatingSelectionTooltip:
                 rest_fill, hover_fill = c_bg, c_accent_bg
                 txt = mix_rgb(c_text, c_accent, hv)
                 icon_c = mix_rgb(c_muted, c_accent, hv)
-            outlined = (kind in ("action", "speak_sel", "lookup") and not primary) or pill
+            outlined = (kind in ("action", "lookup") and not primary) or pill
             rest_border = c_border if outlined else rest_fill
             # At full motion the chips' hover fill is the gliding highlight (drawn over
             # them below); elsewhere each button fades its own fill.
@@ -5267,7 +5309,7 @@ class FloatingSelectionTooltip:
 
             if kind == "close" and not pill:
                 texts.append(("close", "×", int(rx), int(ry), int(rx + rw), int(ry + rh), txt, DT_LABEL_CENTER, None))
-            elif kind in ("action", "speak_sel"):
+            elif kind in ("action", "speak_sel", "custom"):
                 lx = int(round(rx + 9 * s))
                 if has_icon:
                     isz = int(round(13 * s))
@@ -5275,13 +5317,15 @@ class FloatingSelectionTooltip:
                                   icon_c or txt, DT_LABEL_CENTER, None))
                     lx += isz + int(round(6 * s))
                 kw = int(round(18 * s))
-                kx = int(round(rx + rw - 6 * s)) - kw
+                keyed = bool(it.get("num"))
+                kx = int(round(rx + rw - 6 * s)) - kw if keyed else int(rx + rw)
                 ky = int(round(ry + (rh - kw) / 2.0))
-                badges.append((float(kx), float(ky), float(kw), float(kw), 4.5 * s, badge_bg,
-                               self._press_scale_of(it, PRESS_BADGE_SCALE, now, pressed_pose)))
-                if primary and has_icon:
+                if keyed:
+                    badges.append((float(kx), float(ky), float(kw), float(kw), 4.5 * s, badge_bg,
+                                   self._press_scale_of(it, PRESS_BADGE_SCALE, now, pressed_pose)))
+                if keyed and primary and has_icon:
                     texts.append(("icon", ICON_GLYPHS["enter"], kx, ky, kx + kw, ky + kw, num_c, DT_LABEL_CENTER, None))
-                else:
+                elif keyed:
                     texts.append(("num", "↵" if primary else str(it["num"]), kx, ky, kx + kw, ky + kw, num_c,
                                   DT_LABEL_CENTER, None))
                 texts.append(("label", str(it["label"]), lx, int(ry), max(lx + 1, kx - int(round(6 * s))),

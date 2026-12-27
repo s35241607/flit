@@ -313,6 +313,26 @@ def test_action_icons_map_to_glyphs():
     assert offered and set(offered) <= set(st.ACTION_GLYPHS)
 
 
+def test_the_bar_has_its_actions_above_and_the_rest_below():
+    sc = lambda v: round(v * 1.5)  # noqa: E731
+    chips, foot, rule, w, h = st.bar_layout([120, 160, 200], 90, [100, 90, 42], 2000, sc)
+    assert len({r[1] for r in chips}) == 1 and chips[0][0] == sc(7) == w - chips[-1][0] - chips[-1][2]
+    count, *buttons = foot
+    assert count[0] == chips[0][0] and buttons[-1][0] + buttons[-1][2] == chips[-1][0] + chips[-1][2]
+    assert max(r[1] + r[3] for r in chips) < rule < min(r[1] for r in foot) and h > foot[0][1] + foot[0][3]
+    row = [count, *buttons]
+    assert all(a[0] + a[2] < b[0] for a, b in zip(row, row[1:]))
+    # One short action: the line below decides the width, and nothing in it touches.
+    _c, foot, _r, w, _h = st.bar_layout([60], 90, [100, 90, 42], 2000, sc)
+    assert foot[0][0] + foot[0][2] + sc(16) == foot[1][0] and foot[-1][0] + foot[-1][2] == w - sc(7)
+    # A narrow screen: the actions wrap, the line stays one line under them.
+    chips, foot, rule, w, _h = st.bar_layout([300] * 4, 90, [100, 90, 42], 700, sc)
+    assert len({r[1] for r in chips}) == 2 and w <= 700 and rule > chips[-1][1] + chips[-1][3]
+    # After a capture there is no second line, and without actions no hairline.
+    assert st.bar_layout([120, 42], 0, [], 2000, sc)[1:3] == ([], -1)
+    assert st.bar_layout([], 90, [42], 2000, sc)[2] == -1
+
+
 def test_shimmer_light_moves_right_without_a_jump():
     w = 100.0
     span = st.SHIMMER_SPAN * w

@@ -654,7 +654,7 @@ class RegionPicker:
         self._part = "line"  # which colour the palette sets
         self._mixing = self._picking = False  # a colour of one's own; ...taken from the screen
         self._hsv = (0.0, 0.7, 0.9)
-        self._turn = 0  # one more with every slider taken: what one does is one step to undo
+        self._turn = 0  # one more with every pull along the shades or hues: each is one step to undo
         self._entry: tuple[str, Any] | None = None  # (what is typed, its text box)
         self._ghost: tuple[Card, tuple[int, int]] | None = None  # the panel fading into its strip, or back
         self._fold_t0 = 0.0
@@ -1000,7 +1000,7 @@ class RegionPicker:
             if self._on_words(p):
                 self._press_words(p, extend)
                 return
-            if button.startswith(("in:slide:", "in:sv", "in:hue")):
+            if button in ("in:sv", "in:hue"):
                 self._turn += 1
                 self._drag = ("adjust", p, None, button[3:])
                 self._adjust(button[3:], p)
@@ -1489,6 +1489,9 @@ class RegionPicker:
             self._picking = not self._picking
             self._move_loupe(self._pointer_at)
             self._draw_panel()
+        elif sort == "set":
+            key, _, amount = value.partition(":")
+            self._put_look({key: int(amount)})
         elif sort in ("dash", "round", "ends"):
             self._put_look({sort: int(value)})
         elif sort == "type":
@@ -1725,18 +1728,12 @@ class RegionPicker:
         self._hsv = inspector.hsv_of(value or capture_style.COLOURS[0], self._hsv[0])
 
     def _adjust(self, name: str, p: tuple[int, int]) -> None:
-        """A slider, or the shades and hues, held at `p`."""
+        """The shades or the hues, held at `p`."""
         r = self._laid.rect(name)
         if r is None or self._side_at is None:
             return
         x, y, thumb = p[0] - self._side_at[0], p[1] - self._side_at[1], self._sc(7)
         nudge = f"{name}{self._turn}"
-        if name.startswith("slide:"):
-            key = name[6:]
-            value = inspector.slid(self._view(), key, r, x, thumb)
-            if value != self._look_now()[key]:
-                self._put_look({key: value}, nudge)
-            return
         hue, s, v = self._hsv
         if name == "hue":
             hue = min(0.999, inspector.part_at(r, x, thumb))
