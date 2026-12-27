@@ -147,7 +147,7 @@ Runtime locations: program `%LOCALAPPDATA%\Programs\Flit\app` (with its `.venv`)
   ```powershell
   uv run --no-project --with pytest python -m pytest app/tests -q
   ```
-- GitHub Actions runs the same suite on Windows for every pull request and push to `main` (`.github/workflows/test.yml`), then installs Flit there with `install.ps1`, imports `app.py` in the installed copy and syncs it with `deploy-local.ps1`; on Linux most of its files cannot even be imported (`ctypes.WinDLL`). Nothing there shows a window: what is seen on the screen still has to be checked on a real desktop.
+- GitHub Actions runs the same suite on Windows for every pull request and push to `main` (`.github/workflows/test.yml`), then installs Flit there with `install.ps1`, imports `app.py` in the installed copy and starts it with `deploy-local.ps1` (which confirms the boot); on Linux most of its files cannot even be imported (`ctypes.WinDLL`). Nothing there shows a window: what is seen on the screen still has to be checked on a real desktop.
 - For an import-level smoke test use the installed venv (it has `pywebview` / `pythonnet`) from `app\`, with a throwaway data dir so the real settings and log are untouched:
   ```powershell
   $env:FLIT_DATA_DIR = (New-Item -ItemType Directory -Force "$env:TEMP\flit-smoke").FullName
