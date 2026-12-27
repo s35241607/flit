@@ -54,12 +54,18 @@ FIRST: dict[str, dict[str, Any]] = {
     "spotlight": {"alpha": 45},  # as dark as around the box
 }
 LIMITS = {"alpha": (5, 100), "dash": (0, 2), "round": (0, 2), "ends": (0, 2)}
+# The panel as the user has pulled it, in DIPs: its width, how much taller than two lines of
+# the words, and whether it is open that far.
+PANEL = {"wide": 480, "more": 0, "open": 0}
+PANEL_LIMITS = {"wide": (480, 4000), "more": (0, 4000), "open": (0, 1)}
 # Kinds that take over what is chosen for one of them.
 SHARED = {"line": ("rect", "arrow", "pen", "number"), "size": ("rect", "arrow", "pen")}
 _HEX = re.compile(r"#[0-9A-F]{6}")
 
 
 def limits(kind: str, key: str) -> tuple[int, int]:
+    if kind == "panel":
+        return PANEL_LIMITS[key]
     if key == "size":
         return SIZES_DIP[kind][0], SIZES_DIP[kind][-1]
     return (10, 90) if (kind, key) == ("spotlight", "alpha") else LIMITS[key]
@@ -91,7 +97,7 @@ def _checked(kind: str, key: str, value: Any, first: Any) -> Any:
 def clean(raw: Any) -> dict[str, dict[str, Any]]:
     """Every kind with every field, whatever was in the file."""
     raw = raw if isinstance(raw, dict) else {}
-    out = copy.deepcopy(FIRST)
+    out = {**copy.deepcopy(FIRST), "panel": dict(PANEL)}
     for kind, fields in out.items():
         saved = raw.get(kind)
         if isinstance(saved, dict):

@@ -31,6 +31,14 @@ from selection_tooltip import (
     palette_rgb,
 )
 
+COLORONCOLOR = 3
+_gdi32.StretchBlt.argtypes = [
+    wintypes.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+    wintypes.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.DWORD,
+]
+_gdi32.StretchBlt.restype = wintypes.BOOL
+_gdi32.SetStretchBltMode.argtypes = [wintypes.HDC, ctypes.c_int]
+_gdi32.SetStretchBltMode.restype = ctypes.c_int
 _gdi32.GetTextExtentExPointW.argtypes = [
     wintypes.HDC, wintypes.LPCWSTR, ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_int),
     ctypes.POINTER(ctypes.c_int), ctypes.POINTER(wintypes.SIZE),
@@ -297,7 +305,9 @@ class Card:
     or faded needs (7 ms). At rest only the inside of `face` is copied over that: nothing
     may be drawn in the corners."""
 
-    def __init__(self, w: int, h: int, look: Look, dpi_scale: float) -> None:
+    def __init__(self, w: int, h: int, look: Look, dpi_scale: float, like: Card | None = None) -> None:
+        """`like`: a card of another size with the same look. Its shadow, corners and border
+        are taken over (1 ms; drawing them anew takes 50 on a large card)."""
         import System.Drawing as Drawing  # type: ignore
 
         self.w, self.h = w, h
@@ -310,10 +320,28 @@ class Card:
         self._look = look
         self._line = float(max(1, round(dpi_scale)))
         self._corner = DWM_CORNER_DIP * dpi_scale
-        self._shadow.graphics.Clear(Drawing.Color.Transparent)
-        _Afterimage._draw_shadow(self._shadow.graphics, (ml, mt, w, h), size, self._corner, dpi_scale, look.light)
-        self._shadow.flush()
         self._composed = False
+        if like is None or not self._take_outside(like):
+            self._shadow.graphics.Clear(Drawing.Color.Transparent)
+            _Afterimage._draw_shadow(self._shadow.graphics, (ml, mt, w, h), size, self._corner, dpi_scale, look.light)
+        self._shadow.flush()
+
+    def _take_outside(self, like: Card) -> bool:
+        """What is around the face of another card: its corners as they are, one row and
+        one column of its sides repeated between them. False when one of the two is too small for that."""
+        a, b = self._shadow, like._shadow
+        ml, mt, mr, mb = self.margins
+        x, y = 2 * max(ml, mr) + int(self._corner), mt + mb + int(self._corner)
+        if like.margins != self.margins or min(a.w, b.w) <= 2 * x or min(a.h, b.h) <= 2 * y:
+            return False
+        for new, old in ((self._shadow, like._shadow), (self._out, like._out)):
+            _gdi32.SetStretchBltMode(new.hdc, COLORONCOLOR)
+            for dx, dw, sx, sw in ((0, x, 0, x), (x, new.w - 2 * x, x, 1), (new.w - x, x, old.w - x, x)):
+                for dy, dh, sy, sh in ((0, y, 0, y), (y, new.h - 2 * y, y, 1), (new.h - y, y, old.h - y, y)):
+                    _gdi32.StretchBlt(new.hdc, dx, dy, dw, dh, old.hdc, sx, sy, sw, sh, SRCCOPY)
+        # At rest `show` covers all that is not outline with the face.
+        self._composed = like._composed
+        return True
 
     def stale(self) -> None:
         """Before it is drawn anew after a while out of sight."""

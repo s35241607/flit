@@ -235,6 +235,93 @@ def test_the_hint_stands_beside_its_button_and_goes_with_it() -> None:
     picker._tip.drop.assert_called()
 
 
+@pytest.mark.parametrize("lines", [1, 2, 9, 300])
+def test_the_words_start_at_the_top_of_a_tall_panel(lines: int) -> None:
+    picker = sc.RegionPicker(lambda: None)
+    picker._scale, picker._work = 1.5, (0, 0, 2560, 1400)
+    picker._layout = lambda: SimpleNamespace(line_h=29, height=lines * 29)
+    picker._text = "x"
+    start = picker._words_origin()
+    assert 0 < start[1] - picker._field()[1] < 29
+    for picker._taller in (30, 400, 900):  # unfolded or pulled: nothing moves
+        assert picker._words_origin() == start
+        assert start[1] + picker._words_shown() <= picker._field()[3]
+
+
+def test_a_pulled_panel_keeps_the_other_edges_and_its_least_size() -> None:
+    was, least, room = (700, 400, 1180, 578), (480, 178), (8, 8, 1912, 1032)
+    assert sc.stretched(was, "se", 100, 50, least, room) == (700, 400, 1280, 628)
+    assert sc.stretched(was, "nw", -100, -50, least, room) == (600, 350, 1180, 578)
+    assert sc.stretched(was, "nw", 300, 300, least, room) == was == sc.stretched(was, "se", -300, -300, least, room)
+    assert sc.stretched(was, "se", 9000, 9000, least, room) == (700, 400, 1912, 1032)
+    assert sc.stretched(was, "nw", -9000, -9000, least, room) == (8, 8, 1180, 578)
+
+
+@pytest.mark.parametrize("scale", [1.0, 1.25, 1.5, 2.0])
+def test_the_panel_is_pulled_to_a_size_and_keeps_it(monkeypatch: pytest.MonkeyPatch, scale: float) -> None:
+    work = (0, 0, 2560, 1400)
+    monkeypatch.setattr(sc, "region_anchor", lambda _r: {
+        "workLeft": 0, "workTop": 0, "workRight": work[2], "workBottom": work[3], "dpi": 96 * scale})
+    monkeypatch.setattr(sc, "Card", lambda w, h, *_a, **_k: SimpleNamespace(
+        w=w, h=h, dispose=lambda: None, room=lambda x, y: (x, y, x + w, y + h)))
+    picker = sc.RegionPicker(lambda: None)
+    look = SimpleNamespace(measure=lambda text, *_a, **_k: (len(text) * 13, 17))
+    picker._look = look
+    picker._use_look = lambda: look
+    picker._pump = MagicMock()
+    picker._form = MagicMock()
+    picker._cursors = {name: name for name in ("nw", "ne", "se", "sw", "n", "s", "e", "w", "text", "move", "hand", "")}
+    for name in ("_draw_panel", "_invalidate", "_measure_lines", "_arrow_cursor"):
+        monkeypatch.setattr(picker, name, lambda *_a, **_k: None)
+    monkeypatch.setattr(picker, "_layout", lambda: SimpleNamespace(line_h=17, height=40 * 17))
+    monkeypatch.setattr(sc.RegionPicker, "_on_words", lambda _self, _p: False)
+    monkeypatch.setattr(sc._user32, "GetDoubleClickTime", lambda: 500)
+    picker._box, picker._editing = (900, 100, 1500, 300), True
+    picker._put_panel()
+    (x, y), w, h = picker._panel_at, picker._panel.w, picker._panel.h
+    assert picker._stretch_at((x + w // 2, y + h // 2)) == "" and picker._stretch_at((x + w, y + h)) == "se"
+
+    def pull(start: tuple[int, int], *steps: tuple[int, int]) -> None:
+        picker._press_at(start)
+        for p in steps:
+            picker._move_to(p)
+            picker._stretch()  # the frame
+        picker._release_at(steps[-1] if steps else start)
+
+    pull((x + w, y + h), (x + w + 50, y + h + 40), (x + w + 210, y + h + 330))
+    assert picker._panel_at == (x, y) and (picker._panel.w, picker._panel.h) == (w + 210, h + 330)
+    assert picker._unfolded and picker._drag is None and picker._words_shown() >= 330
+    # Every button is inside, and those of the right end went along.
+    assert all(r[2] <= w + 210 and r[3] <= h + 330 for r, _n in picker._buttons)
+    assert next(r for r, n in picker._buttons if n == "image")[2] == w + 210 - picker._sc(10)
+    pull((x, y + 60), (x - 30, y + 90))  # the left edge alone: the height stays
+    assert picker._panel_at == (x - 30, y) and (picker._panel.w, picker._panel.h) == (w + 240, h + 330)
+    # The chevron still folds it, at the same width, and opens it to the same size.
+    picker._command("more")
+    assert (picker._panel.w, picker._panel.h) == (w + 240, h)
+    picker._command("more")
+    assert (picker._panel.w, picker._panel.h) == (w + 240, h + 330)
+    kept = clean(picker._styles)["panel"]
+    assert kept["open"] == 1 and abs(kept["wide"] * scale - w - 240) <= scale and abs(kept["more"] * scale - 330) <= scale
+    # Another box: as large, inside the screen. With a tool on it is the strip and has no edges to pull.
+    picker._dragged_to = None
+    picker._set_box((100, 900, 700, 1300))
+    picker._put_panel()
+    x, y = picker._panel_at
+    assert picker._panel.h > h and x >= 0 and y >= 0 and x + picker._panel.w <= work[2] and y + picker._panel.h <= work[3]
+    picker._tool = "pen"
+    picker._put_panel()
+    assert picker._panel.h == picker._sc(sc.STRIP_H) and picker._stretch_at((picker._panel_at[0], picker._panel_at[1] + 30)) == ""
+    picker._tool = ""
+    picker._put_panel()
+    # A double click on an edge: its own size again.
+    edge = picker._panel_at[0] + picker._panel.w, picker._panel_at[1] + picker._panel.h // 2
+    pull(edge)
+    assert picker._panel.w == w + 240  # a click alone changes nothing
+    pull(edge)
+    assert (picker._panel.w, picker._panel.h) == (w, h) and clean(picker._styles)["panel"]["open"] == 0
+
+
 @pytest.mark.parametrize("box", [(100, 100, 700, 300), (100, 700, 700, 1000), (0, 0, 1900, 1040), (700, 20, 900, 1030)])
 @pytest.mark.parametrize("more", [30, 300, 5000])
 def test_unfolding_the_words_moves_nothing_away_from_the_box(box: sc.Rect, more: int) -> None:

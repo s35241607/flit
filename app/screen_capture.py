@@ -309,6 +309,7 @@ TOOL_HINTS: dict[str, tuple[str, str]] = {
     "points": ("把圖交給 AI，在卡片回答", "3"), "own": ("在主視窗輸入問題", "4"),
 }
 REST_HINT = "拖曳邊角可調整範圍"
+STRETCH_HINT = "拖曳調整面板大小，點兩下還原"
 MARKS_HINT = "點標註可調整或刪除"
 CHOSEN_HINT = "拖曳移動，Delete 刪除"
 NUMBER_HINT = "拖曳移動，點兩下改說明"
@@ -327,7 +328,7 @@ IMAGE_CHIP = ("image", "複製圖片", "copy")
 PANEL_W, PANEL_H = RESULT_W_DIP, 178.0  # as wide as the result card that takes its place
 STRIP_H = 90.0  # what stays of the panel while a tool is on: its lower part, the actions and the tools
 HINT_X = 114.0  # where the panel's hint starts: past "框到 1234 個字"
-WITHOUT_SIZE = ("mark", "shift", "grip", "move", "panel", "side", "adjust")  # drags that keep the size
+WITHOUT_SIZE = ("mark", "shift", "grip", "move", "panel", "side", "adjust", "stretch")  # drags that keep the size
 LOUPE = 11  # screen pixels across the glass of the colour picker
 SIDES_FROM = 44.0  # a shorter side of a mark has no handle of its own
 
@@ -480,6 +481,21 @@ def moved(box: Rect, dx: int, dy: int, bounds: Rect) -> Rect:
     return box[0] + dx, box[1] + dy, box[2] + dx, box[3] + dy
 
 
+def stretched(was: Rect, edges: str, dx: int, dy: int, least: tuple[int, int], bounds: Rect) -> Rect:
+    """`was` with the named edges pulled: never smaller than `least`, inside `bounds`, and
+    the edges that are not pulled stay exactly where they are."""
+    left, top, right, bottom = was
+    if "w" in edges:
+        left = max(min(left, bounds[0]), min(right - least[0], max(bounds[0], left + dx)))
+    if "e" in edges:
+        right = min(max(right, bounds[2]), max(left + least[0], min(bounds[2], right + dx)))
+    if "n" in edges:
+        top = max(min(top, bounds[1]), min(bottom - least[1], max(bounds[1], top + dy)))
+    if "s" in edges:
+        bottom = min(max(bottom, bounds[3]), max(top + least[1], min(bounds[3], bottom + dy)))
+    return left, top, right, bottom
+
+
 def panel_place(box: Rect, w: int, h: int, work: Rect, gap: int) -> tuple[int, int]:
     """Under the box, else above it, else beside it, else over its bottom edge; always
     inside the work area."""
@@ -513,16 +529,17 @@ def beside_place(box: Rect, w: int, h: int, work: Rect, panel: Rect, gap: int) -
 
 
 def panel_unfold(
-    box: Rect, at: tuple[int, int], h: int, more: int, work: Rect, gap: int, dragged: bool = False
+    box: Rect, at: tuple[int, int], h: int, more: int, work: Rect, gap: int, dragged: bool = False, pulled: bool = False
 ) -> tuple[tuple[int, int], int]:
     """(where the panel goes, its height) once `more` pixels of words are to show as well.
     The edge that faces the box stays where it is; only when little fits on that side does
-    the panel reach over the box. One the user has `dragged` keeps its top edge."""
+    the panel reach over the box. One the user has `dragged` keeps its top edge, and one
+    `pulled` to a size may be as tall as there is room."""
     x, y = at
     above = not dragged and y + h <= box[1]
     room = (y + h - work[1] if above else work[3] - y) - gap
-    tall = min(h + max(0, more), max(room, 2 * h), work[3] - work[1] - 2 * gap, 3 * h)
-    tall = max(h, tall)
+    tall = min(h + max(0, more), max(room, 2 * h), work[3] - work[1] - 2 * gap)
+    tall = max(h, tall if pulled else min(tall, 3 * h))
     new = y + h - tall if above else y
     return (x, max(work[1] + gap, min(work[3] - gap - tall, new)) if tall > h else y), tall
 
@@ -694,6 +711,9 @@ class RegionPicker:
         self._hover_box: Any = None  # (x, y, width springs, at rest)
         self._unfolded = False  # the panel shows more than two lines of the words
         self._taller = 0  # ...by this much
+        self._stretch_edge = ""  # the edge or corner of the panel under the pointer
+        self._stretch_to: Rect | None = None  # where a pull has it, until the next frame
+        self._stretched_at: tuple[float, str] = (0.0, "")  # the last press on an edge
         self._scroll = 0  # of the words, in pixels
         self._words: TextLayout | None = None
         self._pages: dict[bool, _Surface] = {}  # the words drawn once: as they are, selected
@@ -996,6 +1016,15 @@ class RegionPicker:
         if self._picking and not button:
             self._take_colour(p)
             return
+        edge = self._stretch_at(p)
+        if edge and self._panel_at is not None and self._panel is not None:
+            before, self._stretched_at = self._stretched_at, (_now(), edge)
+            if edge == before[1] and _now() - before[0] <= _user32.GetDoubleClickTime() / 1000:
+                self._unstretch()
+                return
+            x, y = self._panel_at
+            self._drag = ("stretch", p, (x, y, x + self._panel.w, y + self._panel.h), edge)
+            return
         if button:
             if self._on_words(p):
                 self._press_words(p, extend)
@@ -1077,6 +1106,15 @@ class RegionPicker:
             if edges or max(abs(dx), abs(dy)) >= self._sc(4):
                 self._drag = (what, start, box, "moving")
                 self._drag_side(box, dx, dy)
+        elif what == "stretch" and box is not None:
+            if p != start:
+                self._stretched_at = (0.0, "")  # no click
+            gap, work = self._sc(8), self._work
+            self._stretch_to = stretched(
+                box, edges, p[0] - start[0], p[1] - start[1], (self._sc(PANEL_W), self._sc(PANEL_H)),
+                (work[0] + gap, work[1] + gap, work[2] - gap, work[3] - gap),
+            )
+            self._pump.start()  # the next frame has it so (_animate)
         elif what == "adjust":
             self._adjust(edges, p)
         elif what == "new":
@@ -1167,6 +1205,12 @@ class RegionPicker:
         if what in ("side", "adjust"):
             self._hover_at(p)
             return
+        if what == "stretch":
+            self._stretch()
+            if self._subject():
+                self._put_panel()  # the style card goes where there is room now
+            self._hover_at(p)
+            return
         if what == "panel":
             if not how:
                 self._select(0, 0)  # a click beside the words
@@ -1233,6 +1277,11 @@ class RegionPicker:
         if not self._editing:
             return
         button = self._button_at(p)
+        edge = self._stretch_at(p)
+        if edge != self._stretch_edge:
+            self._stretch_edge = edge
+            self._draw_panel()  # its hint
+        button = button or ("panel" if edge else "")
         if self._picking:
             self._move_loupe(p)
         grip = "" if button or self._picking else self._grip_at(p)
@@ -1257,7 +1306,10 @@ class RegionPicker:
             cursor = "move"
         else:
             cursor = edges or ("" if not inside or self._picking else "text" if self._tool == "text" else "" if self._tool else "move")
-        if button == "panel" and self._on_words(p):
+        if edge:
+            if self._form.Cursor != self._cursors[edge]:
+                self._form.Cursor = self._cursors[edge]
+        elif button == "panel" and self._on_words(p):
             self._form.Cursor = self._cursors["text"]
         elif button in ("panel", "in:"):
             self._form.Cursor = self._arrow_cursor()
@@ -1371,8 +1423,8 @@ class RegionPicker:
         elif self._drag is not None and self._drag[0] in ("mark", "shift", "grip"):
             self._drag, self._live = None, None
             self._redraw_marks()
-        elif self._drag is not None and self._drag[0] in ("side", "adjust"):
-            self._drag = None
+        elif self._drag is not None and self._drag[0] in ("side", "adjust", "stretch"):
+            self._drag = self._stretch_to = None
         elif self._picking or self._mixing:
             self._command("pick" if self._picking else "mixback")
         elif self._asking:
@@ -1514,6 +1566,8 @@ class RegionPicker:
                 self._redraw_marks()
         elif name == "more":
             self._unfolded, self._scroll = not self._unfolded, 0
+            size = self._styles["panel"]
+            size["open"] = int(self._unfolded and size["more"] > 0)
             self._put_panel()
         elif name == "close":
             self._go(self._on_cancel)
@@ -2275,7 +2329,7 @@ class RegionPicker:
         self._aim = []
         self._scan_t0 = self._beam_t0 = self._beam_done = self._handles_t0 = 0.0
         self._box = box
-        self._unfolded, self._scroll = False, 0  # other words
+        self._unfolded, self._scroll = bool(self._styles["panel"]["open"]), 0  # other words
         self._asking, self._note, self._chosen = False, "", None
         self._part, self._mixing, self._picking = "line", False, False
         self._selecting = None
@@ -2769,6 +2823,9 @@ class RegionPicker:
                     self._side_t0 = 0.0
                 else:
                     moving = True
+            if self._stretch_to is not None:
+                self._stretch()
+                moving = True  # until a frame finds nothing new
             if self._panel_moving(now):
                 moving = True
                 self._draw_panel()
@@ -2916,6 +2973,43 @@ class RegionPicker:
         self._panel_at, self._dragged_to = at, (at[0], at[1] - self._cut_off)
         self._invalidate(self._panel_room())
 
+    def _stretch_at(self, p: tuple[int, int]) -> str:
+        """The edge or corner of the panel at `p` that a drag pulls. The strip has none."""
+        if self._tool or self._picking or self._panel_at is None or self._panel is None or self._button_at(p) not in ("", "panel"):
+            return ""
+        x, y = self._panel_at
+        return handle_at((x, y, x + self._panel.w, y + self._panel.h), p, self._sc(9))
+
+    def _stretch(self) -> None:
+        """The panel as large as it is pulled. The size stays, also for the next captures."""
+        to, self._stretch_to = self._stretch_to, None
+        if to is None or self._panel_at is None or self._panel is None:
+            return
+        if to == (*self._panel_at, self._panel_at[0] + self._panel.w, self._panel_at[1] + self._panel.h):
+            return
+        more = to[3] - to[1] - self._sc(PANEL_H)
+        self._unfolded = more > 0
+        self._styles["panel"].update(wide=(to[2] - to[0]) / self._scale, more=more / self._scale, open=int(more > 0))
+        self._dragged_to = to[:2]
+        home, there = self._side_home, self._drag is not None
+        self._put_panel()
+        if there and self._subject() and self._side_home != home:  # the style card waits for the end of the pull
+            self._side_home = home
+            self._hide_side()
+            self._draw_panel()
+
+    def _unstretch(self) -> None:
+        """The size it has by itself."""
+        self._styles["panel"] = dict(capture_style.PANEL)
+        self._unfolded, self._scroll, self._stretched_at = False, 0, (0.0, "")
+        self._put_panel()
+
+    @property
+    def _wide(self) -> int:
+        """How wide the panel is, in pixels."""
+        room = self._work[2] - self._work[0] - 2 * self._sc(8)
+        return max(self._sc(PANEL_W), min(room, self._sc(self._styles["panel"]["wide"])))
+
     def _put_panel(self, pop: bool = False) -> None:
         """The panel at the box, on the monitor the middle of the box is on, or where the
         user has dragged it."""
@@ -2932,7 +3026,7 @@ class RegionPicker:
         self._scale = min(dpi * self._zoom, (work[2] - work[0]) / (PANEL_W + 24), (work[3] - work[1]) / (inspector.CARD_H + 24))
         self._panel_zoom = self._scale / dpi
         self._measure_lines(dpi)
-        w, h = self._sc(PANEL_W), self._sc(PANEL_H)
+        w, h = self._wide, self._sc(PANEL_H)
         look = self._look
         used = self._use_look()
         dragged, gap = self._dragged_to, self._sc(8)
@@ -2945,16 +3039,17 @@ class RegionPicker:
             )
         self._taller = 0
         if self._unfolded:
-            at, tall = panel_unfold(b, at, h, self._words_height() - 2 * used.measure("字")[1], work, self._sc(12) if dragged is None else gap, dragged is not None)
+            pulled = self._sc(self._styles["panel"]["more"])
+            more = pulled or self._words_height() - 2 * used.measure("字")[1]
+            at, tall = panel_unfold(b, at, h, more, work, self._sc(12) if dragged is None else gap, dragged is not None, pulled > 0)
             self._taller, h = tall - h, tall
         if self._tool:
             at, h = (at[0], at[1] + self._cut_off), self._sc(STRIP_H)
             if dragged is not None:
                 at = at[0], max(work[1] + gap, min(work[3] - gap - h, dragged[1] + self._cut_off))
         self._hide_panel()
-        if used is not look or self._panel is None or self._panel.h != h:
-            if self._panel is not None:
-                self._panel.dispose()
+        if used is not look or self._panel is None or (self._panel.w, self._panel.h) != (w, h):
+            old = self._panel
             spare, self._spare = self._spare, None
             if spare is not None and used is look and (spare.w, spare.h) == (w, h):
                 self._panel = spare
@@ -2962,7 +3057,9 @@ class RegionPicker:
             else:
                 if spare is not None:
                     spare.dispose()
-                self._panel = Card(w, h, used, dpi)
+                self._panel = Card(w, h, used, dpi, like=old if used is look else None)
+            if old is not None:
+                old.dispose()
         if used is not look:
             self._drop_sides()
         self._panel_at = at
@@ -3017,7 +3114,7 @@ class RegionPicker:
     def _word_buttons(self) -> list[tuple[Rect, str]]:
         """What the strip leaves out."""
         sc, field = self._sc, self._field()
-        right = sc(PANEL_W) - sc(10)
+        right = self._wide - sc(10)
         return [
             ((right - sc(26), sc(6), right, sc(32)), "close"),
             ((field[2] - sc(28), field[1] + sc(4), field[2] - sc(4), field[1] + sc(28)), "more"),
@@ -3036,7 +3133,7 @@ class RegionPicker:
             out.append(((x, y, x + w, y + sc(30)), name))
             x += w + sc(6)
         if not self._asking:
-            right = sc(PANEL_W) - sc(10)
+            right = self._wide - sc(10)
             out.append(((right - sc(16) - look.measure("遮住 99 處個資")[0], y, right, y + sc(30)), "hide"))
         return out
 
@@ -3048,7 +3145,7 @@ class RegionPicker:
         for name in ("select", *TOOLS):
             out.append(((x, y, x + sc(28), y + sc(28)), name))
             x += sc(28) + sc(2)
-        x = sc(PANEL_W) - sc(10)
+        x = self._wide - sc(10)
         w = sc(28) + self._use_look().measure(IMAGE_CHIP[1])[0] + sc(9)
         for name, wide, gap in (("image", w, 2), ("save", sc(28), 8), ("redo", sc(28), 0), ("undo", sc(28), 0)):
             out.append(((x - wide, y, x, y + sc(28)), name))
@@ -3138,11 +3235,11 @@ class RegionPicker:
 
     def _field(self) -> Rect:
         """Where the words are, in panel pixels."""
-        return self._sc(10), self._sc(36), self._sc(PANEL_W) - self._sc(10), self._sc(86) + self._taller
+        return self._sc(10), self._sc(36), self._wide - self._sc(10), self._sc(86) + self._taller
 
     def _words_width(self) -> int:
         """The same with and without the button and the scroll bar: nothing wraps anew."""
-        return self._sc(PANEL_W) - self._sc(20) - self._sc(9) - self._sc(32)
+        return self._wide - self._sc(20) - self._sc(9) - self._sc(32)
 
     def _layout(self) -> TextLayout:
         text, width = self._headline()[1], self._words_width()
@@ -3194,16 +3291,25 @@ class RegionPicker:
         """All the words on a surface of their own, drawn once (and once more as they look
         selected): scrolling, selecting and the panel's motion only copy parts of it."""
         words, look = self._layout(), self._use_look()
+        # While the panel is pulled wider or narrower, every step has other lines: only those
+        # that show are drawn.
+        need = min(words.height, WORDS_MAX_PX, self._scroll + self._words_shown())
+        page = self._pages.get(selected)
+        if page is not None and page.h < need:
+            self._pages.pop(selected).dispose()
         if selected not in self._pages:
+            pulled = self._drag is not None and self._drag[0] == "stretch"
             rgb = look.rgb
             ground = mix_rgb(rgb["elev"], rgb["accent"], 0.42) if selected else rgb["elev"]
-            self._pages[selected] = words.page(look, rgb["text" if self._text else "muted"], ground, WORDS_MAX_PX)
+            self._pages[selected] = words.page(look, rgb["text" if self._text else "muted"], ground, need if pulled else WORDS_MAX_PX)
         return self._pages[selected]
 
     def _words_origin(self) -> tuple[int, int]:
-        """Where the first word that shows is, in panel pixels."""
-        field, shown = self._field(), min(self._words_shown(), self._words_height())
-        return field[0] + self._sc(9), (field[1] + field[3] - shown) // 2
+        """Where the first word that shows is, in panel pixels: always as far from the top as
+        two lines are in the smallest panel, however tall it is and however few words."""
+        field = self._field()
+        spare = field[3] - field[1] - self._taller - 2 * self._layout().line_h
+        return field[0] + self._sc(9), field[1] + max(0, spare // 2)
 
     # ...which are selected and copied like any text: drag, double click for a word, three
     # clicks for a line, Shift+click, Ctrl+A, Ctrl+C.
@@ -3318,7 +3424,9 @@ class RegionPicker:
         pad, right = sc(10), card.w - sc(10)
         title, words = self._headline()
         # What can be done, or was: what a button does is said beside it (_show_tip).
-        if self._selected:
+        if self._stretch_edge:
+            hint = STRETCH_HINT
+        elif self._selected:
             hint = self._copied or f"已選 {count_words(self._selection())} 個字　Ctrl+C 複製"
         else:
             hint = self._note or (MARKS_HINT if self._marks.done else REST_HINT)
@@ -3345,7 +3453,8 @@ class RegionPicker:
         round_fill(g, (pad, y, right, y + self._line), 0.5, rule)
         places = {name: r for r, name in self._buttons}
         for before, after in (("spotlight", "undo"), ("redo", "save")):  # between the groups of a row
-            x, (_l, t, _r, b) = (places[before][2] + places[after][0]) // 2, places[after]
+            l, t, _r, b = places[after]  # beside the group on the right, however wide the panel is
+            x = max((places[before][2] + l) // 2, l - sc(4))
             round_fill(g, (x, t + sc(6), x + self._line, b - sc(6)), 0.5, rgb["border"])
 
         spot = self._highlight(self._hover_box, self._hover, now)

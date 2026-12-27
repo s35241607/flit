@@ -249,7 +249,7 @@ def test_how_marks_look_is_kept(monkeypatch: pytest.MonkeyPatch, tmp_path: Path)
 def test_a_damaged_file_starts_with_the_first_looks(text: str, tmp_path: Path) -> None:
     file = tmp_path / "capture_style.json"
     file.write_text(text, encoding="utf-8")
-    assert cs.load(file) == cs.FIRST
+    assert cs.load(file) == {**cs.FIRST, "panel": cs.PANEL}
 
 
 def test_saving_that_fails_is_no_error(tmp_path: Path) -> None:

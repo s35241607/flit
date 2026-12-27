@@ -4,12 +4,11 @@ stays on what it marks when the box is changed afterwards."""
 
 from __future__ import annotations
 
-import ctypes
 import math
-from ctypes import wintypes
 from dataclasses import dataclass, field, replace
 from typing import Any
 
+from capture_look import COLORONCOLOR
 from capture_look import colour as argb
 from capture_look import round_fill
 from capture_style import SIZES_DIP
@@ -23,15 +22,6 @@ BOXES = ("rect", "mosaic", "spotlight")  # reshaped by their corners and sides
 NOTE_GROUND, NOTE_INK = "#FFFFFF", "#1F2937"  # a note is white with a strip of the colour
 FONT_FAMILY = "Microsoft JhengHei UI"
 HALFTONE = 4
-COLORONCOLOR = 3
-
-_gdi32.StretchBlt.argtypes = [
-    wintypes.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
-    wintypes.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.DWORD,
-]
-_gdi32.StretchBlt.restype = wintypes.BOOL
-_gdi32.SetStretchBltMode.argtypes = [wintypes.HDC, ctypes.c_int]
-_gdi32.SetStretchBltMode.restype = ctypes.c_int
 
 
 @dataclass
