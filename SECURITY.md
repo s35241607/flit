@@ -94,7 +94,7 @@
 
 9. **Boxed Part of the Screen (Alt+Q)**
    - The screen is copied only when you press the hotkey, and kept in memory until the picker closes (the boxed
-     part until the toolbar closes). It is never logged; the log records the size of the box and the length of
+     part until what you chose for it is done). It is never logged; the log records the size of the box and the length of
      the text found. It is written to disk when you save it, where you choose, and as a temporary file for an
      engine that reads pictures from files: 翻譯, 解釋畫面 and 抓重點 with Antigravity or Codex, 整理成表格 and
      your own question with those or Claude Code. That
@@ -122,14 +122,14 @@
      send it at once to the engine of your chat preset (閒聊); 自己輸入 attaches it to a new question, which is
      sent when you press Enter. 在主視窗繼續 after 解釋畫面 or 抓重點 attaches it to your next question too, where
      you can remove it. Check that the box holds nothing you do not want to share.
-   - Text in the picture is untrusted: what is answered in the card runs in the same read-only session as selected
+   - Text in the picture is untrusted: what is answered in the panel runs in the same read-only session as selected
      text. 整理成表格 and your own question run in the chat preset, with web search or 操作電腦 if you turned them
      on there.
 
 10. **Temporary Data Hygiene**
    - Attachments and boxed pictures an engine reads from files are saved to a local scratch folder. For Codex
      they are deleted when its answer is complete; otherwise with the engine's process: after an answer about a
-     boxed picture in the card, on `/clear`, a model change, an idle timeout or shutdown. What a crash leaves behind is deleted
+     boxed picture in the panel, on `/clear`, a model change, an idle timeout or shutdown. What a crash leaves behind is deleted
      once it is over a day old.
    - A conversation cleared with `Ctrl + L` or `/clear` can be undone for 10 seconds. What that needs stays in memory for
      less than a minute and is never written to disk; permissions given in 操作電腦 do not come back with it.
