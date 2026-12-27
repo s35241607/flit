@@ -254,7 +254,18 @@ html[data-motion='full'] .ws-row.active {
 .ws-chip.exe {
   border-color: transparent;
   background: var(--bg-hover);
+  color: var(--text-secondary);
   font-family: var(--font-mono);
+}
+
+.ws-row.active .ws-chip:not(.warn, .hit) {
+  color: var(--text-secondary);
+}
+
+/* These have a fill of their own on the lit row. */
+.ws-row.active .ws-chip.exe:not(.hit),
+.ws-row.active .kbd {
+  color: var(--text-primary);
 }
 
 .ws-chip.exe.hit {

@@ -954,6 +954,11 @@ onUnmounted(() => {
   color: var(--text-muted);
 }
 
+.mp-follow:hover .mp-follow-target,
+.mp-follow.selected .mp-follow-target {
+  color: var(--text-secondary);
+}
+
 /* ---- Compact Single-Line Model List ---- */
 .mp-list {
   position: relative;
@@ -1097,6 +1102,11 @@ html[data-motion='full'] .mp-row.highlighted {
 .mp-effort-text.muted {
   color: var(--text-muted);
   font-weight: 500;
+}
+
+.mp-row.highlighted .mp-effort-text.muted,
+.mp-row.selected .mp-effort-text.muted {
+  color: var(--text-secondary);
 }
 
 .mp-dots {

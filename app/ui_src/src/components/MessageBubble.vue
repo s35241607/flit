@@ -1479,7 +1479,6 @@ html[data-motion='full'] .assistant-card:hover .edge-light-spot {
   font-size: 11px;
   font-variant-numeric: tabular-nums;
   color: var(--text-muted);
-  opacity: 0.85;
   white-space: nowrap;
 }
 
