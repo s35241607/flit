@@ -123,6 +123,22 @@ const MATH_FUNCS: Record<string, (...args: number[]) => number> = {
   tan: Math.tan,
 }
 
+/** An expression as a Chinese input method or a document writes it, in the characters the
+ *  tokenizer knows: full-width forms, and the × ÷ − of printed arithmetic. Not NFKC: that
+ *  would also read 3² as 32. */
+function plainMath(input: string): string {
+  return input
+    .replace(/[\uff01-\uff5e]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
+    .replace(/\u00d7/g, '*')
+    .replace(/\u00f7/g, '/')
+    .replace(/\u2212/g, '-')
+}
+
+/** What follows the "=" (or full-width "＝") that starts the calculator, or null. */
+export function calcExpression(input: string): string | null {
+  return /^[=＝]/.test(input) && input.length > 1 ? input.slice(1) : null
+}
+
 function tokenizeMath(input: string): Token[] | null {
   const tokens: Token[] = []
   // Track whether each open "(" is a function call or a grouping paren, so commas inside
@@ -218,7 +234,7 @@ function tokenizeMath(input: string): Token[] | null {
 }
 
 export function evaluateMathExpr(expr: string): number | null {
-  const tokens = tokenizeMath(expr.trim())
+  const tokens = tokenizeMath(plainMath(expr).trim())
   if (!tokens || tokens.length === 0) return null
   let pos = 0
 
@@ -795,6 +811,13 @@ function hslToRgb(h: number, s: number, l: number): [number, number, number] {
   ]
 }
 
+/** A hex alpha byte as the shortest decimal that gives the same byte back (0x44 is 0.267:
+ *  0.27 would be 0x45). Three places are enough for all 256. */
+function alphaFromByte(byte: number): number {
+  const short = Number((byte / 255).toFixed(2))
+  return Math.round(short * 255) === byte ? short : Number((byte / 255).toFixed(3))
+}
+
 export function convertColor(raw: string): LocalToolResult | null {
   const s = raw.trim()
   let r = 0
@@ -814,7 +837,7 @@ export function convertColor(raw: string): LocalToolResult | null {
       r = parseInt(h.slice(0, 2), 16)
       g = parseInt(h.slice(2, 4), 16)
       b = parseInt(h.slice(4, 6), 16)
-      if (h.length === 8) a = Number((parseInt(h.slice(6, 8), 16) / 255).toFixed(2))
+      if (h.length === 8) a = alphaFromByte(parseInt(h.slice(6, 8), 16))
     }
     matched = true
   }
@@ -1151,7 +1174,7 @@ export async function runLocalSlashCommand(
       return buildCalcResult(arg) || {
         title: '計算機語法錯誤',
         kind: 'calc',
-        items: [{ label: '提示', value: '支援 + - * / % ** ()、0xFF、sqrt/round/pow/pi 等運算', copyable: false }],
+        items: [{ label: '提示', value: '支援 + - * / × ÷ % ** ()、0xFF、sqrt/round/pow/pi 等運算', copyable: false }],
       }
     case 'case':
       return convertCases(arg) || {
@@ -1163,7 +1186,7 @@ export async function runLocalSlashCommand(
       return convertColor(arg) || {
         title: '色碼轉換失敗',
         kind: 'color',
-        items: [{ label: '提示', value: '支援 #RGB、#RRGGBB、rgb(r,g,b)、hsl(h,s%,l%)', copyable: false }],
+        items: [{ label: '提示', value: '支援 #RGB、#RRGGBB、#RRGGBBAA、rgb(r,g,b)、hsl(h,s%,l%)', copyable: false }],
       }
     case 'uuid':
       return generateUuids(arg)
@@ -1216,8 +1239,9 @@ export function detectInstantSuggestions(
   const out: InstantSuggestion[] = []
 
   // 1. Direct calculator: "= 1280 * 1.05"
-  if (!disabled.has('calc') && trimmed.startsWith('=') && trimmed.length > 1) {
-    const res = buildCalcResult(trimmed.slice(1))
+  const expr = disabled.has('calc') ? null : calcExpression(trimmed)
+  if (expr !== null) {
+    const res = buildCalcResult(expr)
     if (res && res.primaryCopy) {
       out.push({
         id: 'inst-calc',

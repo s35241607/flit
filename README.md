@@ -255,7 +255,7 @@ powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\Programs\Flit\uninst
 | `Enter` / `Shift + Enter` | 送出 / 換行 |
 | `↑` / `↓` | 輸入框空白時叫回之前的提問 |
 | `/` | 開啟指令面板，`Tab` 補完 |
-| `=` | 本機計算機（例：`= 1280 * 1.05`） |
+| `=` | 本機計算機（例：`= 1280 * 1.05`；全形字與 `×`、`÷` 也可以） |
 | `Ctrl + V` | 貼上截圖提問（也可以拖曳圖片進視窗） |
 | `1` ~ `9` | 視窗內動作列模式下，執行對應的反白動作 |
 
