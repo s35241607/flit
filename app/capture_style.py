@@ -28,10 +28,8 @@ SIZES_DIP: dict[str, tuple[int, ...]] = {
     "text": (10, 12, 14, 16, 18, 20, 24, 28, 32, 36, 42, 48, 56, 64, 80, 96),
     # A tile is about as tall as a line of screen text or taller: no letter keeps its shape.
     "mosaic": (12, 14, 16, 20, 24, 28, 32, 40),
-    "page": (1, 2, 3, 4, 6, 8, 12, 16, 24),  # the frame around the picture
 }
 ROUNDS_DIP = (0, 6, 16)  # a box's corners: square, round, very round
-RATIOS: tuple[tuple[str, float], ...] = (("自由", 0.0), ("1:1", 1.0), ("4:3", 4 / 3), ("16:9", 16 / 9))
 
 # "" is no colour. `size` in DIPs, `alpha` in percent.
 FIRST: dict[str, dict[str, Any]] = {
@@ -43,9 +41,8 @@ FIRST: dict[str, dict[str, Any]] = {
     "text": {"line": "#1F2937", "fill": "#FFFFFF", "edge": "", "size": 24},
     "mosaic": {"size": 16},
     "spotlight": {"alpha": 45},  # as dark as around the box
-    "page": {"line": "", "size": 8, "radius": 10},
 }
-LIMITS = {"alpha": (5, 100), "dash": (0, 2), "round": (0, 2), "ends": (0, 2), "radius": (0, 40)}
+LIMITS = {"alpha": (5, 100), "dash": (0, 2), "round": (0, 2), "ends": (0, 2)}
 # Kinds that take over what is chosen for one of them.
 SHARED = {"line": ("rect", "arrow", "pen", "number"), "size": ("rect", "arrow", "pen")}
 _HEX = re.compile(r"#[0-9A-F]{6}")
@@ -58,7 +55,7 @@ def limits(kind: str, key: str) -> tuple[int, int]:
 
 
 def may_be_none(kind: str, key: str) -> bool:
-    return (kind, key) in (("rect", "line"), ("rect", "fill"), ("text", "fill"), ("text", "edge"), ("page", "line"))
+    return (kind, key) in (("rect", "line"), ("rect", "fill"), ("text", "fill"), ("text", "edge"))
 
 
 def hex_colour(text: str) -> str:
@@ -91,7 +88,6 @@ def clean(raw: Any) -> dict[str, dict[str, Any]]:
                 fields[key] = _checked(kind, key, saved.get(key), first)
     if not (out["rect"]["line"] or out["rect"]["fill"]):
         out["rect"]["line"] = FIRST["rect"]["line"]
-    out["page"]["line"] = ""  # a frame is chosen for each picture
     return out
 
 

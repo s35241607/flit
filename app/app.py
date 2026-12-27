@@ -3112,6 +3112,10 @@ class FlitApp:
             probe_focused_text(5.0)
         except Exception:
             log.exception("UI Automation warm-up failed")
+        self.selection_tooltip.warm(
+            notice_anchor()["dpi"], self.settings.get("theme", "midnight"),
+            clamp_ui_zoom(self.settings.get("uiZoom", 100)),
+        )
         active_id = self.settings.get("activePresetId") or (
             self.settings.get("presets", [{}])[0].get("id", "translate")
         )

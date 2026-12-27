@@ -44,10 +44,10 @@ def _views() -> list[ci.View]:
         for look, (part, _label), mixing, chosen in itertools.product(
             looks, ci.PARTS.get(kind) or (("line", ""),), (False, True), (False, True),
         ):
-            hint = "" if kind == "page" else max(
+            hint = max(
                 (sc.TOOL_HINT_ON[kind], sc.TEXT_HINT, sc.GRIP_HINT), key=lambda h: h.count("，")
             ).replace("，", "\n")
-            out.append(ci.View(kind, look, part, chosen and kind != "page", mixing, size=(900, 530), hint=hint))
+            out.append(ci.View(kind, look, part, chosen, mixing, hint=hint))
     return out
 
 
@@ -62,13 +62,13 @@ def test_everything_on_the_card_fits(scale: float) -> None:
             assert r[0] >= 0 and r[2] <= round(ci.CARD_W * scale) and 0 < r[1] < r[3] <= laid.height, name
         for (a, one), (b, two) in itertools.combinations(laid.buttons, 2):
             assert a[2] <= b[0] or b[2] <= a[0] or a[3] <= b[1] or b[3] <= a[1], (view.kind, one, two)
-        if not view.mixing and view.kind != "page":  # choosing a tab or a colour moves nothing
+        if not view.mixing:  # choosing a tab or a colour moves nothing
             sizes.setdefault((view.kind, view.hint), set()).add(laid.height)
     assert all(len(heights) == 1 for heights in sizes.values())
 
 
 def test_every_control_has_a_look_and_a_limit() -> None:
-    assert set(cs.FIRST) == {*cm.TOOLS, "page"} == set(ci.TITLES)
+    assert set(cs.FIRST) == set(cm.TOOLS) == set(ci.TITLES)
     for kind, style in cs.FIRST.items():
         for key, value in style.items():
             if isinstance(value, int):
@@ -189,37 +189,6 @@ def test_the_colour_under_the_pointer(monkeypatch: pytest.MonkeyPatch) -> None:
     assert picker._pixel((-9, -9)) == "#332211" and picker._pixel((99, 99)) == "#CCBBAA"
 
 
-@pytest.mark.parametrize("ratio", [1.0, 4 / 3, 16 / 9])
-@pytest.mark.parametrize("edges", ["n", "e", "s", "w", "nw", "ne", "se", "sw"])
-def test_a_box_keeps_its_shape_while_it_is_dragged(edges: str, ratio: float) -> None:
-    bounds, was = (0, 0, 1000, 700), sc.fitted((300, 200, 700, 500), ratio)
-    for dx, dy in ((40, 25), (-60, 10), (900, 900), (-900, -900), (0, 80)):
-        new = sc.in_ratio(sc.resized(was, edges, dx, dy, bounds), was, edges, ratio, bounds)
-        w, h = new[2] - new[0], new[3] - new[1]
-        assert bounds[0] <= new[0] <= new[2] <= bounds[2] and bounds[1] <= new[1] <= new[3] <= bounds[3], (dx, dy, new)
-        assert abs(w - h * ratio) <= 2 or min(w, h) < 3
-
-
-def test_the_size_of_the_box(monkeypatch: pytest.MonkeyPatch) -> None:
-    picker = _picker(monkeypatch)
-    picker._typed("w", "800")
-    assert picker._box == (300, 100, 1100, 380)
-    picker._typed("h", "9999")  # as high as the screen: moved, not cut
-    assert picker._box == (300, 0, 1100, 1040)
-    picker._box = BOX
-    picker._command("in:ratio:1")
-    assert picker._box == (300, 100, 580, 380) and picker._view().ratio == 1
-    picker._command("in:ratio:3")
-    assert picker._box[2] - picker._box[0] == 498  # from what was drawn, not from the square
-    picker._command("in:ratio:0")
-    assert picker._box == BOX
-    picker._command("in:ratio:1")
-    picker._typed("w", "200")
-    assert picker._box == (300, 100, 500, 300)
-    picker._typed("w", "0")
-    assert min(picker._box[2] - picker._box[0], picker._box[3] - picker._box[1]) >= sc.MIN_SIDE
-
-
 @pytest.mark.parametrize("scale", [1.0, 1.5])
 @pytest.mark.parametrize("box", [
     (300, 100, 900, 380), (0, 0, 1920, 1040), (1500, 700, 1915, 1035), (5, 5, 400, 300), (700, 20, 900, 1030), (20, 300, 1900, 500),
@@ -236,32 +205,6 @@ def test_the_style_card_stands_beside_the_box(box: sc.Rect, scale: float) -> Non
         assert not sc._overlaps(card, box)
 
 
-def test_a_frame_covers_nothing_of_the_picture() -> None:
-    image = pytest.importorskip("PIL.Image")
-    picture = image.new("RGB", (60, 40), (10, 200, 30))
-    plain = sc.framed(picture, "#5285D6", 8, 0)
-    assert plain.size == (76, 56) and plain.mode == "RGB"
-    assert plain.crop((8, 8, 68, 48)).tobytes() == picture.tobytes() and plain.getpixel((7, 30)) == (0x52, 0x85, 0xD6)
-    rounded = sc.framed(picture, "#5285D6", 8, 12)
-    assert rounded.getpixel((0, 0))[3] == 0 and rounded.getpixel((38, 0)) == (0x52, 0x85, 0xD6, 255)
-    assert rounded.getpixel((38, 28)) == (10, 200, 30, 255)
-    # A format without see-through pixels gets white there.
-    import io
-
-    assert image.open(io.BytesIO(sc.picture_file(rounded, ".jpg"))).getpixel((0, 0))[0] > 240
-    assert image.open(io.BytesIO(sc.picture_file(rounded, ".png"))).mode == "RGBA"
-    assert sc.picture_for_clipboard(rounded)[1]
-
-
-def test_only_a_copied_or_saved_picture_has_the_frame(monkeypatch: pytest.MonkeyPatch) -> None:
-    image = pytest.importorskip("PIL.Image")
-    picker = _picker(monkeypatch)
-    monkeypatch.setattr(picker, "_cut", lambda *_a: image.new("RGB", (60, 40)))
-    assert picker._picture(BOX, framed_too=True).size == (60, 40)
-    picker._command("in:c:#5285D6")
-    assert picker._picture(BOX, framed_too=True).size == (76, 56) and picker._picture(BOX, framed_too=False).size == (60, 40)
-
-
 def test_how_marks_look_is_kept(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     file = tmp_path / "capture_style.json"
     picker = _picker(monkeypatch, "arrow", file)
@@ -271,18 +214,16 @@ def test_how_marks_look_is_kept(monkeypatch: pytest.MonkeyPatch, tmp_path: Path)
     assert not file.exists()  # nothing was changed
     picker._command("in:c:#3FA877")
     picker._command("in:ends:2")
-    picker._styles["page"]["line"] = "#FFFFFF"
     picker._keep_styles()
     again = cs.load(file)
     assert again["arrow"] == {"line": "#3FA877", "size": 4, "dash": 0, "ends": 2}
-    assert again["page"]["line"] == ""  # a frame is chosen for each picture
     assert [f.name for f in tmp_path.iterdir()] == ["capture_style.json"]
 
 
 @pytest.mark.parametrize("text", [
     "", "[]", "null", "{", '{"rect": 5}', '{"rect": {"line": 7, "size": "x", "alpha": null, "dash": true}}',
     '{"rect": {"line": "", "fill": ""}, "arrow": {"line": "", "size": NaN, "ends": 9}, "text": {"size": 1e999}}',
-    '{"mosaic": {"size": 1}}', "[" * 100000,
+    '{"mosaic": {"size": 1}}', '{"page": {"line": "#FFFFFF", "size": 8, "radius": 10}}', "[" * 100000,
 ])
 def test_a_damaged_file_starts_with_the_first_looks(text: str, tmp_path: Path) -> None:
     file = tmp_path / "capture_style.json"
@@ -326,3 +267,25 @@ def test_the_card_goes_with_the_pointer_when_dragged(monkeypatch: pytest.MonkeyP
     assert picker._side_at == picker._side_to == (1020, 50)
     picker._release_at((9999, 340))
     assert picker._side_at == (1920 - 8 - 200, 50) and picker._drag is None and picker._box == BOX
+
+
+def test_there_is_no_card_without_a_tool_or_a_mark(monkeypatch: pytest.MonkeyPatch) -> None:
+    picker = _picker(monkeypatch)
+    picker._form, picker._look, picker._painter = MagicMock(), MagicMock(), MagicMock()
+    monkeypatch.setattr(sc, "Card", lambda w, h, *_a: SimpleNamespace(
+        w=w, h=h, room=lambda x, y: (x, y, x + w, y + h), stale=lambda: None, compose=lambda moving: None,
+    ))
+    monkeypatch.setattr(ci, "lay_out", lambda *_a: ci.Laid(height=300))
+    picker._side_at, picker._side_home, picker._motion = None, (920, 100), "full"
+    picker._pump = MagicMock()
+    picker._update_side()
+    assert picker._side_at is None and not picker._offered("colour") and picker._styled() == ""
+    picker._tool = "pen"
+    picker._update_side()
+    assert picker._side_at == (920, 100) and picker._side_t0  # it comes in
+    picker._hide_side()  # the panel folds: the card is back at once
+    picker._update_side()
+    assert picker._side_at == (920, 100) and not picker._side_t0
+    picker._tool = ""
+    picker._update_side()
+    assert picker._side_at is None and picker._side is None

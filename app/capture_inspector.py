@@ -1,6 +1,6 @@
 """The style card beside a boxed picture (screen_capture.py): colours, sizes and lines of the
-chosen mark, of the tool that is on, or, with neither, the picture's own size and frame. Here
-is where everything on it is and how it is drawn; what a press does is the picker's."""
+chosen mark or of the tool that is on. Here is where everything on it is and how it is drawn;
+what a press does is the picker's."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from capture_look import Look, colour, round_fill
-from capture_style import COLOURS, RATIOS, TEAL, limits, may_be_none
+from capture_style import COLOURS, TEAL, limits, may_be_none
 from selection_tooltip import DT_BODY, DT_LABEL, DT_LABEL_CENTER, SRCCOPY, _gdi32, _make_round_path, _Surface, hex_rgb, mix_rgb
 
 Rect = tuple[int, int, int, int]
@@ -19,7 +19,7 @@ CARD_W = 200.0
 CARD_H = 384.0  # the tallest it gets: it is placed for this height, so its top never moves
 PAD = 12.0
 TITLES = {
-    "page": "截圖", "rect": "方框", "arrow": "箭頭", "pen": "畫筆", "marker": "螢光筆", "number": "步驟編號", "text": "文字",
+    "rect": "方框", "arrow": "箭頭", "pen": "畫筆", "marker": "螢光筆", "number": "步驟編號", "text": "文字",
     "mosaic": "馬賽克", "spotlight": "聚光燈",
 }
 # What has colours of its own: (field, label). A kind with one has no tabs.
@@ -27,11 +27,10 @@ PARTS: dict[str, tuple[tuple[str, str], ...]] = {
     "rect": (("line", "邊框"), ("fill", "填滿")),
     "text": (("line", "文字"), ("fill", "底色"), ("edge", "邊框")),
     **{kind: (("line", "顏色"),) for kind in ("arrow", "pen", "marker", "number")},
-    "page": (("line", "外框"),),
 }
 LABELS = {
     ("marker", "size"): "高度", ("marker", "alpha"): "濃淡", ("rect", "alpha"): "濃淡", ("number", "size"): "大小",
-    ("text", "size"): "字級", ("mosaic", "size"): "格子大小", ("spotlight", "alpha"): "周圍變暗", ("page", "radius"): "圓角",
+    ("text", "size"): "字級", ("mosaic", "size"): "格子大小", ("spotlight", "alpha"): "周圍變暗",
 }
 CHOICES = {"rect": (("dash", "線條"), ("round", "圓角")), "arrow": (("dash", "線條"), ("ends", "箭頭"))}
 ORDER = {"ends": (1, 2, 0)}
@@ -51,15 +50,13 @@ HUES = tuple((255 * r, 255 * g, 255 * b) for r, g, b in (colorsys.hsv_to_rgb(i /
 class View:
     """What the card shows."""
 
-    kind: str  # of a mark, or "page"
+    kind: str  # of a mark
     style: dict[str, Any]
     part: str = "line"  # which of its colours the palette sets
     chosen: bool = False  # a mark that is there, not the next one
     mixing: bool = False  # a colour of one's own, in the place of the rest
     picking: bool = False  # ...taken from the screen with the next click
     hsv: tuple[float, float, float] = (0.0, 0.7, 0.9)
-    size: tuple[int, int] = (0, 0)  # of the picture
-    ratio: int = 0
     hint: str = ""
 
 
@@ -95,8 +92,6 @@ def sliders(view: View) -> tuple[str, ...]:
     card keeps its height when the tab changes."""
     if view.kind == "rect":
         return ("alpha",) if view.part == "fill" else ("size",)
-    if view.kind == "page":
-        return ("size", "radius") if view.style["line"] else ()
     return tuple(key for key in ("size", "alpha") if key in view.style)
 
 
@@ -127,17 +122,9 @@ def lay_out(view: View, sc: Callable[[float], int], measure: Callable[..., tuple
             x = right + sc(4) - (i + 1) * sc(28)
             out.buttons.append(((x, y, x + sc(28), y + sc(28)), name))
     y += sc(28)
-    if view.kind == "page":
-        y += sc(4)
-        middle, gap = (left + right) // 2, sc(9)
-        out.buttons += [((left, y, middle - gap, y + sc(26)), "type:w"), ((middle + gap, y, right, y + sc(26)), "type:h")]
-        out.labels.append(((middle - gap, y, middle + gap, y + sc(26)), "×", False))
-        y = segments([f"ratio:{i}" for i in range(len(RATIOS))], y + sc(26) + sc(8)) + sc(4)
     parts = PARTS.get(view.kind, ())
     if len(parts) > 1:
         y = segments([f"part:{key}" for key, _label in parts], y + sc(4))
-    elif view.kind == "page":
-        y = label(parts[0][1]) - sc(4)
     if parts and view.mixing:
         y += sc(8)
         out.buttons.append(((left, y, right, y + sc(96)), "sv"))
@@ -218,7 +205,7 @@ class Painter:
         texts: list[tuple[Any, ...]] = []
         for i, (r, text, on) in enumerate(laid.labels):
             ink = rgb["text"] if i == 0 else rgb["muted"] if on else faint
-            texts.append(("label", text, *r, ink, DT_LABEL_CENTER if text == "×" else DT_LABEL, None))
+            texts.append(("label", text, *r, ink, DT_LABEL, None))
         for r in laid.groups:
             round_fill(g, r, sc(8), rgb["elev"], rgb["border"], line)
         for r, name in laid.buttons:
@@ -232,8 +219,8 @@ class Painter:
                 texts.append(("num", self.value(view, value), *r, rgb["text"] if on else faint, DT_LABEL_CENTER, None))
             elif sort == "slide":
                 self._slider(g, rgb, view, r, value, on, sc)
-            elif sort in ("part", "ratio", "dash", "round", "ends"):
-                now = {"part": view.part, "ratio": str(view.ratio)}.get(sort) or str(view.style.get(sort))
+            elif sort in ("part", "dash", "round", "ends"):
+                now = view.part if sort == "part" else str(view.style.get(sort))
                 chosen = value == now
                 if chosen:
                     round_fill(g, r, sc(6), rgb["bg"], rgb["border"], line)
@@ -245,8 +232,6 @@ class Painter:
                     y = (r[1] + r[3] - sc(9)) // 2
                     self._dot(g, look, (x, y, x + sc(9), y + sc(9)), view.style[value], line)
                     texts.append(("label", text, x + sc(14), r[1], r[2], r[3], ink, DT_LABEL, None))
-                elif sort == "ratio":
-                    texts.append(("label", RATIOS[int(value)][0], *r, ink, DT_LABEL_CENTER, None))
                 else:
                     self._line_icon(g, r, name, ink, sc)
             elif name in GLYPHS:
@@ -263,8 +248,6 @@ class Painter:
 
     @staticmethod
     def value(view: View, key: str) -> str:
-        if key in ("w", "h"):
-            return str(view.size[key == "h"])
         if key == "hex":
             return hex_of(view.hsv)
         return f"{view.style[key]}%" if key == "alpha" else str(view.style[key])

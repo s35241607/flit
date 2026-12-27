@@ -400,7 +400,7 @@ def test_steps_are_numbered_in_order() -> None:
 
 def test_sizes_go_one_step_at_a_time() -> None:
     for kind, sizes in cm.SIZES_DIP.items():
-        assert list(sizes) == sorted(set(sizes)) and (kind == "page" or FIRST[kind]["size"] in sizes)
+        assert list(sizes) == sorted(set(sizes)) and FIRST[kind]["size"] in sizes
         assert cm.next_size(kind, sizes[0], -1) == sizes[0] and cm.next_size(kind, sizes[-1], 1) == sizes[-1]
         size, seen = sizes[0], [sizes[0]]
         while cm.next_size(kind, size, 1) != size:
@@ -933,7 +933,7 @@ def test_the_panel_and_the_window_are_drawn_with_every_tool(tool: str, monkeypat
     picker._panel, picker._form, picker._tool = card, MagicMock(), tool
     monkeypatch.setattr(sc, "Card", lambda w, h, *_a: MagicMock(w=w, h=h, room=lambda x, y: (x, y, x + w, y + h)))
     picker._bright = picker._shown = picker._dim = picker._undimmed = MagicMock()
-    picker._side_at = (920, 100)
+    picker._side_home = (920, 100)
     picker._lay_out_panel()
     mark = cm.Mark(tool or "spotlight", "#E0555A", 4.0, [(400, 200), (500, 260)], "1")
     picker._marks.add(mark)
@@ -942,5 +942,28 @@ def test_the_panel_and_the_window_are_drawn_with_every_tool(tool: str, monkeypat
         picker._chosen, picker._live, picker._hover = chosen, live, hover
         picker._draw_panel()
         picker._paint(drawing.Graphics, clip)
+        assert (picker._side is not None) == bool(tool or chosen)  # nothing to set: no style card
     assert card.compose.call_count == 4
     assert picker._side is not None and picker._laid.rect("delete")  # the chosen mark's
+
+
+def test_the_picture_is_copied_with_the_first_mark_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Until then what is handed over is the screen itself, which is never drawn on."""
+    pytest.importorskip("PIL.Image")
+    picker = _spotlighting(monkeypatch)
+    screen = picker._shown = picker._bright
+    plain = _on_screen(picker)
+    picker._redraw_marks()  # nothing to draw
+    picker._set_tool("mosaic")
+    picker._back()
+    assert picker._shown is screen
+    picker._add_mark(_mark("rect", (20, 70), (30, 80)))
+    assert picker._shown is not screen and picker._shown.at(25, 75) == MARK and screen.at(25, 75) == SCREEN
+    picker._command("undo")
+    assert _on_screen(picker) == plain
+    picker._shown = screen
+    picker._marks = cm.Marks()
+    picker._set_tool("spotlight")
+    _drag(picker, (40, 30), (80, 60))
+    picker._release_at((80, 60))
+    assert screen.at(100, 80) == SCREEN and picker._shown.at(100, 80) == DIMMED

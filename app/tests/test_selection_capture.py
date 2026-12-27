@@ -180,6 +180,29 @@ def test_an_emptied_clipboard_is_not_the_end_of_the_copy(
     assert _timed_read(timeout_s=0.35)[0] == "晚一點才到"
 
 
+def test_a_quick_copy_is_taken_while_the_key_is_still_down(
+    silent_ctrl_c: dict[str, int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(hotkey, "COPY_HOLD_S", 5.0)
+    ups: list[int] = []
+    monkeypatch.setattr(hotkey, "_release_ctrl_c", lambda *_a: ups.append(1))
+    monkeypatch.setattr(hotkey, "get_clipboard_text", lambda: "選取的文字")
+    threading.Timer(0.03, lambda: silent_ctrl_c.update(seq=2)).start()
+    text, took = _timed_read(timeout_s=0.35)
+    assert text == "選取的文字" and took < 1.0 and ups == [1]
+
+
+def test_the_clipboard_is_opened_only_when_something_was_written(
+    silent_ctrl_c: dict[str, int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    opened: list[int] = []
+    monkeypatch.setattr(hotkey, "get_clipboard_text", lambda: opened.append(1))
+    assert _timed_read(timeout_s=0.05)[0] == "" and opened == []
+    threading.Timer(0.01, lambda: silent_ctrl_c.update(seq=silent_ctrl_c["seq"] + 1)).start()
+    assert _timed_read(timeout_s=0.1)[0] == ""  # emptied, no text yet: not asked every 4 ms
+    assert 1 <= len(opened) <= 6
+
+
 def test_a_slow_probe_means_a_slow_app(silent_ctrl_c: dict[str, int]) -> None:
     hint = hotkey.NoSelection()
     hint.probe_s = 0.1

@@ -2238,6 +2238,19 @@ class FloatingSelectionTooltip:
 
         return self._post(_ui_show, "show")
 
+    def warm(self, dpi: int, skin_id: str = "midnight", ui_zoom: int = 100) -> bool:
+        """Make the window, fonts and brushes ahead of the first selection, without showing
+        anything (that one waited 45 ms for them)."""
+
+        def _ui_warm() -> None:
+            if self._form is None:
+                self._set_look({"dpi": dpi}, skin_id, ui_zoom)
+                self._ensure_form()
+                self._paint_resources()
+                self._ov()
+
+        return self._post(_ui_warm, "warm")
+
     def prepare(
         self,
         text: str,

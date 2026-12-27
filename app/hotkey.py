@@ -642,6 +642,13 @@ def _release_modifiers() -> None:
         user32.keybd_event(vk, 0, KEYEVENTF_KEYUP, 0)
 
 
+# How long C is held at most, how often the clipboard is asked meanwhile and after, and how
+# often it is opened again while its number stands still (opening it can be in the way of the
+# program that is still writing).
+COPY_HOLD_S = 0.02
+COPY_POLL_S = 0.004
+COPY_REOPEN_S = 0.025
+
 _HOTKEY_MODIFIER_VKS = (VK_MENU, VK_SHIFT, VK_CONTROL, VK_LWIN, VK_RWIN)
 
 
@@ -655,7 +662,7 @@ def _wait_modifiers_released(max_wait_s: float = 0.18) -> bool:
             return True
         if time.monotonic() >= deadline:
             return False
-        time.sleep(0.01)
+        time.sleep(0.005)
 
 
 class NoSelection(threading.Event):
@@ -676,34 +683,45 @@ def _send_ctrl_c_and_read(
 
     A change without text does not end the wait: the sequence number already moves when
     the other program empties the clipboard, before its text is there. `seq_before` is
-    the number from before an earlier Ctrl+C, whose copy then still counts."""
+    the number from before an earlier Ctrl+C, whose copy then still counts.
+
+    The clipboard is watched from the moment the keys are down: most programs have copied
+    before a fixed hold is over."""
     if seq_before is None:
         seq_before = int(user32.GetClipboardSequenceNumber())
     scan_ctrl = int(user32.MapVirtualKeyW(VK_CONTROL, 0))
     scan_c = int(user32.MapVirtualKeyW(ord("C"), 0))
     user32.keybd_event(VK_CONTROL, scan_ctrl, 0, 0)
     user32.keybd_event(ord("C"), scan_c, 0, 0)
-    time.sleep(0.02)
+    start = time.perf_counter() + COPY_HOLD_S  # the keys are up by then
+    held, seen, read_at, text = True, seq_before, 0.0, ""
+    try:
+        while True:
+            time.sleep(COPY_POLL_S)
+            seq, now = int(user32.GetClipboardSequenceNumber()), time.perf_counter()
+            if seq != seq_before and (seq != seen or now - read_at >= COPY_REOPEN_S):
+                seen, text = seq, (get_clipboard_text() or "").strip()
+                read_at = time.perf_counter()
+            if held and (text or now >= start):
+                held = False
+                _release_ctrl_c(scan_ctrl, scan_c)
+            if text or now - start >= timeout_s:
+                return text
+            if (
+                give_up is not None
+                and give_up.is_set()
+                and now - start >= max(min_wait_s, 3 * getattr(give_up, "probe_s", 0.0))
+            ):
+                log.info("selection copy: stopped waiting after %.0fms (UIA: no selection)", (now - start) * 1000)
+                return ""
+    finally:
+        if held:
+            _release_ctrl_c(scan_ctrl, scan_c)
+
+
+def _release_ctrl_c(scan_ctrl: int, scan_c: int) -> None:
     user32.keybd_event(ord("C"), scan_c, KEYEVENTF_KEYUP, 0)
     user32.keybd_event(VK_CONTROL, scan_ctrl, KEYEVENTF_KEYUP, 0)
-
-    start = time.monotonic()
-    deadline = start + timeout_s
-    while time.monotonic() < deadline:
-        time.sleep(0.025)
-        if int(user32.GetClipboardSequenceNumber()) != seq_before:
-            text = get_clipboard_text()
-            if text and text.strip():
-                return text.strip()
-        if (
-            give_up is not None
-            and give_up.is_set()
-            and time.monotonic() - start >= max(min_wait_s, 3 * getattr(give_up, "probe_s", 0.0))
-        ):
-            log.info("selection copy: stopped waiting after %.0fms (UIA: no selection)",
-                     (time.monotonic() - start) * 1000)
-            return ""
-    return ""
 
 
 def _send_select_to_start(include_ctrl: bool = True) -> None:
@@ -771,7 +789,7 @@ def capture_selected_text(
     # force-release any still reported down.
     released = _wait_modifiers_released(0.18)
     _release_modifiers()
-    time.sleep(0.03 if released else 0.05)
+    time.sleep(0.01 if released else 0.05)
 
     # Chromium with many tabs (plus a concurrent cross-process UIA probe) can take well
     # over 160ms to service Ctrl+C. The loop returns as soon as the clipboard changes,
@@ -812,10 +830,11 @@ def capture_selected_text(
                 auto_selected = True
 
     if prev_text is not None and captured:
-        seq_after = int(user32.GetClipboardSequenceNumber())
-
         def _restore() -> None:
-            time.sleep(0.12)
+            # The program may still be adding other formats of the same copy.
+            time.sleep(0.03)
+            seq_after = int(user32.GetClipboardSequenceNumber())
+            time.sleep(0.09)
             # Only restore if nothing else wrote to the clipboard in the meantime.
             if int(user32.GetClipboardSequenceNumber()) == seq_after:
                 set_clipboard_text(prev_text, private=True)

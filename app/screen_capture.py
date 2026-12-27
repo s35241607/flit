@@ -105,7 +105,6 @@ from selection_tooltip import (
     SpringValue,
     _dwmapi,
     _FramePump,
-    _make_round_path,
     _intptr,
     _gdi32,
     _guarded,
@@ -248,57 +247,16 @@ def picture_file(image: Image.Image, ext: str) -> bytes:
     """The picture as a file of the type the user picked (.jpg / .jpeg, else PNG)."""
     out = io.BytesIO()
     if ext.lower() in (".jpg", ".jpeg"):
-        on_white(image).save(out, "JPEG", quality=92)
+        image.convert("RGB").save(out, "JPEG", quality=92)
     else:
-        (image if image.mode == "RGBA" else image.convert("RGB")).save(out, "PNG")
+        image.convert("RGB").save(out, "PNG")
     return out.getvalue()
-
-
-def on_white(image: Image.Image) -> Image.Image:
-    """Without the see-through corners a frame may have, for what cannot keep them."""
-    from PIL import Image
-
-    if image.mode != "RGBA":
-        return image.convert("RGB")
-    ground = Image.new("RGB", image.size, (255, 255, 255))
-    ground.paste(image, mask=image.getchannel("A"))
-    return ground
-
-
-def _round_mask(w: int, h: int, radius: float) -> Image.Image:
-    """White inside a rounded rectangle. Only the corners are drawn large and scaled down."""
-    from PIL import Image, ImageDraw
-
-    mask = Image.new("L", (w, h), 255)
-    r = int(min(radius, w / 2, h / 2))
-    if r < 1:
-        return mask
-    big = Image.new("L", (8 * r, 8 * r), 0)
-    ImageDraw.Draw(big).ellipse((0, 0, 8 * r - 1, 8 * r - 1), fill=255)
-    circle = big.resize((2 * r, 2 * r), Image.Resampling.LANCZOS)
-    for x, y, part in ((0, 0, (0, 0)), (w - r, 0, (r, 0)), (0, h - r, (0, r)), (w - r, h - r, (r, r))):
-        mask.paste(circle.crop((*part, part[0] + r, part[1] + r)), (x, y))
-    return mask
-
-
-def framed(picture: Image.Image, line: str, width: float, radius: float) -> Image.Image:
-    """The picture with a frame around it, nothing of it covered but what round corners take;
-    outside those it is see-through."""
-    from PIL import Image
-
-    e = max(1, round(width))
-    w, h = picture.width + 2 * e, picture.height + 2 * e
-    out = Image.new("RGB", (w, h), hex_rgb(line))
-    out.paste(picture.convert("RGB"), (e, e), _round_mask(*picture.size, radius - e))
-    if radius >= 1:
-        out.putalpha(_round_mask(w, h, radius))
-    return out
 
 
 def picture_for_clipboard(image: Image.Image) -> tuple[bytes, bytes]:
     """(PNG, DIB): a DIB is a BMP file without its 14-byte file header."""
     out = io.BytesIO()
-    on_white(image).save(out, "BMP")
+    image.convert("RGB").save(out, "BMP")
     return picture_file(image, ".png"), out.getvalue()[14:]
 
 
@@ -554,28 +512,6 @@ def beside_place(box: Rect, w: int, h: int, work: Rect, panel: Rect, gap: int) -
     return max(left + gap, min(right - gap - w, box[2] - gap - w)), top + gap
 
 
-def fitted(box: Rect, ratio: float) -> Rect:
-    """The largest part of `box` of that shape (width over height), from its top left corner."""
-    w, h = box[2] - box[0], box[3] - box[1]
-    w, h = min(w, h * ratio), min(h, w / ratio)
-    return box[0], box[1], box[0] + max(MIN_SIDE, round(w)), box[1] + max(MIN_SIDE, round(h))
-
-
-def in_ratio(new: Rect, was: Rect, edges: str, ratio: float, bounds: Rect) -> Rect:
-    """`new`, which is `was` with `edges` dragged, in that shape. The corner across stays."""
-    x, y = was[2] if "w" in edges else was[0], was[3] if "n" in edges else was[1]
-    back, up = new[2] <= x, new[3] <= y
-    w, h = float(new[2] - new[0]), float(new[3] - new[1])
-    if edges in ("n", "s"):
-        w = h * ratio
-    elif edges not in ("e", "w"):
-        w = max(w, h * ratio)
-    h = w / ratio
-    part = min(1.0, (x - bounds[0] if back else bounds[2] - x) / max(1.0, w), (y - bounds[1] if up else bounds[3] - y) / max(1.0, h))
-    w, h = round(w * part), round(h * part)
-    return (x - w if back else x), (y - h if up else y), (x if back else x + w), (y if up else y + h)
-
-
 def panel_unfold(
     box: Rect, at: tuple[int, int], h: int, more: int, work: Rect, gap: int, dragged: bool = False
 ) -> tuple[tuple[int, int], int]:
@@ -655,7 +591,7 @@ class RegionPicker:
         self._form: Any = None
         self._handlers: tuple[Any, ...] = ()
         self._bright: _Surface | None = None  # the screen as it was
-        self._shown: _Surface | None = None  # ...with the marks
+        self._shown: _Surface | None = None  # ...with the marks; `_bright` itself until there are any
         self._dim: _Surface | None = None
         self._undimmed: _Surface | None = None  # with the marks and nothing dimmed, while there is a spotlight
         self._hint: Card | None = None
@@ -710,6 +646,8 @@ class RegionPicker:
         # The style card beside the box (capture_inspector.py).
         self._side: Card | None = None
         self._side_at: tuple[int, int] | None = None
+        self._side_home: tuple[int, int] | None = None  # its place beside the box and the panel
+        self._side_there = False  # it was up when the panel was last drawn
         self._side_to: tuple[int, int] | None = None  # where the user put it
         self._side_t0 = 0.0
         self._laid = inspector.Laid()
@@ -718,8 +656,6 @@ class RegionPicker:
         self._hsv = (0.0, 0.7, 0.9)
         self._turn = 0  # one more with every slider taken: what one does is one step to undo
         self._entry: tuple[str, Any] | None = None  # (what is typed, its text box)
-        self._ratio = 0  # of RATIOS
-        self._unfit: Rect | None = None  # the box before it was given a shape
         self._ghost: tuple[Card, tuple[int, int]] | None = None  # the panel fading into its strip, or back
         self._fold_t0 = 0.0
         self._spare: Card | None = None  # the last ghost: making one takes 30 ms
@@ -827,19 +763,17 @@ class RegionPicker:
     def _grab(self) -> None:
         left, top, right, bottom = self._screen = virtual_screen()
         w, h = right - left, bottom - top
-        self._bright = _Surface(w, h)
+        bright = self._bright = self._shown = _Surface(w, h)
         screen = _user32.GetDC(None)
         try:
-            if not _gdi32.BitBlt(self._bright.hdc, 0, 0, w, h, screen, left, top, SRCCOPY_CAPTUREBLT):
+            if not _gdi32.BitBlt(bright.hdc, 0, 0, w, h, screen, left, top, SRCCOPY_CAPTUREBLT):
                 raise OSError(f"BitBlt failed ({ctypes.get_last_error()})")
         finally:
             _user32.ReleaseDC(None, screen)
-        self._shown = _Surface(w, h)
-        _gdi32.BitBlt(self._shown.hdc, 0, 0, w, h, self._bright.hdc, 0, 0, SRCCOPY)
         # A new DIB is black: the picture laid over it at part strength is the dimmed one.
-        self._dim = _Surface(w, h)
+        dim = self._dim = _Surface(w, h)
         blend = _BLENDFUNCTION(0, 0, int(round(255 * (1.0 - DIM))), 0)
-        _msimg32.AlphaBlend(self._dim.hdc, 0, 0, w, h, self._bright.hdc, 0, 0, w, h, blend)
+        _msimg32.AlphaBlend(dim.hdc, 0, 0, w, h, bright.hdc, 0, 0, w, h, blend)
         _gdi32.GdiFlush()
 
     def _make_hint(self, palette: dict[str, Any]) -> None:
@@ -887,7 +821,6 @@ class RegionPicker:
         if self._kept_styles is None and self._style_file is not None:
             self._styles = capture_style.load(self._style_file)
             self._kept_styles = capture_style.clean(self._styles)
-        self._styles["page"]["line"] = ""  # a frame is chosen for each picture
         self._on_pick, self._on_cancel = on_pick, on_cancel
         self._pal = palette
         self._accent = hex_rgb(palette["accent"])
@@ -1045,10 +978,7 @@ class RegionPicker:
             self._open_t0 = 0.0
             self._form.Opacity = 1.0
         if self._entry is not None:
-            was = self._box
             self._end_entry(keep=True)
-            if self._box != was:
-                return  # another size: other things are under the pointer now
         if self._typing is not None:
             step = self._typing.note and self._tool == "number"
             self._end_typing(keep=True)
@@ -1155,8 +1085,6 @@ class RegionPicker:
                 self._set_box(new)
         elif what == "size" and box is not None:
             new = resized(box, edges, p[0] - start[0], p[1] - start[1], bounds)
-            if self._ratio:
-                new = in_ratio(new, box, edges, capture_style.RATIOS[self._ratio][1], bounds)
             if is_box(new):
                 self._set_box(new)
         elif what == "move" and box is not None:
@@ -1168,10 +1096,10 @@ class RegionPicker:
                 if q == live.points[-1]:
                     return
                 # Drawn for good at once, one piece at a time: a long line stays quick.
-                assert self._shown is not None
+                shown = self._own_shown()
                 live.points.append(q)
-                touched = draw_pen_end(self._shown.graphics, live)
-                self._shown.flush()
+                touched = draw_pen_end(shown.graphics, live)
+                shown.flush()
                 self._invalidate(touched)
                 return
             if live.kind != "number" and not edges:
@@ -1256,8 +1184,7 @@ class RegionPicker:
             return
         if what == "new" and self._box != was:
             # Another box: the panel and the style card go to it.
-            self._dragged_to = self._side_to = self._unfit = None
-            self._ratio = 0
+            self._dragged_to = self._side_to = None
         if what == "mark":
             live, self._live = self._live, None
             if live is not None and not how and live.kind in snap.TOOLS:
@@ -1528,8 +1455,6 @@ class RegionPicker:
             # Arrows move the box by a pixel, with Shift its right and bottom edge.
             bounds = self._local_bounds()
             new = resized(self._box, "se", *step, bounds) if shift else moved(self._box, *step, bounds)
-            if shift:
-                self._ratio, self._unfit = 0, None
             if is_box(new):
                 self._set_box(new)
                 self._put_panel()
@@ -1566,8 +1491,6 @@ class RegionPicker:
             self._draw_panel()
         elif sort in ("dash", "round", "ends"):
             self._put_look({sort: int(value)})
-        elif sort == "ratio":
-            self._shape_box(int(value))
         elif sort == "type":
             self._start_entry(value)
         elif name == "again":
@@ -1696,9 +1619,9 @@ class RegionPicker:
     # ---- UI thread: how marks look ---------------------------------------------------
 
     def _subject(self) -> str:
-        """What the style card is about: the chosen mark, else what the tool draws, else the
-        picture."""
-        return self._chosen.kind if self._chosen is not None else self._tool or "page"
+        """What the style card is about: the chosen mark, else what the tool draws. With
+        neither ("") there is no card."""
+        return self._chosen.kind if self._chosen is not None else self._tool
 
     def _turned_to(self, before: str) -> None:
         """The card is about something else than `before`: its first colour, no mixing."""
@@ -1711,14 +1634,14 @@ class RegionPicker:
     def _styled(self) -> str:
         """The kind of mark a size would change now, "" for none."""
         kind = self._subject()
-        return kind if kind != "page" and "size" in capture_style.FIRST[kind] else ""
+        return kind if kind and "size" in capture_style.FIRST[kind] else ""
 
     def _dip_of(self, width: float) -> float:
         return width / self._px(1.0)
 
     def _look_now(self) -> dict[str, Any]:
         """The style of the chosen mark, as it is being dragged, else of the next one."""
-        look = dict(self._styles[self._subject()])
+        look = dict(self._styles.get(self._subject(), {}))
         mark = self._live if self._live is not None and self._chosen is not None else self._chosen
         if mark is None:
             return look
@@ -1747,7 +1670,7 @@ class RegionPicker:
     def _put_look(self, look: dict[str, Any], nudge: str = "") -> None:
         """Change the chosen mark, and how the next one looks. Changes with the same `nudge` in
         a row are one step to undo."""
-        kind, old, before = self._subject(), self._chosen, self._around(self._box)
+        kind, old = self._subject(), self._chosen
         for key, value in look.items():
             capture_style.put(self._styles, kind, key, value)
         if old is not None:
@@ -1755,9 +1678,6 @@ class RegionPicker:
             if new != old:
                 self._swap_chosen(new, nudge=nudge)
                 return
-        elif kind == "page":  # its frame, as large as it was or is
-            self._invalidate(before)
-            self._invalidate(self._around(self._box))
         self._draw_panel()
 
     def _put_colour(self, value: str, nudge: str = "") -> None:
@@ -1905,49 +1825,9 @@ class RegionPicker:
                 self._put_colour(value)
             return
         digits = "".join(ch for ch in text if ch.isascii() and ch.isdigit())[:6]
-        if not digits or self._box is None:
-            return
-        number = int(digits)
-        if key not in ("w", "h"):
+        if digits:
             low, high = capture_style.limits(self._subject(), key)
-            self._put_look({key: max(low, min(high, number))})
-            return
-        l, t, r, b = self._box
-        w, h = (number, b - t) if key == "w" else (r - l, number)
-        ratio = capture_style.RATIOS[self._ratio][1]
-        if ratio:
-            w, h = (w, round(w / ratio)) if key == "w" else (round(h * ratio), h)
-        self._unfit = None
-        self._change_box((l, t, l + w, t + h))
-
-    # ...the size of the box.
-
-    def _shape_box(self, i: int) -> None:
-        """The box in one of RATIOS, cut from the one the user drew; 自由 brings that back."""
-        assert self._box is not None
-        free = self._unfit or self._box
-        self._ratio = i
-        if not i:
-            self._unfit = None
-            self._change_box(free)
-            return
-        self._unfit = free
-        self._change_box(fitted(free, capture_style.RATIOS[i][1]))
-
-    def _change_box(self, box: Rect) -> None:
-        """Set from the style card, which stays where it is, under the pointer. It is moved
-        rather than cut where it would leave the screen."""
-        bounds = self._local_bounds()
-        w, h = (max(MIN_SIDE, min(bounds[i + 2] - bounds[i], box[i + 2] - box[i])) for i in (0, 1))
-        new = moved((box[0], box[1], box[0] + w, box[1] + h), 0, 0, bounds)
-        if new == self._box:
-            self._draw_panel()
-            return
-        self._side_to = self._side_at
-        self._set_box(new)
-        self._put_panel()
-        self._read_words()
-        self._refine()
+            self._put_look({key: max(low, min(high, int(digits)))})
 
     def _pull_text(self, dx: int, dy: int) -> None:
         """The chosen text with its corner dragged that far."""
@@ -2066,15 +1946,25 @@ class RegionPicker:
         return max(1.0, dip * self._scale / self._panel_zoom)
 
     def _add_mark(self, mark: Mark, drawn: bool = False) -> None:
-        assert self._shown is not None
         self._marks.add(mark)
         # A pen line was drawn piece by piece so far: once more as a whole, as after an undo.
         # With a spotlight every mark goes on both pictures.
         if drawn or self._marks.dims:
             self._redraw_marks()
             return
-        draw_on_surface(self._shown, mark, _Surface)
+        draw_on_surface(self._own_shown(), mark, _Surface)
         self._after_marks()
+
+    def _own_shown(self) -> _Surface:
+        """The picture with the marks, to draw on. Most captures get none, so it is made with
+        the first one (33 MB and 11 ms at 4K); `_bright` is never drawn on."""
+        assert self._shown is not None and self._bright is not None
+        if self._shown is self._bright:
+            own = _Surface(self._bright.w, self._bright.h)
+            _gdi32.BitBlt(own.hdc, 0, 0, own.w, own.h, self._bright.hdc, 0, 0, SRCCOPY)
+            _gdi32.GdiFlush()
+            self._shown = own
+        return self._shown
 
     def _redraw_marks(self, but: Mark | None = None) -> None:
         """All of them again, on the screen as it was. With a spotlight the picture is made
@@ -2084,6 +1974,7 @@ class RegionPicker:
         drawing = self._live is not None and self._live.kind == "spotlight"
         if self._marks.dims or drawing:
             assert self._dim is not None
+            self._own_shown()
             if self._undimmed is None:
                 self._undimmed = _Surface(self._shown.w, self._shown.h)
             self._draw_marks(self._undimmed, self._bright, but)
@@ -2097,7 +1988,8 @@ class RegionPicker:
             if self._undimmed is not None:  # as large as the screen: not kept for nothing
                 self._undimmed.dispose()
                 self._undimmed = None
-            self._draw_marks(self._shown, self._bright, but)
+            if self._marks.done or self._shown is not self._bright:
+                self._draw_marks(self._own_shown(), self._bright, but)
         if not self._marks.has(self._chosen):
             before = self._subject()
             self._chosen = None  # undone or deleted
@@ -2452,17 +2344,15 @@ class RegionPicker:
                     g.SetClip(rect(box[0], box[1], box[2] - box[0], box[3] - box[1]), Drawing2D.CombineMode.Intersect)
                     draw_vector(g, live)
                     g.Restore(state)
-                if self._editing:
-                    self._paint_page_frame(g, box)
                 if not self._tool and self._typing is None:
                     self._paint_words(g, box, (x, y, x + w, y + h), now)
                 self._paint_scan(g, box, now)
                 self._paint_frame(g, box)
-            # Outside the box, so the line never covers what is boxed. A frame shows the edge itself.
+            # Outside the box, so the line never covers what is boxed.
             for rx, ry, rw, rh in (
                 (left - b, top - b, right - left + 2 * b, b), (left - b, bottom, right - left + 2 * b, b),
                 (left - b, top, b, bottom - top), (right, top, b, bottom - top),
-            ) if box is None or not self._styles["page"]["line"] else ():
+            ):
                 g.FillRectangle(accent, rect(rx, ry, rw, rh))
             if box is not None:
                 self._paint_beam(g, box, now, (x, y, x + w, y + h))
@@ -2497,48 +2387,6 @@ class RegionPicker:
             g.ReleaseHdc(ptr)
         if self._picking and self._editing:
             self._paint_loupe(g)
-
-    def _frame_width(self) -> int:
-        page = self._styles["page"]
-        return max(1, round(self._px(page["size"]))) if page["line"] else 0
-
-    def _frame_corner(self) -> int:
-        page = self._styles["page"]
-        return round(self._px(page["radius"])) if page["line"] and page["radius"] else 0
-
-    def _paint_page_frame(self, g: Any, box: Rect) -> None:
-        """The frame the copied or saved picture gets (framed), as it will look."""
-        page = self._styles["page"]
-        if not page["line"]:
-            return
-        import System.Drawing as Drawing  # type: ignore
-        import System.Drawing.Drawing2D as Drawing2D  # type: ignore
-
-        width = self._frame_width()
-        left, top, right, bottom = box[0] - width, box[1] - width, box[2] + width, box[3] + width
-        w, h = float(right - left), float(bottom - top)
-        radius = min(float(self._frame_corner()), w / 2, h / 2)
-        state = g.Save()
-        g.SmoothingMode = Drawing2D.SmoothingMode.AntiAlias
-        g.PixelOffsetMode = Drawing2D.PixelOffsetMode.Half
-        if radius > width:  # the picture's own corners go too: dimmed like the rest of the screen
-            inside = g.Save()
-            g.SetClip(Drawing.Rectangle(box[0], box[1], box[2] - box[0], box[3] - box[1]), Drawing2D.CombineMode.Intersect)
-            path = _make_round_path(float(left), float(top), w, h, radius)
-            path.AddRectangle(Drawing.RectangleF(float(left) - 2, float(top) - 2, w + 4, h + 4))
-            brush = Drawing.SolidBrush(colour((0, 0, 0), round(255 * DIM)))
-            g.FillPath(brush, path)
-            brush.Dispose()
-            path.Dispose()
-            g.Restore(inside)
-        ring = _make_round_path(float(left), float(top), w, h, radius)
-        inner = _make_round_path(float(box[0]), float(box[1]), w - 2 * width, h - 2 * width, max(0.0, radius - width))
-        ring.AddPath(inner, False)
-        brush = Drawing.SolidBrush(colour(hex_rgb(page["line"])))
-        g.FillPath(brush, ring)
-        for obj in (brush, ring, inner):
-            obj.Dispose()
-        g.Restore(state)
 
     def _paint_loupe(self, g: Any) -> None:
         """The pixels around the pointer, large, and the colour a click takes."""
@@ -2960,9 +2808,7 @@ class RegionPicker:
         if old is None or new is None or old == new:
             return
         self._form.Update()
-        parts = moved_sides(
-            old, new, max(self._border, self._frame_width()) + 1, self._sc(14) + self._border + self._frame_corner(),
-        )
+        parts = moved_sides(old, new, self._border + 1, self._sc(14) + self._border)
         parts += [r for r in self._private if any(_overlaps(r, b) and not _holds(b, r) for b in (old, new))]
         tags = self._size_rect(old), self._size_rect(new)
         parts.append(dirty_rect(*tags, 0) or tags[0]) if _overlaps(*tags) else parts.extend(tags)
@@ -3025,7 +2871,7 @@ class RegionPicker:
         if box is None:
             return None
         tag = self._size_rect(box)
-        out = max(self._border + self._sc(7), self._frame_width() + 1)
+        out = self._border + self._sc(7)
         return (
             min(box[0] - out, tag[0]), min(box[1] - out, tag[1]), max(box[2] + out, tag[2]), max(box[3] + out, tag[3]),
         )
@@ -3124,15 +2970,17 @@ class RegionPicker:
             self._drop_sides()
         self._panel_at = at
         # For the whole panel, also while only its strip shows: it stays where it is.
-        self._side_at = self._side_to or beside_place(
+        self._side_home = beside_place(
             b, self._sc(inspector.CARD_W), self._sc(inspector.CARD_H), work, (at[0], at[1] - self._cut_off, at[0] + w, at[1] + h),
             self._sc(12),
         )
         self._lay_out_panel()
         self._tool_box = None  # the scale may have changed
         self._glide_to("_tool_box", self._button_rect(self._tool_shown))
+        if pop:
+            self._side_there = False
         if pop and self._motion != "off":
-            self._panel_t0 = self._side_t0 = _now()
+            self._panel_t0 = _now()
             self._pump.start()
         self._draw_panel()
 
@@ -3213,18 +3061,26 @@ class RegionPicker:
     # ---- UI thread: the style card beside the box --------------------------------------
 
     def _view(self) -> inspector.View:
-        kind, box = self._subject(), self._box or (0, 0, 0, 0)
         return inspector.View(
-            kind, self._look_now(), self._part, self._chosen is not None, self._mixing, self._picking, self._hsv,
-            (box[2] - box[0], box[3] - box[1]), self._ratio, "" if kind == "page" else (self._note or self._mark_hint()).replace("，", "\n"),
+            self._subject(), self._look_now(), self._part, self._chosen is not None, self._mixing, self._picking, self._hsv,
+            (self._note or self._mark_hint()).replace("，", "\n"),
         )
 
     def _update_side(self) -> None:
-        """Lay it out and draw it as things are now. Its top stays where it is, however tall."""
+        """Lay it out and draw it as things are now, or take it away when there is no mark or
+        tool to set. Its top stays where it is, however tall."""
         look = self._look
-        if self._form is None or look is None or self._panel_at is None or self._side_at is None:
+        if self._side_at is None:
+            self._side_at = self._side_to or self._side_home
+        if self._form is None or look is None or self._panel_at is None or self._side_at is None or not self._subject():
             self._hide_side()
+            self._side_there = False
             return
+        if not self._side_there:  # it comes in like the panel; after a fold it is just there
+            self._side_there = True
+            if self._motion != "off":
+                self._side_t0 = _now()
+                self._pump.start()
         sc, view = self._sc, self._view()
         self._laid = inspector.lay_out(view, sc, look.measure)
         w, h = sc(inspector.CARD_W), self._laid.height
@@ -3424,7 +3280,7 @@ class RegionPicker:
         if name == "style":
             return self._subject() == "text"
         if name == "colour":
-            return "line" in self._look_now() and self._subject() != "page"
+            return "line" in self._look_now()
         return bool(self._private) and self._text_ready() if name == "hide" else True
 
     def _headline(self) -> tuple[str, str]:
@@ -3734,7 +3590,7 @@ class RegionPicker:
         wait = action in ("speak", "copy") and self._refining == box
         picked = Picked(
             (box[0] + left, box[1] + top, box[2] + left, box[3] + top),
-            self._picture(box, framed_too=action in ("image", "save")), action,
+            self._cut(self._shown, box), action,
             (self._selection() if action == "speak" else "")
             or (self._text if self._text_ready() and not self._no_ocr and not wait else None), path,
         )
@@ -3748,13 +3604,6 @@ class RegionPicker:
             action, picked.picture.width, picked.picture.height, len(self._marks.done), len(self._text),
         )
         self._go(lambda: on_pick(picked) if on_pick is not None else None)
-
-    def _picture(self, box: Rect, framed_too: bool) -> Image.Image:
-        """The box with its marks. The frame is for who looks at the picture, not for the AI."""
-        picture, page = self._cut(self._shown, box), self._styles["page"]
-        if not framed_too or not page["line"]:
-            return picture
-        return framed(picture, page["line"], self._frame_width(), self._frame_corner())
 
     def _go(self, then: Callable[[], None] | None) -> None:
         """Leave: `then` runs at once, on a worker thread, while the picker fades out
