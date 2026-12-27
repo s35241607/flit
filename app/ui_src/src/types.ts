@@ -748,7 +748,8 @@ export interface PyWebViewApi {
     images?: ImageAttachment[]
   ) => Promise<{ ok: boolean; error?: string }>
   stop_generation: (presetId: string) => Promise<{ ok: boolean }>
-  clear_session: (presetId: string) => Promise<{ ok: boolean }>
+  clear_session: (presetId: string, undoId?: string) => Promise<{ ok: boolean }>
+  undo_clear: (presetId: string, undoId: string) => Promise<{ ok: boolean }>
   switch_model: (presetId: string, modelOverride?: string) => Promise<{ ok: boolean }>
   drop_last_turn: (presetId: string) => Promise<{ ok: boolean; dropped?: boolean }>
   save_text_file: (suggestedName: string, text: string) => Promise<FileExportResult>
