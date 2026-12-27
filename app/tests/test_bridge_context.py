@@ -185,6 +185,67 @@ def test_clear_session_forgets_transcript_and_engine(bridge: AgyBridge) -> None:
     assert "p" not in bridge._codex_histories
 
 
+def _cleared_with_undo(b: AgyBridge) -> None:
+    b._transcripts["p"] = [("user", "q"), ("assistant", "a")]
+    b._transcript_engine["p"] = b._last_engine["p"] = ENGINE_CODEX
+    b._codex_histories["p"] = [("user", "q"), ("assistant", "a")]
+    b.clear_session("p", auto_clean=False, undo_id="u1")
+    assert "p" not in b._transcripts and "p" not in b._codex_histories
+
+
+def test_a_cleared_conversation_can_be_put_back_once(bridge: AgyBridge) -> None:
+    _cleared_with_undo(bridge)
+    assert bridge.undo_clear("p", "other") is False
+    assert bridge.undo_clear("p", "u1") is True
+    assert bridge._transcripts["p"] == bridge._codex_histories["p"] == [("user", "q"), ("assistant", "a")]
+    assert bridge._last_engine["p"] == bridge._transcript_engine["p"] == ENGINE_CODEX
+    assert bridge.undo_clear("p", "u1") is False
+
+
+def test_after_an_undo_the_new_process_hears_the_conversation(bridge: AgyBridge) -> None:
+    _cleared_with_undo(bridge)
+    s = _session(bridge, "p")  # started ahead by the clear, sent nothing yet
+    assert bridge.undo_clear("p", "u1") is True
+    assert "[Conversation so far]\\nUser: q\\n\\nAssistant: a" in _next_payload(bridge, s, "next")
+
+
+def test_a_cleared_conversation_is_not_kept_for_long(bridge: AgyBridge) -> None:
+    _cleared_with_undo(bridge)
+    assert bridge._cleared is not None
+    bridge._reap_once(bridge._cleared.at + agy_bridge.CLEARED_KEEP_S + 1)
+    assert bridge._cleared is None
+    _cleared_with_undo(bridge)
+    bridge._cleared.at -= agy_bridge.CLEARED_KEEP_S + 1  # the reaper has not come by yet
+    assert bridge.undo_clear("p", "u1") is False
+
+
+def test_clearing_the_empty_chat_again_keeps_the_conversation(bridge: AgyBridge) -> None:
+    _cleared_with_undo(bridge)
+    bridge.clear_session("p", auto_clean=False, undo_id="u1")
+    assert bridge.undo_clear("p", "u1") is True
+    assert bridge._transcripts["p"] == [("user", "q"), ("assistant", "a")]
+
+
+def test_a_new_message_ends_the_undo(bridge: AgyBridge) -> None:
+    _cleared_with_undo(bridge)
+    s = _session(bridge, "p")
+    assert "Assistant: a" not in _next_payload(bridge, s, "something new")
+    assert bridge.undo_clear("p", "u1") is False
+
+
+def test_a_word_answered_from_memory_ends_the_undo_too(bridge: AgyBridge) -> None:
+    _cleared_with_undo(bridge)  # (it never reaches send_message)
+    assert bridge.answer_known("p", "m2", "word", "ENTRY", "x") is True
+    assert bridge.undo_clear("p", "u1") is False
+    assert bridge._transcripts["p"] == [("user", "word"), ("assistant", "ENTRY")]
+
+
+def test_a_clear_without_undo_keeps_nothing(bridge: AgyBridge) -> None:
+    bridge._transcripts["p"] = [("user", "q"), ("assistant", "a")]
+    bridge.clear_session("p", auto_clean=False)
+    assert bridge._cleared is None
+
+
 def test_gemini_instructions_say_attachments_are_inline(bridge: AgyBridge) -> None:
     text = bridge._build_initial_instructions("Be brief.", ENGINE_GEMINI_API)
     assert "view_file" not in text

@@ -464,8 +464,11 @@ class JsApi:
     def stop_generation(self, preset_id: str) -> dict[str, Any]:
         return self._app.stop_generation(preset_id)
 
-    def clear_session(self, preset_id: str) -> dict[str, Any]:
-        return self._app.clear_session(preset_id)
+    def clear_session(self, preset_id: str, undo_id: str = "") -> dict[str, Any]:
+        return self._app.clear_session(str(preset_id or ""), str(undo_id or ""))
+
+    def undo_clear(self, preset_id: str, undo_id: str) -> dict[str, Any]:
+        return self._app.undo_clear(str(preset_id or ""), str(undo_id or ""))
 
     def switch_model(self, preset_id: str, model_override: str = "") -> dict[str, Any]:
         return self._app.switch_model(str(preset_id or ""), str(model_override or ""))
@@ -1527,12 +1530,18 @@ class FlitApp:
         self.bridge.stop_generation(preset_id, auto_clean=auto_clean)
         return {"ok": True}
 
-    def clear_session(self, preset_id: str) -> dict[str, Any]:
+    def clear_session(self, preset_id: str, undo_id: str = "") -> dict[str, Any]:
         self._notices.turn_stopped(preset_id)
         auto_clean = bool(self.settings.get("autoCleanConversations", True))
-        self.bridge.clear_session(preset_id, auto_clean=auto_clean)
+        self.bridge.clear_session(preset_id, auto_clean=auto_clean, undo_id=undo_id)
         self.prewarm_preset(preset_id, self._model_overrides.get(preset_id, ""))
         return {"ok": True}
+
+    def undo_clear(self, preset_id: str, undo_id: str) -> dict[str, Any]:
+        """復原 after 清空: the engines know the conversation again (from memory only)."""
+        restored = self.bridge.undo_clear(preset_id, undo_id)
+        log.info("clear undone: %s", restored)
+        return {"ok": restored}
 
     def switch_model(self, preset_id: str, model_override: str = "") -> dict[str, Any]:
         """Switch a preset's model without clearing its conversation history/transcript."""
