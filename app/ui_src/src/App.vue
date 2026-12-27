@@ -62,7 +62,7 @@ import { useSlashCommands } from './composables/useSlashCommands'
 import { glideStyle, useGlide } from './composables/useGlide'
 import { useWindowSwitcher } from './composables/useWindowSwitcher'
 import { MAX_ZOOM, MIN_ZOOM, clampZoom, useZoom } from './composables/useZoom'
-import { buildCalcResult } from './utils/localTools'
+import { buildCalcResult, calcExpression } from './utils/localTools'
 import {
   REVEAL_INTERVAL_MS,
   ambienceEnabled,
@@ -1590,8 +1590,9 @@ async function handleSend(
       const handled = await tryRunSlashInput(rawInput)
       if (handled) return
     }
-    if (rawInput.startsWith('=') && rawInput.length > 1) {
-      const calcRes = buildCalcResult(rawInput.slice(1))
+    const expr = calcExpression(rawInput)
+    if (expr !== null) {
+      const calcRes = buildCalcResult(expr)
       if (calcRes && calcRes.primaryCopy) {
         appendLocalToolCard(rawInput, calcRes)
         await handleCopy(calcRes.primaryCopy)
