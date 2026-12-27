@@ -35,6 +35,18 @@ def local_appdata() -> Path:
     return Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local"))
 
 
+def data_dir_path() -> Path:
+    """%LOCALAPPDATA%\\Flit, or FLIT_DATA_DIR when set. Not created here."""
+    env_dir = os.environ.get(DATA_DIR_ENV)
+    return Path(env_dir) if env_dir else local_appdata() / DATA_DIR_NAME
+
+
+def get_data_dir() -> Path:
+    base = data_dir_path()
+    base.mkdir(parents=True, exist_ok=True)
+    return base
+
+
 def legacy_data_dir() -> Path:
     """Where the Antigravity plugin build kept settings, history and plugins."""
     return Path.home() / ".gemini" / "antigravity" / "sidecar_data" / "quick-chat" / "quick-chat" / "data"

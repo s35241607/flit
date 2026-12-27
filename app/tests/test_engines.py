@@ -4,7 +4,9 @@ import json
 import os
 import re
 import sys
+import threading
 import time
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import Any
 
@@ -358,18 +360,81 @@ def test_codex_models_come_from_its_app_server(tmp_path, monkeypatch) -> None:
     assert engines.codex_models(exe, refresh=True) == out
 
 
-def test_claude_api_models_and_their_limits(tmp_path, monkeypatch) -> None:
+_ON, _OFF = {"supported": True}, {"supported": False}
+_API_MODELS = [
+    {"id": "claude-opus-9", "display_name": "Claude Opus 9", "lifecycle": "active", "max_tokens": 128000,
+     "capabilities": {"effort": {"supported": True, "low": _ON, "medium": _ON, "high": _ON, "xhigh": None, "max": _ON}}},
+    {"id": "claude-haiku-9", "display_name": "Claude Haiku 9", "max_tokens": 32000,
+     "capabilities": {"effort": {"supported": False, "low": _OFF, "medium": _OFF, "high": _OFF, "max": _OFF}}},
+    {"id": "claude-opus-8", "display_name": "Claude Opus 8", "lifecycle": "deprecated", "capabilities": None},
+]
+
+
+@pytest.fixture
+def models_server(monkeypatch):
+    """A stand-in for GET /v1/models, two models a page. Yields (requests, redirect)."""
+    seen: list[tuple[str, str | None, str | None]] = []
+    redirect: list[str] = []
+
+    class _Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            seen.append((self.path, self.headers.get("Authorization"), self.headers.get("anthropic-version")))
+            if redirect:
+                self.send_response(302)
+                self.send_header("Location", redirect[0])
+                self.end_headers()
+                return
+            page = _API_MODELS[2:] if "after_id=claude-haiku-9" in self.path else _API_MODELS[:2]
+            body = json.dumps({"data": page, "has_more": page[0] is _API_MODELS[0], "last_id": page[-1]["id"]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_args: object) -> None:
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), _Handler)
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
+    for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_CUSTOM_HEADERS"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", f"http://127.0.0.1:{server.server_port}/")
+    yield seen, redirect
+    server.shutdown()
+    server.server_close()
+
+
+def test_a_key_lists_the_api_models_without_the_sdk(models_server, monkeypatch) -> None:
+    seen, redirect = models_server
+    monkeypatch.setitem(sys.modules, "anthropic", None)  # importing it fails
+    assert engines._claude_api_list("sk-test") == _API_MODELS
+    assert [path for path, _key, _version in seen] == [
+        "/v1/models?limit=100", "/v1/models?limit=100&after_id=claude-haiku-9",
+    ]
+    assert {(key, version) for _path, key, version in seen} == {("Bearer sk-test", engines.CLAUDE_API_VERSION)}
+    # Sent elsewhere, the key does not go along; the list last seen stays.
+    out = engines.claude_api_models("sk-test")
+    seen.clear()
+    redirect.append("/elsewhere")
+    assert engines.claude_api_models("sk-test", refresh=True) == out
+    assert len(seen) == 1
+
+
+@pytest.mark.parametrize("name", ["ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_CUSTOM_HEADERS"])
+def test_other_credentials_are_left_to_the_sdk(models_server, monkeypatch, name: str) -> None:
     from types import SimpleNamespace as NS
 
-    on, off = NS(supported=True), NS(supported=False)
-    listed = [
-        NS(id="claude-opus-9", display_name="Claude Opus 9", lifecycle="active", max_tokens=128000,
-           capabilities=NS(effort=NS(low=on, medium=on, high=on, xhigh=off, max=on))),
-        NS(id="claude-haiku-9", display_name="Claude Haiku 9", max_tokens=32000, capabilities=None),
-        NS(id="claude-opus-8", display_name="Claude Opus 8", lifecycle="deprecated", capabilities=None),
-    ]
+    listed = [NS(model_dump=lambda mode, m=m: m) for m in _API_MODELS]
     client = NS(models=NS(list=lambda limit: iter(listed)))
     monkeypatch.setitem(sys.modules, "anthropic", NS(Anthropic=lambda **kw: client))
+    monkeypatch.setenv(name, "x: y")
+    assert engines._claude_api_list("sk-test") == _API_MODELS
+    assert models_server[0] == []
+
+
+def test_claude_api_models_and_their_limits(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(engines, "_claude_api_list", lambda key: _API_MODELS)
     out = engines.claude_api_models("sk-test")
     assert [m["slug"] for m in out] == ["capi:claude-opus-9", "capi:claude-haiku-9"]
     assert out[0]["efforts"] == ["low", "medium", "high", "max"]

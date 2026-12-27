@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from brand import DATA_DIR_ENV, DATA_DIR_NAME, legacy_data_dir, local_appdata
+from brand import data_dir_path, get_data_dir, legacy_data_dir
 
 from word_card import ITEM_FORMAT, WORD_EXAMPLE_TURN, WORD_FORMAT
 
@@ -363,18 +363,6 @@ DEFAULT_SETTINGS: dict[str, Any] = {
         },
     ],
 }
-
-
-def data_dir_path() -> Path:
-    """%LOCALAPPDATA%\\Flit, or FLIT_DATA_DIR when set. Not created here."""
-    env_dir = os.environ.get(DATA_DIR_ENV)
-    return Path(env_dir) if env_dir else local_appdata() / DATA_DIR_NAME
-
-
-def get_data_dir() -> Path:
-    base = data_dir_path()
-    base.mkdir(parents=True, exist_ok=True)
-    return base
 
 
 # What the Antigravity plugin build kept that is worth moving. Logs and scratch

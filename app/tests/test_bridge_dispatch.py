@@ -292,6 +292,24 @@ def test_a_client_without_a_key_is_built_again_each_time(bridge: AgyBridge, monk
     assert built[2:] == [{"api_key": "sk-test"}]
 
 
+def test_a_claude_api_preset_loads_the_sdk_ahead_and_sends_nothing(
+    bridge: AgyBridge, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    built = threading.Event()
+
+    class _Client:  # no other method: a request would fail
+        def __init__(self, **_kw: Any) -> None:
+            built.set()
+
+    monkeypatch.setitem(sys.modules, "anthropic", types.SimpleNamespace(Anthropic=_Client))
+    bridge._anthropic_api_key = "sk-test"
+    bridge.prewarm(agy_bridge.INLINE_STANDBY, "", "capi:claude-x")
+    assert not built.wait(0.1)  # not while the toolbar opens
+    bridge.prewarm("casual", "", "capi:claude-x")
+    assert built.wait(5)
+    assert not bridge._sessions
+
+
 # --- Codex ------------------------------------------------------------------------------
 
 

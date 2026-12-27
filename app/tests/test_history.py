@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import random
 import threading
 import time
 
@@ -469,14 +470,57 @@ def test_the_recent_list_reads_an_unchanged_month_once(monkeypatch: pytest.Monke
     assert len(history._month_summary_cache) == 2 and len(kept) < 2000
     assert "x" * 100 not in kept and "y" * 200 not in kept
 
-    # A new turn drops that month's summary only.
+    # A new turn is added to its month's summary: nothing is read again.
     reads.clear()
     history.append(_rec("b", "追問", "新的回答", _month_ms(2026, 4) + 5))
     rows = {r["conv"]: r for r in history.search("")}
     assert rows["b"]["snippet"] == "新的回答" and rows["b"]["title"] == "另一題"
-    assert reads == ["2026-04"]
+    assert reads == []
     history.delete("a")
     assert [r["conv"] for r in history.search("")] == ["b"]
+
+
+def test_an_added_turn_leaves_the_summary_a_new_scan_gives() -> None:
+    history._invalidate_cache()  # (other tests' months)
+    rng = random.Random(7)
+    base = _month_ms(2026, 5)
+    history.append(_rec("seed", "q", "a", base))
+    history.search("")
+    for i in range(300):
+        # Few conversations and few times: ties, and turns dated before earlier ones.
+        user = rng.choice(["", f"問題 {i}", "**粗體** [MAIN]x[/MAIN]", "看\ud83d", "a\u2028b\r\nc"])
+        history.append(_rec(f"c{rng.randrange(12)}", user, f"答案 {i}", base + rng.randrange(20)))
+        (kept,) = history._month_summary_cache.values()
+        rows = history.search("")
+        history._invalidate_cache()
+        assert rows == history.search("")
+        (scanned,) = history._month_summary_cache.values()
+        assert kept == scanned and list(kept[0]) == list(scanned[0])
+
+
+def test_a_month_changed_by_someone_else_is_read_again() -> None:
+    base = _month_ms(2026, 5)
+    history.append(_rec("a", "q", "a", base))
+    history.search("")
+    path = next(history.history_dir().glob("*.jsonl"))
+    with path.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(_rec("other", "別處寫的", "x", base + 1)) + "\n")
+    history.append(_rec("b", "q", "b", base + 2))
+    assert [r["conv"] for r in history.search("")] == ["b", "other", "a"]
+
+
+def test_a_turn_after_a_torn_line_is_kept() -> None:
+    base = _month_ms(2026, 5)
+    history.append(_rec("a", "q", "a", base))
+    path = next(history.history_dir().glob("*.jsonl"))
+    with path.open("a", encoding="utf-8") as fh:
+        fh.write('{"conv": "torn", "us')  # Flit was killed while writing
+    history.search("")
+    history.append(_rec("b", "q", "b", base + 1))
+    assert [r["conv"] for r in history.search("")] == ["b", "a"]
+    history._invalidate_cache()
+    assert [r["conv"] for r in history.search("")] == ["b", "a"]
+    assert history.get_conversation("b")
 
 
 def test_a_newer_search_stops_the_title_lookup(monkeypatch: pytest.MonkeyPatch) -> None:

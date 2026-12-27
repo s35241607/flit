@@ -31,6 +31,7 @@ from agy_bridge import (
 )
 from engines import (
     ENGINE_AGY,
+    ENGINE_CLAUDE_API,
     ENGINE_GEMINI_API,
     MODEL_LIST_TTL_S,
     NO_CAPS,
@@ -1332,7 +1333,9 @@ class FlitApp:
         else:
             log.info(line)
 
-    def prewarm_preset(self, preset_id: str, model_override: str = "") -> None:
+    def prewarm_preset(self, preset_id: str, model_override: str = "", boot: bool = False) -> None:
+        """`boot`: Flit has just started, mostly hidden: the Claude API's SDK (74 MB) is
+        left for when the window shows."""
         if preset_id:
             self._active_preset_id = preset_id
         if preset_id and model_override:
@@ -1345,7 +1348,8 @@ class FlitApp:
             or preset.get("model")
             or self.settings.get("defaultModel", "")
         )
-        if engine_of(model) == ENGINE_GEMINI_API:
+        engine = engine_of(model)
+        if engine == ENGINE_GEMINI_API or (boot and engine == ENGINE_CLAUDE_API):
             return
         self.bridge.prewarm(preset_id, preset.get("systemPrompt", ""), model, self._preset_caps(preset))
 
@@ -3111,7 +3115,7 @@ class FlitApp:
         active_id = self.settings.get("activePresetId") or (
             self.settings.get("presets", [{}])[0].get("id", "translate")
         )
-        self.prewarm_preset(active_id)
+        self.prewarm_preset(active_id, boot=True)
         # Selection actions get their own always-warm standby agy process.
         self.prewarm_inline()
 

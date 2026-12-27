@@ -4,6 +4,8 @@ policy, the old login entry, and the engine picked when agy is missing."""
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -77,6 +79,18 @@ def test_migrated_plugin_stays_trusted(tmp_path: Path, data_dir: Path) -> None:
     assert storage.migrate_legacy_data(legacy, storage.data_dir_path()) == "copied"
     trusted = storage.load_settings()["trustedPlugins"]
     assert str(storage.get_plugins_dir() / "hello.py") in trusted
+
+
+def test_the_launcher_stays_small_and_turns_its_log_over(tmp_path: Path) -> None:
+    code = (
+        "import sys, launcher; launcher._setup_logging(); launcher.log.info('up');"
+        "print([m for m in ('storage', 'word_card', 'logging.handlers') if m in sys.modules])"
+    )
+    (tmp_path / "launcher.log").write_text("x" * (launcher.MAX_LOG_BYTES + 1), encoding="utf-8")
+    out = subprocess.run([sys.executable, "-c", code], cwd=launcher.APP_DIR, capture_output=True, text=True, timeout=60)
+    assert out.stdout.strip() == "[]", out.stderr
+    assert (tmp_path / "launcher.log.1").stat().st_size > launcher.MAX_LOG_BYTES
+    assert (tmp_path / "launcher.log").read_text(encoding="utf-8").endswith("up\n")
 
 
 def test_data_dir_defaults_to_local_appdata(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import threading
 import time
@@ -66,16 +67,42 @@ def _first_turns_known(folder: Path) -> dict[str, tuple[int, str]]:
     return _first_turn_cache
 
 
-def _invalidate_cache(path: Path | None = None) -> None:
-    """Forget the summary of `path` after a turn was added to it; without a path (turns
-    were removed) every summary and every first turn. Hold _lock."""
-    if path is None:
-        _month_summary_cache.clear()
-        _first_turn_cache.clear()
-        return
+def _invalidate_cache() -> None:
+    """Forget every summary and every first turn (turns were removed). Hold _lock."""
+    _month_summary_cache.clear()
+    _first_turn_cache.clear()
+
+
+def _add_to_summary(path: Path, before: tuple[str, int, int] | None, line: bytes) -> None:
+    """Carry the summary of `path` over the `line` just added to it, so the list shown
+    after every turn does not parse the whole month again (18 ms at 300 turns, 98 ms at
+    3000). `before` is the file as it was. Gives what scanning the file again would
+    (test_an_added_turn_leaves_the_summary_a_new_scan_gives). Hold _lock."""
+    kept = _month_summary_cache.get(before) if before is not None else None
     name = str(path)
     for key in [key for key in _month_summary_cache if key[0] == name]:
         del _month_summary_cache[key]
+    after = _file_sig(path)
+    # Written to by someone else too: the next list reads it.
+    if kept is None or before is None or after is None or after[1] != before[1] + len(line):
+        return
+    rec = _parse(line.decode("utf-8"))
+    if rec is None:
+        return
+    conv, ts = rec["conv"], int(rec["ts"])
+    newest, oldest = kept
+    # First in the dict, as in a scan from the last line back: the list keeps that order
+    # for turns of the same millisecond.
+    row = newest.get(conv)
+    if row is None or ts >= int(row.get("ts") or 0):
+        row = _row(rec, "")
+    first = oldest.get(conv)
+    if first is None or ts < first[0]:
+        first = (ts, _title(rec["user"]))
+    _month_summary_cache[after] = (
+        {conv: row, **{c: r for c, r in newest.items() if c != conv}},
+        {conv: first, **{c: f for c, f in oldest.items() if c != conv}},
+    )
 
 
 def _file_sig(path: Path) -> tuple[str, int, int] | None:
@@ -167,7 +194,22 @@ def _tools(value: Any) -> list[dict[str, str]]:
     return out
 
 
+# The month file as the last append() left it: whole, so its end needs no look (opening a
+# file just written for reading costs 6 ms, the virus scanner reads it first).
+_last_append: tuple[str, int, int] | None = None
+
+
+def _ends_mid_line(path: Path) -> bool:
+    """True when a crash cut the last line short: a turn added to it would be lost with it."""
+    with path.open("rb") as fh:
+        if not fh.seek(0, os.SEEK_END):
+            return False
+        fh.seek(-1, os.SEEK_END)
+        return fh.read(1) != b"\n"
+
+
 def append(record: dict[str, Any]) -> bool:
+    global _last_append
     conv = str(record.get("conv") or "").strip()
     assistant = _clip(record.get("assistant"))
     if not conv or not assistant.strip():
@@ -191,10 +233,15 @@ def append(record: dict[str, Any]) -> bool:
     folder = history_dir()
     path = folder / f"{datetime.fromtimestamp(ts / 1000):%Y-%m}.jsonl"
     with _lock:
+        before = _file_sig(path)
         # Half an emoji (text cut in the page or by another program) must not lose the turn.
-        with path.open("a", encoding="utf-8", errors="replace") as fh:
-            fh.write(json.dumps(clean, ensure_ascii=False) + "\n")
-        _invalidate_cache(path)
+        line = (json.dumps(clean, ensure_ascii=False) + os.linesep).encode("utf-8", "replace")
+        if before is not None and before != _last_append and _ends_mid_line(path):
+            line = os.linesep.encode() + line
+        with path.open("ab") as fh:
+            fh.write(line)
+        _last_append = _file_sig(path)
+        _add_to_summary(path, before, line)
         known = _first_turns_known(folder)
         if clean["conv"] in known and ts < known[clean["conv"]][0]:
             del known[clean["conv"]]  # (a turn dated before the first one)

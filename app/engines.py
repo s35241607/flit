@@ -46,6 +46,8 @@ _PREFIXES = {
 # Quick chat favours latency: non-agy models default to low effort; the model
 # picker can append "@<effort>" to a slug (e.g. "cc:opus@high").
 QUICK_EFFORT = "low"
+# The `anthropic-version` the SDK sends (requirements.txt).
+CLAUDE_API_VERSION = "2026-10-21"
 CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"]
 
 
@@ -633,6 +635,46 @@ def claude_api_connected(api_key: str) -> bool:
     )
 
 
+def _claude_api_list(key: str) -> list[dict[str, Any]]:
+    """The account's models as ``GET /v1/models`` gives them. With a key it is asked for
+    directly: loading the SDK only for this took 5 s and 74 MB that Flit then kept, also
+    when no preset uses the Claude API. A login profile, an auth token or custom headers
+    are the SDK's to read."""
+    key = key or os.environ.get("ANTHROPIC_API_KEY") or ""
+    if not key or os.environ.get("ANTHROPIC_AUTH_TOKEN") or os.environ.get("ANTHROPIC_CUSTOM_HEADERS"):
+        import anthropic
+
+        options: dict[str, Any] = {"timeout": 10.0, "max_retries": 1}
+        client = anthropic.Anthropic(api_key=key, **options) if key else anthropic.Anthropic(**options)
+        return [m.model_dump(mode="json") for m in client.models.list(limit=100)]
+    import urllib.parse
+    import urllib.request
+
+    base = (os.environ.get("ANTHROPIC_BASE_URL") or "https://api.anthropic.com").rstrip("/")
+    if not base.startswith(("https://", "http://")):
+        raise ValueError("ANTHROPIC_BASE_URL")
+
+    class _NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *_args: Any) -> None:
+            return None  # an error then: urllib would send the key on to the other address
+
+    opener = urllib.request.build_opener(_NoRedirect)
+    out: list[dict[str, Any]] = []
+    after = ""
+    for _page in range(10):
+        query = urllib.parse.urlencode({"limit": 100, **({"after_id": after} if after else {})})
+        req = urllib.request.Request(
+            f"{base}/v1/models?{query}", headers={"Authorization": f"Bearer {key}", "anthropic-version": CLAUDE_API_VERSION}
+        )
+        with opener.open(req, timeout=10) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        out += [m for m in data.get("data") or [] if isinstance(m, dict) and m.get("id")]
+        after = str(data.get("last_id") or "")
+        if not data.get("has_more") or not after:
+            break
+    return out
+
+
 def claude_api_models(api_key: str, refresh: bool = False) -> list[dict[str, Any]]:
     """The active models of the API account (``GET /v1/models``), newest first; none
     without credentials."""
@@ -644,24 +686,19 @@ def claude_api_models(api_key: str, refresh: bool = False) -> list[dict[str, Any
             return saved
     out: list[dict[str, Any]] = []
     try:
-        import anthropic
-
-        key = (api_key or "").strip()
-        options: dict[str, Any] = {"timeout": 10.0, "max_retries": 1}
-        client = anthropic.Anthropic(api_key=key, **options) if key else anthropic.Anthropic(**options)
-        for m in client.models.list(limit=100):
+        for m in _claude_api_list((api_key or "").strip()):
             # Deprecated models still answer, but new choices should not start on them.
-            if getattr(m, "lifecycle", None) not in (None, "active"):
+            if m.get("lifecycle") not in (None, "active"):
                 continue
-            effort = getattr(getattr(m, "capabilities", None), "effort", None)
+            effort = (m.get("capabilities") or {}).get("effort") or {}
             entry = {
-                "slug": f"capi:{m.id}",
-                "label": f"API · {m.display_name or m.id}",
+                "slug": f"capi:{m['id']}",
+                "label": f"API · {m.get('display_name') or m['id']}",
                 "engine": ENGINE_CLAUDE_API,
-                "maxTokens": int(getattr(m, "max_tokens", None) or 0),
+                "maxTokens": int(m.get("max_tokens") or 0),
             }
             out.append(_with_efforts(
-                entry, [e for e in CLAUDE_EFFORTS if getattr(getattr(effort, e, None), "supported", False)]
+                entry, [e for e in CLAUDE_EFFORTS if (effort.get(e) or {}).get("supported")]
             ))
     except Exception as exc:  # no network, a rejected key, the package missing
         log.info("claude api model list failed: %s", type(exc).__name__)

@@ -1850,7 +1850,11 @@ class AgyBridge:
         round-trip and without blocking send_message. An idle process started for
         another model or other caps is replaced (its transcript replays later)."""
         _ = system_prompt
-        if split_engine(model)[0] not in (ENGINE_AGY, ENGINE_CLAUDE_CODE):
+        engine = split_engine(model)[0]
+        if engine == ENGINE_CLAUDE_API and preset_id not in INLINE_SESSIONS:
+            # (Not for the toolbar: 5 s of importing would make its opening stutter.)
+            _run_detached(self._warm_anthropic, "AnthropicWarm")
+        if engine not in (ENGINE_AGY, ENGINE_CLAUDE_CODE):
             return  # API / Codex runs have no long-lived process to warm
 
         def _worker() -> None:
@@ -1973,6 +1977,15 @@ class AgyBridge:
             "type": "done", "presetId": preset_id, "messageId": message_id, "text": answer, "durationSeconds": 0,
         })
         return True
+
+    def _warm_anthropic(self) -> None:
+        """Load the SDK (5 s, 74 MB) and build the client before the first message needs
+        them. Sends nothing."""
+        key = self._anthropic_api_key.strip()
+        if key:
+            self._get_anthropic_client(key)
+        else:
+            import anthropic  # noqa: F401
 
     def _get_anthropic_client(self, key: str) -> Any:
         import anthropic
