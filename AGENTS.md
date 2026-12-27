@@ -261,7 +261,7 @@ Run `install.ps1` and `deploy-local.ps1` from the user's real terminal: an agent
   3. Ignore spurious focus bounces from `agy.exe` or its child/console processes.
   4. Never overwrite another app's `TopMost` flag when restoring focus via `activate_window(hwnd)`.
 - **Signing out**: the window's close is refused (it only hides), and WinForms answers `WM_QUERYENDSESSION` with that refusal, which holds up a shutdown. `_hook_session_end` lifts it for `CloseReason.WindowsShutDown`; keep it subscribed after pywebview's own handler.
-- **Subprocess focus hygiene** (`agy_bridge.py`): Every background `subprocess.Popen` / `subprocess.run` MUST pass BOTH `creationflags=CREATE_NO_WINDOW` AND `startupinfo=_hidden_startupinfo()` (`STARTF_USESHOWWINDOW`, `wShowWindow=0`).
+- **Subprocess focus hygiene** (`agy_bridge.py`): Every background `subprocess.Popen` / `subprocess.run` MUST take `**engines._no_window_kwargs()`: BOTH `creationflags=CREATE_NO_WINDOW` AND a `startupinfo` with `STARTF_USESHOWWINDOW`, `wShowWindow=0`.
 
 ### Stability (`agy_bridge.py`, `app.py`)
 - `_reaper_loop` (every 15 s) aborts a busy turn with no CLI output for `STALL_TIMEOUT_S` (300 s); every stdout event refreshes `last_activity`. Keep that refresh in `_read_stdout` when adding event types. A turn waiting on an approval card is not stalled (`_reap_once`): its cards expire after `APPROVAL_TIMEOUT_S` (300 s, answered as declined), and every answer restarts `last_activity`. A card still open when its turn ends is cancelled against that turn's own calls (`_turn_finished` takes `turn_tool_calls` before `reset_turn()`).

@@ -27,6 +27,7 @@ from engines import (
     MAX_WEB_SEARCHES_PER_TURN,
     NO_CAPS,
     SessionCaps,
+    _no_window_kwargs,
     claude_api_limits,
     claude_code_command,
     claude_code_supports_computer,
@@ -52,19 +53,6 @@ from cut_short import CUT_KINDS, claude_cut, cut_note, gemini_cut
 from storage import get_scratch_dir, whole_text
 
 log = logging.getLogger("flit")
-
-CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-STARTF_USESHOWWINDOW = getattr(subprocess, "STARTF_USESHOWWINDOW", 0x00000001)
-
-
-def _hidden_startupinfo() -> subprocess.STARTUPINFO | None:
-    """Return a STARTUPINFO that hides any console window and avoids focus stealing."""
-    if not hasattr(subprocess, "STARTUPINFO"):
-        return None
-    si = subprocess.STARTUPINFO()
-    si.dwFlags |= STARTF_USESHOWWINDOW
-    si.wShowWindow = 0  # SW_HIDE
-    return si
 
 
 def find_agy_executable() -> str | None:
@@ -126,8 +114,7 @@ def update_agy_async() -> None:
                 errors="replace",
                 timeout=180,
                 stdin=subprocess.DEVNULL,
-                creationflags=CREATE_NO_WINDOW,
-                startupinfo=_hidden_startupinfo(),
+                **_no_window_kwargs(),
             )
             tail = (res.stdout or res.stderr or "").strip().splitlines()
             log.info("agy update (hidden) rc=%s: %s", res.returncode, tail[-1] if tail else "")
@@ -155,8 +142,7 @@ def fetch_available_models() -> list[dict[str, str]]:
             encoding="utf-8",
             errors="replace",
             timeout=12,
-            creationflags=CREATE_NO_WINDOW,
-            startupinfo=_hidden_startupinfo(),
+            **_no_window_kwargs(),
         )
         models: list[dict[str, str]] = []
         if res.returncode != 0:
@@ -191,8 +177,7 @@ def fetch_model_quota() -> list[dict[str, Any]]:
             encoding="utf-8",
             errors="replace",
             timeout=12,
-            creationflags=CREATE_NO_WINDOW,
-            startupinfo=_hidden_startupinfo(),
+            **_no_window_kwargs(),
         )
         if res.returncode != 0 or not res.stdout.strip():
             return []
@@ -240,8 +225,7 @@ def clean_conversation_async(conversation_id: str | None) -> None:
                 [agy, "conversations", "clean", "--yes", conversation_id],
                 capture_output=True,
                 timeout=15,
-                creationflags=CREATE_NO_WINDOW,
-                startupinfo=_hidden_startupinfo(),
+                **_no_window_kwargs(),
             )
         except Exception:
             pass
@@ -809,6 +793,13 @@ class AgyBridge:
         threading.Thread(target=self._reaper_loop, daemon=True, name="FlitReaper").start()
         threading.Thread(target=_purge_stale_attachments, daemon=True, name="ScratchPurge").start()
 
+    def _emit_turn(self, event_type: str, preset_id: str, message_id: str, **fields: Any) -> None:
+        """An event about one reply."""
+        self._emit({"type": event_type, "presetId": preset_id, "messageId": message_id, **fields})
+
+    def _emit_status(self, preset_id: str, text: str) -> None:
+        self._emit({"type": "status", "presetId": preset_id, "statusText": text})
+
     def _preset_lock(self, preset_id: str) -> threading.Lock:
         with self._lock:
             lock = self._preset_locks.get(preset_id)
@@ -891,13 +882,7 @@ class AgyBridge:
             self._terminate_session(sess, auto_clean=self._auto_clean)
         for sess in to_reap:
             self._terminate_session(sess, auto_clean=self._auto_clean)
-            self._emit(
-                {
-                    "type": "status",
-                    "presetId": sess.preset_id,
-                    "statusText": "idle",
-                }
-            )
+            self._emit_status(sess.preset_id, "idle")
 
     def _resolve_caps(self, model: str, caps: SessionCaps) -> SessionCaps:
         """The caps a session for `model` really gets: only Claude Code takes any, and
@@ -999,7 +984,7 @@ class AgyBridge:
             errors="replace",
             bufsize=1,
             env=env,
-            startupinfo=_hidden_startupinfo(),
+            **_no_window_kwargs(),
         )
         self._last_spawn_at = time.monotonic()
         job = None
@@ -1009,14 +994,14 @@ class AgyBridge:
             # No job, no session: running commands without it is not an option.
             try:
                 job = job_guard.SessionJob()
-                proc = job_guard.popen_in_job(cmd, job, creationflags=CREATE_NO_WINDOW, **popen_args)
+                proc = job_guard.popen_in_job(cmd, job, **popen_args)
             except OSError as exc:
                 if job is not None:
                     job.close()
                 log.warning("computer access session not started: job object failed (%s)", exc.__class__.__name__)
                 raise RuntimeError("無法建立程序管制（Windows Job Object），為了安全沒有啟動操作電腦。") from exc
         else:
-            proc = subprocess.Popen(cmd, creationflags=CREATE_NO_WINDOW, **popen_args)
+            proc = subprocess.Popen(cmd, **popen_args)
 
         session = PresetSession(
             preset_id=preset_id,
@@ -1075,14 +1060,7 @@ class AgyBridge:
             return
         if session.preset_id in INLINE_SESSIONS:
             return
-        self._emit(
-            {
-                "type": "delta",
-                "presetId": session.preset_id,
-                "messageId": session.current_message_id,
-                "text": delta,
-            }
-        )
+        self._emit_turn("delta", session.preset_id, session.current_message_id, text=delta)
 
     def _turn_finished(
         self,
@@ -1138,25 +1116,12 @@ class AgyBridge:
                     transcript.append(("assistant", text))
                     _trim_history(transcript)
                     self._transcript_engine[session.preset_id] = session.engine
-            self._emit(
-                {
-                    "type": "done",
-                    "presetId": session.preset_id,
-                    "messageId": msg_id,
-                    "text": text,
-                    "durationSeconds": elapsed,
-                    "totalTokens": total_tokens,
-                }
+            self._emit_turn(
+                "done", session.preset_id, msg_id,
+                text=text, durationSeconds=elapsed, totalTokens=total_tokens,
             )
         else:
-            self._emit(
-                {
-                    "type": "error",
-                    "presetId": session.preset_id,
-                    "messageId": msg_id,
-                    "error": err,
-                }
-            )
+            self._emit_turn("error", session.preset_id, msg_id, error=err)
 
     def _handle_agy_event(self, session: PresetSession, event: dict[str, Any]) -> None:
         ev_type = event.get("event")
@@ -1204,15 +1169,9 @@ class AgyBridge:
         event replaces the previous state of the same activity)."""
         if session.preset_id in INLINE_SESSIONS or not session.current_message_id:
             return
-        self._emit(
-            {
-                "type": "activity",
-                "presetId": session.preset_id,
-                "messageId": session.current_message_id,
-                "activityType": "SEARCH",
-                "activityId": activity_id,
-                "content": content,
-            }
+        self._emit_turn(
+            "activity", session.preset_id, session.current_message_id,
+            activityType="SEARCH", activityId=activity_id, content=content,
         )
 
     def _claude_tool_call(self, session: PresetSession, block: dict[str, Any]) -> None:
@@ -1354,20 +1313,11 @@ class AgyBridge:
         message_id = call.get("messageId") or session.current_message_id
         if not message_id or session.preset_id in INLINE_SESSIONS:
             return
-        self._emit(
-            {
-                "type": "tool_call",
-                "presetId": session.preset_id,
-                "messageId": message_id,
-                "toolCallId": tool_id,
-                "toolCallName": call["name"],
-                "kind": call["kind"],
-                "summary": call["summary"],
-                "status": call["status"],
-                "labels": list(call.get("labels") or []),
-                "block": call.get("block") or "",
-                "remembered": bool(call.get("remembered")),
-            }
+        self._emit_turn(
+            "tool_call", session.preset_id, message_id,
+            toolCallId=tool_id, toolCallName=call["name"], kind=call["kind"], summary=call["summary"],
+            status=call["status"], labels=list(call.get("labels") or []), block=call.get("block") or "",
+            remembered=bool(call.get("remembered")),
         )
 
     def _computer_tool_result(
@@ -1496,20 +1446,12 @@ class AgyBridge:
         call["status"] = "asking"
         self._emit_tool_call(session, tool_id, call)
         # Shaped like AG-UI's interrupt: the run waits here until the page resolves it.
-        self._emit(
-            {
-                "type": "interrupt",
-                "presetId": session.preset_id,
-                "messageId": pending.message_id,
-                "interruptId": pending.interrupt_id,
-                "reason": "tool_call",
-                "toolCallId": tool_id,
-                "toolCallName": tool_name,
-                "card": tool_policy.describe(tool_name, tool_input, session.work_dir),
-                "labels": list(verdict.labels),
-                "remember": remember.split(":", 1)[0] if remember else "",
-                "expiresAt": int((time.time() + APPROVAL_TIMEOUT_S) * 1000),
-            }
+        self._emit_turn(
+            "interrupt", session.preset_id, pending.message_id,
+            interruptId=pending.interrupt_id, reason="tool_call", toolCallId=tool_id, toolCallName=tool_name,
+            card=tool_policy.describe(tool_name, tool_input, session.work_dir), labels=list(verdict.labels),
+            remember=remember.split(":", 1)[0] if remember else "",
+            expiresAt=int((time.time() + APPROVAL_TIMEOUT_S) * 1000),
         )
 
     @staticmethod
@@ -1591,15 +1533,9 @@ class AgyBridge:
                 message = {"denied": DECLINED_FOR_MODEL, "expired": EXPIRED_FOR_MODEL}.get(outcome, CANCELLED_FOR_MODEL)
                 self._answer_permission(session, pending.request_id, False, message)
         session.last_activity = time.monotonic()  # the stall clock restarts from the answer
-        self._emit(
-            {
-                "type": "interrupt_resolved",
-                "presetId": session.preset_id,
-                "messageId": pending.message_id,
-                "interruptId": pending.interrupt_id,
-                "toolCallId": pending.tool_use_id,
-                "outcome": outcome,
-            }
+        self._emit_turn(
+            "interrupt_resolved", session.preset_id, pending.message_id,
+            interruptId=pending.interrupt_id, toolCallId=pending.tool_use_id, outcome=outcome,
         )
         if should_emit_call and call is not None:
             with session.approvals_lock:
@@ -1789,13 +1725,7 @@ class AgyBridge:
                     err_final = friendly_claude_code_error(err_final)
                 self._turn_finished(session, False, "", err_final)
             elif is_current and session.preset_id not in INLINE_SESSIONS:
-                self._emit(
-                    {
-                        "type": "status",
-                        "presetId": session.preset_id,
-                        "statusText": "idle",
-                    }
-                )
+                self._emit_status(session.preset_id, "idle")
             if broken:
                 # Out of _sessions with nobody reading it: end it here, or it stays behind.
                 self._terminate_session(session, auto_clean=self._auto_clean)
@@ -1926,13 +1856,7 @@ class AgyBridge:
             if not started:
                 return
 
-            self._emit(
-                {
-                    "type": "status",
-                    "presetId": preset_id,
-                    "statusText": "warm",
-                }
-            )
+            self._emit_status(preset_id, "warm")
 
         threading.Thread(target=_worker, daemon=True, name=f"AgyPrewarm-{preset_id}").start()
 
@@ -1998,9 +1922,7 @@ class AgyBridge:
             self._last_engine[preset_id] = split_engine(model)[0]
             if session is not None and session.first_turn_sent:
                 session.unseen.extend(turn)
-        self._emit({
-            "type": "done", "presetId": preset_id, "messageId": message_id, "text": answer, "durationSeconds": 0,
-        })
+        self._emit_turn("done", preset_id, message_id, text=answer, durationSeconds=0)
         return True
 
     def _warm_anthropic(self) -> None:
@@ -2133,27 +2055,16 @@ class AgyBridge:
                             delta = part.get("text")
                             if delta:
                                 acc.append(delta)
-                                self._emit(
-                                    {
-                                        "type": "delta",
-                                        "presetId": preset_id,
-                                        "messageId": message_id,
-                                        "text": delta,
-                                    }
-                                )
+                                self._emit_turn("delta", preset_id, message_id, text=delta)
                 if cancel_ev.is_set():
                     return
                 full_text = "".join(acc)
                 incomplete = gemini_cut(finish_reason, block_reason)
                 if not full_text and incomplete:
                     code = block_reason or finish_reason
-                    self._emit(
-                        {
-                            "type": "error",
-                            "presetId": preset_id,
-                            "messageId": message_id,
-                            "error": f"Gemini API 未回傳內容（原因：{CUT_KINDS[incomplete]}{f'，{code}' if code else ''}）。",
-                        }
+                    self._emit_turn(
+                        "error", preset_id, message_id,
+                        error=f"Gemini API 未回傳內容（原因：{CUT_KINDS[incomplete]}{f'，{code}' if code else ''}）。",
                     )
                     return
                 if full_text:
@@ -2162,16 +2073,10 @@ class AgyBridge:
                         history.append({"role": "model", "parts": [{"text": full_text}]})
                         _trim_history(history)
                     self._record_transcript(preset_id, text, full_text, ENGINE_GEMINI_API)
-                self._emit(
-                    {
-                        "type": "done",
-                        "presetId": preset_id,
-                        "messageId": message_id,
-                        "text": full_text,
-                        "durationSeconds": round(time.perf_counter() - t0, 2),
-                        "totalTokens": total_tokens,
-                        "incomplete": incomplete,
-                    }
+                self._emit_turn(
+                    "done", preset_id, message_id,
+                    text=full_text, durationSeconds=round(time.perf_counter() - t0, 2),
+                    totalTokens=total_tokens, incomplete=incomplete,
                 )
             except urllib.error.HTTPError as err:
                 try:
@@ -2183,25 +2088,14 @@ class AgyBridge:
                         pass
                 if cancel_ev.is_set():
                     return
-                self._emit(
-                    {
-                        "type": "error",
-                        "presetId": preset_id,
-                        "messageId": message_id,
-                        "error": f"Gemini API 錯誤 ({err.code})：{err_body}",
-                    }
+                self._emit_turn(
+                    "error", preset_id, message_id,
+                    error=f"Gemini API 錯誤 ({err.code})：{err_body}",
                 )
             except Exception as exc:
                 if cancel_ev.is_set():
                     return
-                self._emit(
-                    {
-                        "type": "error",
-                        "presetId": preset_id,
-                        "messageId": message_id,
-                        "error": f"Gemini API 連線失敗：{exc}",
-                    }
-                )
+                self._emit_turn("error", preset_id, message_id, error=f"Gemini API 連線失敗：{exc}")
             finally:
                 self._end_external(preset_id, cancel_ev)
 
@@ -2376,8 +2270,7 @@ class AgyBridge:
                 encoding="utf-8",
                 errors="replace",
                 bufsize=1,
-                creationflags=CREATE_NO_WINDOW,
-                startupinfo=_hidden_startupinfo(),
+                **_no_window_kwargs(),
             )
         except Exception as exc:
             on_error(f"無法啟動 Codex：{exc}")
@@ -2475,25 +2368,18 @@ class AgyBridge:
 
     def _chat_callbacks(self, preset_id: str, message_id: str, on_success: Callable[[str], None] | None = None):
         def on_delta(delta: str) -> None:
-            self._emit({"type": "delta", "presetId": preset_id, "messageId": message_id, "text": delta})
+            self._emit_turn("delta", preset_id, message_id, text=delta)
 
         def on_done(text: str, elapsed: float, tokens: Any, incomplete: str = "") -> None:
             if on_success is not None:
                 on_success(text)
-            self._emit(
-                {
-                    "type": "done",
-                    "presetId": preset_id,
-                    "messageId": message_id,
-                    "text": text,
-                    "durationSeconds": elapsed,
-                    "totalTokens": tokens,
-                    "incomplete": incomplete,
-                }
+            self._emit_turn(
+                "done", preset_id, message_id,
+                text=text, durationSeconds=elapsed, totalTokens=tokens, incomplete=incomplete,
             )
 
         def on_error(msg: str) -> None:
-            self._emit({"type": "error", "presetId": preset_id, "messageId": message_id, "error": msg})
+            self._emit_turn("error", preset_id, message_id, error=msg)
 
         return on_delta, on_done, on_error
 
@@ -2510,7 +2396,7 @@ class AgyBridge:
                 self._api_busy[preset_id] = cancel_ev
                 self._api_cancel[preset_id] = cancel_ev
         if busy:
-            self._emit({"type": "error", "presetId": preset_id, "messageId": message_id, "error": _BUSY_ERROR})
+            self._emit_turn("error", preset_id, message_id, error=_BUSY_ERROR)
             return None
         return cancel_ev
 
@@ -2679,7 +2565,10 @@ class AgyBridge:
         engine = split_engine(model)[0]
         self._turn_log.start(message_id, preset_id, model, private=caps != NO_CAPS)
         if engine == ENGINE_GEMINI_API and not (gemini_api_key or "").strip():
-            self._emit({"type": "error", "presetId": preset_id, "messageId": message_id, "error": "尚未設定 Gemini API 金鑰：請到「設定 → 模型與金鑰」填入 Gemini 金鑰，或改用其他模型。"})
+            self._emit_turn(
+                "error", preset_id, message_id,
+                error="尚未設定 Gemini API 金鑰：請到「設定 → 模型與金鑰」填入 Gemini 金鑰，或改用其他模型。",
+            )
             return
         with self._lock:
             self._last_engine[preset_id] = engine
@@ -2752,14 +2641,7 @@ class AgyBridge:
                 if busy_elsewhere:
                     # Outside every lock: _emit waits for the UI thread, which may itself
                     # be waiting for self._lock (a toolbar action) and would never answer.
-                    self._emit(
-                        {
-                            "type": "error",
-                            "presetId": preset_id,
-                            "messageId": message_id,
-                            "error": _BUSY_ERROR,
-                        }
-                    )
+                    self._emit_turn("error", preset_id, message_id, error=_BUSY_ERROR)
                     return
                 if start_error is not None:
                     raise start_error
@@ -2767,14 +2649,7 @@ class AgyBridge:
 
                 with session.lock:
                     if session.busy:
-                        self._emit(
-                            {
-                                "type": "error",
-                                "presetId": preset_id,
-                                "messageId": message_id,
-                                "error": _BUSY_ERROR,
-                            }
-                        )
+                        self._emit_turn("error", preset_id, message_id, error=_BUSY_ERROR)
                         return
 
                     with self._lock:
@@ -2822,14 +2697,7 @@ class AgyBridge:
                     stopped = _stopped()
                 if stopped:
                     return  # the user stopped it: a write to the ended process is no error
-                self._emit(
-                    {
-                        "type": "error",
-                        "presetId": preset_id,
-                        "messageId": message_id,
-                        "error": str(exc),
-                    }
-                )
+                self._emit_turn("error", preset_id, message_id, error=str(exc))
             finally:
                 with self._lock:
                     rem = self._dispatch_counts.get(preset_id, 1) - 1

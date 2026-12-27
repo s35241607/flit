@@ -1167,6 +1167,7 @@ def parse_codex_line(line: str) -> dict[str, Any] | None:
 # --------------------------------------------------------------------------- #
 
 def _no_window_kwargs() -> dict[str, Any]:
+    """For every background child process: no console window, no stolen focus."""
     si = subprocess.STARTUPINFO()
     si.dwFlags |= getattr(subprocess, "STARTF_USESHOWWINDOW", 1)
     si.wShowWindow = 0
