@@ -43,6 +43,8 @@ export function formatHint(raw: string): HintRow[] {
 }
 
 function formatLine(text: string): HintRow {
+  // An address is shown as it is: the "(C)" ending one is part of it, not a key.
+  if (/^https?:\/\/\S+$/i.test(text)) return { label: text, keys: [] }
   const m = TRAILING_RE.exec(text)
   const inner = m?.[2].trim() ?? ''
   if (!m || !m[1].trim() || !SHORTCUTS_RE.test(inner)) return { label: text, keys: [] }
