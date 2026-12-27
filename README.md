@@ -228,6 +228,7 @@ powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\Programs\Flit\uninst
 | `Ctrl + Shift + V` | 把最新回覆貼回剛才的視窗 |
 | `Ctrl + Shift + R` | 朗讀 / 停止朗讀最新回覆 |
 | `Ctrl + L` 或 `/clear` | 清空目前分頁的對話 |
+| `Ctrl + Z` | 復原剛清空的對話、草稿與附件（10 秒內，輸入框是空的時候；也可以按提示上的「復原」） |
 | `Ctrl + H` | 開關對話紀錄 |
 | `Alt + ←` / `→` | 移動表格欄位（表頭聚焦時） |
 | `/export` | 把目前分頁的對話存成 Markdown 檔 |

@@ -85,6 +85,7 @@ const groups = computed<{ title: string; note?: string; rows: Row[] }[]>(() => [
       { keys: [['Ctrl', 'Shift', 'V']], label: '貼回上一個視窗' },
       { keys: [['Ctrl', 'Shift', 'R']], label: '朗讀最新回覆' },
       { keys: [['Ctrl', 'L']], label: '清空目前對話' },
+      { keys: [['Ctrl', 'Z']], label: '復原剛清空的對話（10 秒內）' },
       { keys: [['Ctrl', 'H']], label: '開關對話紀錄' },
       { keys: [['Alt', '←'], ['Alt', '→']], label: '移動表格欄位（表頭聚焦時）' },
     ],

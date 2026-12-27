@@ -581,6 +581,10 @@ INLINE_RUN_2 = "__inline_run_2__"
 # The translation of a word asked in the main window, beside the chat's own answer
 # (FlitApp._translate_word_first). The toolbar's runs neither end it nor are ended by it.
 INLINE_RUN_CHAT = "__inline_run_chat__"
+# A cleared conversation can be put back for this long (undo_clear). The page offers it for
+# UNDO_CLEAR_MS (useClearUndo.ts), which must be shorter. Kept in memory only, never on disk:
+# with 保存對話 off the user wants nothing kept.
+CLEARED_KEEP_S = 30.0
 INLINE_SESSIONS = (INLINE_STANDBY, INLINE_RUN, INLINE_STANDBY_2, INLINE_RUN_2, INLINE_RUN_CHAT)
 CHAT_RUN_PREFIX = "inline-chat-"  # its message ids
 SECOND_IDLE_S = 180.0  # the second one waits only while words are being looked up
@@ -723,6 +727,21 @@ class TurnLog:
             log.info("chat turn stopped by user [%s] after %.2fs", turn["model"], time.perf_counter() - turn["t0"])
 
 
+@dataclass
+class ClearedConversation:
+    """What the engines knew of a conversation that was just cleared (AgyBridge.undo_clear)."""
+
+    preset_id: str
+    undo_id: str
+    at: float
+    transcript: list[tuple[str, str]] | None
+    transcript_engine: str | None
+    last_engine: str | None
+    gemini: list[dict[str, Any]] | None
+    claude: list[dict[str, Any]] | None
+    codex: list[tuple[str, str]] | None
+
+
 class AgyBridge:
     def __init__(
         self,
@@ -768,6 +787,8 @@ class AgyBridge:
         # (waiting for it to start) compares the count it was sent at: the process now
         # starts outside self._lock, so stop_generation finds no session to end then.
         self._stop_marks: dict[str, int] = {}
+        # The conversation cleared last, for undo_clear (one at a time).
+        self._cleared: ClearedConversation | None = None
         # Computer access: what the user allowed for the rest of a conversation
         # (tool_policy.remember_key values; memory only, cleared with the conversation),
         # kept with the powers and folder they were given for: a session started with
@@ -842,6 +863,8 @@ class AgyBridge:
         stalled: list[PresetSession] = []
         waiting: list[PresetSession] = []
         with self._lock:
+            if self._cleared is not None and now - self._cleared.at > CLEARED_KEEP_S:
+                self._cleared = None
             for pid, sess in list(self._sessions.items()):
                 if sess.busy:
                     if sess.approvals:
@@ -2660,6 +2683,8 @@ class AgyBridge:
             return
         with self._lock:
             self._last_engine[preset_id] = engine
+            if self._cleared is not None and self._cleared.preset_id == preset_id:
+                self._cleared = None  # a new conversation has begun in its place
         if engine == ENGINE_CLAUDE_API:
             self._send_via_claude_api(preset_id, message_id, text, system_prompt, model, img_list)
             return
@@ -3142,19 +3167,58 @@ class AgyBridge:
         if stale is not None:
             self._terminate_session(stale, auto_clean=auto_clean)
 
-    def clear_session(self, preset_id: str, auto_clean: bool = True) -> None:
+    def clear_session(self, preset_id: str, auto_clean: bool = True, undo_id: str = "") -> None:
+        """Forget the preset's conversation. With an `undo_id`, what every engine knew of it
+        is kept in memory for CLEARED_KEEP_S, so undo_clear can put it back; the same id
+        again (an empty chat cleared once more) keeps the one already there for longer."""
         # Stop running streams FIRST so a racing _turn_finished cannot repopulate
         # _transcripts or histories after they are cleared.
         self.stop_generation(preset_id, auto_clean=auto_clean)
         with self._history_lock:
-            self._api_histories.pop(preset_id, None)
-            self._claude_histories.pop(preset_id, None)
-            self._codex_histories.pop(preset_id, None)
+            gemini = self._api_histories.pop(preset_id, None)
+            claude = self._claude_histories.pop(preset_id, None)
+            codex = self._codex_histories.pop(preset_id, None)
         with self._lock:
-            self._transcripts.pop(preset_id, None)
-            self._transcript_engine.pop(preset_id, None)
-            self._last_engine.pop(preset_id, None)
-            self._grants.pop(preset_id, None)
+            transcript = self._transcripts.pop(preset_id, None)
+            transcript_engine = self._transcript_engine.pop(preset_id, None)
+            last_engine = self._last_engine.pop(preset_id, None)
+            self._grants.pop(preset_id, None)  # (what was allowed does not come back)
+            if not undo_id:
+                return
+            now = time.monotonic()
+            kept = self._cleared
+            if kept is not None and (kept.preset_id, kept.undo_id) == (preset_id, undo_id):
+                kept.at = now
+                return
+            self._cleared = ClearedConversation(
+                preset_id, undo_id, now, transcript, transcript_engine, last_engine, gemini, claude, codex
+            )
+
+    def undo_clear(self, preset_id: str, undo_id: str) -> bool:
+        """Put back the conversation clear_session kept under `undo_id`, in every engine's
+        history. False when it is gone, or when the preset has gone on without it. A CLI
+        engine reads it from the transcript: its new process has been sent nothing yet."""
+        with self._lock:
+            kept = self._cleared
+            if kept is None or (kept.preset_id, kept.undo_id) != (preset_id, undo_id):
+                return False
+            self._cleared = None
+            if time.monotonic() - kept.at > CLEARED_KEEP_S or self._transcripts.get(preset_id):
+                return False
+            if kept.transcript:
+                self._transcripts[preset_id] = kept.transcript
+            if kept.transcript_engine is not None:
+                self._transcript_engine[preset_id] = kept.transcript_engine
+            if kept.last_engine is not None:
+                self._last_engine[preset_id] = kept.last_engine
+        with self._history_lock:
+            if kept.gemini:
+                self._api_histories[preset_id] = kept.gemini
+            if kept.claude:
+                self._claude_histories[preset_id] = kept.claude
+            if kept.codex:
+                self._codex_histories[preset_id] = kept.codex
+        return True
 
     def last_user_text(self, preset_id: str) -> str:
         with self._lock:
@@ -3224,6 +3288,7 @@ class AgyBridge:
                 ev.set()
             closers = list(self._api_closers.values())
             self._api_closers.clear()
+            self._cleared = None
             self._transcripts.clear()
             self._transcript_engine.clear()
             self._last_engine.clear()
