@@ -143,7 +143,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 
 安裝程式會：
 
-1. 把 `app\` 複製到 `%LOCALAPPDATA%\Programs\Flit\app`，用 `uv` 建立 Python 環境並安裝相依套件。
+1. 把 `app\` 複製到 `%LOCALAPPDATA%\Programs\Flit\app`，用 `uv` 建立 Python 環境並安裝相依套件（固定版本，並核對 SHA-256）。
 2. 從舊版 Antigravity Quick Chat 搬移設定、對話紀錄與擴充外掛（有的話）。
 3. 建立開始選單捷徑「Flit」、開啟開機自動啟動，然後啟動 Flit。
 4. 列出偵測到的 AI 引擎；一個都沒有時會提醒你。
