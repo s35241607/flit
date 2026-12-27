@@ -97,3 +97,47 @@ describe('one way of doing each thing', () => {
     expect(hits(/\((?:Ctrl|Alt|Shift)\+[^)\n]*\)/g, withoutComments)).toEqual([])
   })
 })
+
+// DESIGN.md "Contrast": every theme's small text can be read on every fill it is drawn on.
+describe('contrast of the text colours', () => {
+  type Rgb = [number, number, number]
+  const css = Object.entries(sources).find(([f]) => f.endsWith('main.css'))![1]
+  const themes = [...css.matchAll(/\[data-theme='([\w-]+)'\] \{([^}]*--bg-root:[^}]*)\}/g)].map(([, name, body]) => ({
+    name,
+    token: (key: string) => body.match(new RegExp(`--${key}:\\s*([^;]+);`))![1],
+  }))
+
+  const hex = (v: string) => [1, 3, 5].map((i) => parseInt(v.slice(i, i + 2), 16)) as Rgb
+  /** A see-through fill (`rgba()`) laid over a solid one. */
+  const over = (fill: string, ground: Rgb) => {
+    const [r, g, b, a] = fill.match(/[\d.]+/g)!.map(Number)
+    return [r, g, b].map((c, i) => c * a + ground[i] * (1 - a)) as Rgb
+  }
+  const luminance = (c: Rgb) => {
+    const [r, g, b] = c.map((v) => (v / 255 <= 0.04045 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4))
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+  }
+  const contrast = (a: Rgb, b: Rgb) => {
+    const [x, y] = [luminance(a), luminance(b)]
+    return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05)
+  }
+
+  it('finds every theme', () => expect(themes).toHaveLength(18))
+
+  it.each(themes)('$name', ({ token }) => {
+    const bg = (key: string) => hex(token(`bg-${key}`))
+    const solid = ['root', 'surface', 'elevated', 'popover', 'user-bubble', 'code', 'code-header'].map(bg)
+    const lit = ['root', 'surface', 'elevated', 'popover'].flatMap((key) =>
+      ['bg-hover', 'bg-active'].map((fill) => over(token(fill), bg(key)))
+    )
+    const [primary, secondary, muted] = ['primary', 'secondary', 'muted'].map((key) => hex(token(`text-${key}`)))
+    const worst = (text: Rgb, grounds: Rgb[]) => Math.min(...grounds.map((g) => contrast(text, g)))
+
+    expect(worst(muted, [...solid, over(token('bg-hover'), bg('surface'))])).toBeGreaterThanOrEqual(4.5)
+    expect(worst(secondary, [...solid, ...lit])).toBeGreaterThanOrEqual(4.5)
+    // Three levels that can still be told apart.
+    const [p, s, m] = [primary, secondary, muted].map((text) => contrast(text, bg('surface')))
+    expect(s / m).toBeGreaterThanOrEqual(1.35)
+    expect(p / s).toBeGreaterThanOrEqual(1.25)
+  })
+})

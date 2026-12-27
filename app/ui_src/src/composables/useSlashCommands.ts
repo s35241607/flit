@@ -445,6 +445,7 @@ export function useSlashCommands(deps: SlashCommandDeps) {
   async function executeSlashPaletteItem(item: SlashPaletteItem) {
     const arg = parsedSlash.value?.arg || ''
     if (item.kind === 'builtin' && item.cmd === 'clear') {
+      inputText.value = '' // the command is no draft for 復原 to bring back
       await handleClear()
       return
     }
@@ -523,6 +524,7 @@ export function useSlashCommands(deps: SlashCommandDeps) {
     }
 
     if (cmd === 'clear') {
+      inputText.value = ''
       await handleClear()
       return true
     }

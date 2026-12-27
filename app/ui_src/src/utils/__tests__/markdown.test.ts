@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { fenceClosed, renderMarkdown, renderMarkdownBlocks } from '../markdown'
+import { fenceClosed, linkHint, renderMarkdown, renderMarkdownBlocks } from '../markdown'
 
 describe('renderMarkdown XSS hardening', () => {
   it('escapes raw HTML blocks and inline HTML', () => {
@@ -52,6 +52,49 @@ describe('renderMarkdown XSS hardening', () => {
     expect(renderMarkdown('[x](http:evil)')).toContain('href="#"')
     expect(renderMarkdown('[x](https:/evil)')).toContain('href="#"')
     expect(renderMarkdown('[x](HTTPS://Example.com/a)')).toContain('href="HTTPS://Example.com/a"')
+  })
+})
+
+describe('link hints', () => {
+  const titles = (src: string) => [...renderMarkdown(src).matchAll(/<a [^>]*?title="([^"]*)"/g)].map((m) => m[1])
+
+  it('are the address, whatever the link says', () => {
+    expect(titles('[文件](https://example.com/a)')).toEqual(['https://example.com/a'])
+    expect(titles('[文件](https://example.com/a "說明")')).toEqual(['https://example.com/a'])
+    expect(titles('[文件][r]\n\n[r]: https://example.com/a "說明"')).toEqual(['https://example.com/a'])
+    expect(titles('https://example.com/a')).toEqual(['https://example.com/a'])
+  })
+
+  it('are escaped', () => {
+    expect(renderMarkdown('[x](<https://example.com/?a=1&b="onmouseover=x>)')).toContain(
+      'title="https://example.com/?a=1&amp;b=%22onmouseover=x"'
+    )
+  })
+
+  it('show the address as the browser resolves it', () => {
+    expect(linkHint('HTTPS://Example.com')).toBe('https://example.com/')
+    expect(linkHint('https://例子.example/')).toBe('https://xn--fsqu00a.example/')
+    expect(linkHint('https://example.com/\u202Ea')).toBe('https://example.com/%E2%80%AEa')
+    expect(linkHint('https://example.com\\@example.org/')).toBe('https://example.com/@example.org/')
+  })
+
+  it('say the host first when a user name stands before it', () => {
+    expect(linkHint('https://name@example.org/a')).toBe('連到 example.org\nhttps://name@example.org/a')
+  })
+
+  it('cut a long address after its host', () => {
+    const cut = linkHint(`https://example.com/${'a'.repeat(500)}`)
+    expect(cut).toHaveLength(201)
+    expect(cut.endsWith('…')).toBe(true)
+    const host = `${'a.'.repeat(120)}example.org`
+    expect(linkHint(`https://${host}/path`)).toBe(`https://${host}…`)
+  })
+
+  it('leave a link that cannot be opened without one', () => {
+    for (const src of ['[x](javascript:alert(1) "說明")', '[x](https:// "說明")', '[x](/a "說明")']) {
+      expect(renderMarkdown(src)).toContain('href="#"')
+      expect(titles(src)).toEqual([])
+    }
   })
 })
 

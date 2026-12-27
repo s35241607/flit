@@ -234,6 +234,30 @@ function sanitizeBlockHtml(html: string): string {
   return doc.body.innerHTML
 }
 
+/** A longer address is cut at its end in a link's hint; its host always shows whole. */
+const LINK_HINT_MAX = 200
+
+/**
+ * What a reply's link says under the pointer: the address a click opens, as the browser
+ * resolves it (the same parser gives `link.href`), so a host in other scripts shows in
+ * its `xn--` form. An address with a user name before its host (`https://name@host/`)
+ * gets a first line with the host alone. Empty for what cannot be opened.
+ */
+export function linkHint(href: string): string {
+  if (!/^https?:\/\//i.test(href)) return ''
+  let url: URL
+  try {
+    url = new URL(href)
+  } catch {
+    return ''
+  }
+  // What follows the host starts at its path, and a path is the first "/" after "//".
+  const hostEnd = url.href.indexOf('/', url.protocol.length + 2)
+  const max = Math.max(LINK_HINT_MAX, hostEnd)
+  const address = url.href.length > max ? `${url.href.slice(0, max)}…` : url.href
+  return url.username || url.password ? `連到 ${url.host}\n${address}` : address
+}
+
 const marked = new Marked({
   gfm: true,
   breaks: true,
@@ -354,10 +378,12 @@ marked.use({
     // unescaped markdown source and must never be interpolated (XSS via link labels).
     link(
       this: { parser: { parseInline(tokens: unknown[]): string } },
-      { href, title, tokens }: { href: string; title?: string | null; tokens: unknown[] }
+      { href, tokens }: { href: string; tokens: unknown[] }
     ) {
-      const safeHref = /^https?:\/\//i.test(href) ? escapeHtml(href) : '#'
-      const titleAttr = title ? ` title="${escapeHtml(title)}"` : ''
+      // The hint is always the address; a title written in the reply is never shown.
+      const hint = linkHint(href)
+      const safeHref = hint ? escapeHtml(href) : '#'
+      const titleAttr = hint ? ` title="${escapeHtml(hint)}"` : ''
       return `<a href="${safeHref}" target="_blank" rel="noopener noreferrer"${titleAttr}>${this.parser.parseInline(tokens)}</a>`
     },
   },

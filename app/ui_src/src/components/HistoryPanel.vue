@@ -526,6 +526,10 @@ html[data-motion='full'] .hp-row:hover:not(.active) .hp-title {
   flex-shrink: 0;
 }
 
+.hp-row.active .hp-time {
+  color: var(--text-secondary);
+}
+
 /* Export and delete take the time's place on the row under the pointer or the keyboard
    (and stay while a delete waits for its second click). */
 .hp-actions {
