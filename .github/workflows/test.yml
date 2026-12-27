@@ -63,6 +63,15 @@ jobs:
         run: |
           $env:FLIT_DATA_DIR = (New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\flit-smoke").FullName
           & "$env:LOCALAPPDATA\Programs\Flit\app\.venv\Scripts\python.exe" -c "import app; print('app.py loaded, version', app.APP_VERSION)"
+      - name: pictures
+        run: |
+          $py = "$env:LOCALAPPDATA\Programs\Flit\app\.venv\Scripts\python.exe"
+          $env:PYTHONUTF8 = "1"
+          $env:FLIT_DATA_DIR = (New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\flit-shot").FullName
+          git fetch -q --depth 1 origin main
+          git worktree add -q "$env:RUNNER_TEMP\before" FETCH_HEAD
+          & $py scripts\_shot.py "$env:RUNNER_TEMP\before\app" before
+          & $py scripts\_shot.py app after
       - name: deploy-local.ps1 starts Flit and its page answers
         run: .\scripts\deploy-local.ps1 -TimeoutSeconds 120
 
