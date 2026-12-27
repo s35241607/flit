@@ -1,3 +1,5 @@
+import type { IncompleteKind } from '../types'
+import { incompleteNote } from './incomplete'
 import { stripStreamingTags } from './translationParser'
 import { wellFormed } from './webShortcuts'
 
@@ -5,6 +7,7 @@ import { wellFormed } from './webShortcuts'
 export interface ExportTurn {
   user: string
   assistant: string
+  incomplete?: IncompleteKind
   ts?: number
   model?: string
   attachments?: string[]
@@ -36,6 +39,7 @@ export function conversationToMarkdown(title: string, turns: ExportTurn[], prese
     // As it was written: blank lines in its code are part of the code.
     const answer = stripStreamingTags(t.assistant || '').trim()
     out.push('**答**', '', ...(answer ? [answer, ''] : []))
+    if (t.incomplete) out.push(`_（${incompleteNote(t.incomplete)}）_`, '')
   }
   return out.join('\n').trimEnd() + '\n'
 }

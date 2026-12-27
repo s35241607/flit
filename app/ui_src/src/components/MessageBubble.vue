@@ -26,6 +26,7 @@ import ReplySteps from './ReplySteps.vue'
 import ApprovalCard from './ApprovalCard.vue'
 import WordCard from './WordCard.vue'
 import type { ChatMessage } from '../types'
+import { incompleteNote } from '../utils/incomplete'
 import { renderMarkdown, CHECK_ICON } from '../utils/markdown'
 import { chartControl, toggleChart } from '../utils/replyChart'
 import { codeExtension, codeFileText, toggleFold } from '../utils/codeBlock'
@@ -879,6 +880,12 @@ function handleMarkdownClick(event: MouseEvent) {
             </div>
           </template>
 
+          <!-- Cut short by the API: said under what did arrive. -->
+          <div v-if="message.incomplete && !message.streaming" class="incomplete-note" role="status">
+            <AlertCircle :size="14" class="error-icon" />
+            <span class="error-text">{{ incompleteNote(message.incomplete) }}</span>
+          </div>
+
           <!-- Computer access: actions waiting for the user, under everything else. -->
           <ApprovalCard
             v-for="a in message.approvals || []"
@@ -1457,6 +1464,16 @@ html[data-motion='full'] .assistant-card:hover .edge-light-spot {
   white-space: pre-wrap;
 }
 
+.incomplete-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 10px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--warning);
+}
+
 .error-icon {
   flex-shrink: 0;
   margin-top: 2px;
@@ -1479,7 +1496,6 @@ html[data-motion='full'] .assistant-card:hover .edge-light-spot {
   font-size: 11px;
   font-variant-numeric: tabular-nums;
   color: var(--text-muted);
-  opacity: 0.85;
   white-space: nowrap;
 }
 

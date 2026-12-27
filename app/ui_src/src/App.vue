@@ -52,6 +52,7 @@ import {
   formatBytes,
   useImageAttachments,
 } from './composables/useImageAttachments'
+import { joinDrafts, useClearUndo } from './composables/useClearUndo'
 import { useQuota } from './composables/useQuota'
 import { callApi, hasBridge, onBridgeError } from './utils/bridge'
 import { selectedReplyText, splitQuote, withQuote } from './utils/quote'
@@ -75,7 +76,7 @@ import { detectSoftwareRendering, graphicsCap, markSlowFrames } from './utils/gp
 import { FramePacer } from './utils/framePacing'
 import { conversationToMarkdown, exportFileName, type ExportTurn } from './utils/conversationMarkdown'
 import { composerTextOrigin, planSendFlight } from './utils/sendFlight'
-import { parseTranslation, pasteTerm, withTerm } from './utils/translationParser'
+import { parseTranslation, pasteTerm, stripStreamingTags, withTerm } from './utils/translationParser'
 import { stopSpeaking, toggleSpeak } from './utils/tts'
 import { installTooltips, releaseTooltip } from './utils/tooltip'
 import { DEFAULT_SELECTION_ACTIONS, DEFAULT_WEB_SHORTCUTS } from './utils/webShortcuts'
@@ -153,6 +154,7 @@ const {
   removePendingImage,
   clearPendingImages,
 } = useImageAttachments({ showToast, focusInput })
+const clearUndo = useClearUndo(computed(() => activePreset.value.id))
 const isMultiline = ref(false)
 const showSettings = ref(false)
 const settingsPage = ref<NavSection>('window')
@@ -1179,10 +1181,34 @@ function flashHint(name: 'copy' | 'speak' | 'clear') {
   })
 }
 
+/** A reply that was stopped while it was still being written. */
+function settleStopped(reply?: ChatMessage) {
+  if (!reply?.streaming) return
+  reply.streaming = false
+  reply.stopped = true
+  reply.activity = undefined
+  reply.tools = settleToolCalls(reply.tools)
+  reply.approvals = undefined
+  if (reply.quick) reply.content = withTerm(reply.content, reply.quick, false)
+  if (!reply.content) reply.content = '（已中止生成）'
+}
+
 async function handleClear() {
   stopSpeaking()
   flushDeltas() // a reply still typing out finishes (and is saved) before it goes
+  windowSwitcher.exit() // puts the draft back in the box, so that 復原 has it
   const pid = activePreset.value.id
+  const messages = messagesByPreset[pid] || []
+  settleStopped(messages[messages.length - 1])
+  const cleared = {
+    presetId: pid,
+    presetName: activePreset.value.name,
+    messages,
+    draft: inputText.value,
+    files: [...pendingImages.value],
+    quote: quoteByPreset[pid] ?? '',
+    conversationId: conversationIdByPreset[pid],
+  }
   messagesByPreset[pid] = []
   delete quoteByPreset[pid]
   streamingByPreset[pid] = false
@@ -1191,10 +1217,46 @@ async function handleClear() {
   inputText.value = ''
   clearPendingImages()
   resizeTextarea()
-  await callApi('clear_session', pid)
-  showToast(`已清空「${activePreset.value.name}」`)
+  toastText.value = '' // an earlier message must not cover 復原
+  const offered = await clearUndo.clear(cleared, (undoId) => callApi('clear_session', pid, undoId))
+  if (!offered) showToast(`已清空「${cleared.presetName}」`)
   focusInput()
   void loadResumeCandidates()
+}
+
+// 復原 is offered where it can be seen and acts on the chat on screen.
+const undoOffered = computed(
+  () =>
+    clearUndo.visible.value &&
+    !showSettings.value &&
+    !showShortcuts.value &&
+    !showComputerIntro.value &&
+    !previewImageSrc.value
+)
+
+/** Put back what 清空 took: the conversation (the engines know it again), the draft and
+ *  its files. What was typed or shown since stays, after it. */
+async function handleUndoClear() {
+  const taken = await clearUndo.take(async (pid, undoId) => {
+    if (!hasBridge()) return true
+    return (await callApi('undo_clear', pid, undoId))?.ok === true
+  })
+  if (!taken) return
+  const { chat, known } = taken
+  const pid = chat.presetId
+  // Without the engines' part the chat would show turns they know nothing of.
+  if (known && chat.messages.length) {
+    messagesByPreset[pid] = [...chat.messages, ...(messagesByPreset[pid] || [])]
+    if (chat.conversationId) conversationIdByPreset[pid] = chat.conversationId
+  }
+  inputText.value = joinDrafts(chat.draft, inputText.value)
+  pendingImages.value = [...chat.files, ...pendingImages.value]
+  if (chat.quote && !quoteByPreset[pid]) quoteByPreset[pid] = chat.quote
+  void nextTick(resizeTextarea)
+  scrollToBottom(true)
+  focusInput()
+  // The chat coming back is answer enough; only a failure needs words.
+  if (!known) showToast('對話無法復原，已放回輸入框的內容')
 }
 
 async function saveExport(title: string, turns: ExportTurn[], presetName: string) {
@@ -1244,6 +1306,7 @@ async function handleExport() {
     turns.push({
       user: prev.content,
       assistant: m.content,
+      incomplete: m.incomplete,
       ts: m.timestamp,
       attachments: prev.images?.map((a) => a.name),
     })
@@ -1277,12 +1340,14 @@ function handleHistoryDeleted(conv: string) {
   for (const pid of Object.keys(conversationIdByPreset)) {
     if (conversationIdByPreset[pid] === conv) delete conversationIdByPreset[pid]
   }
+  clearUndo.forgetConversation(conv)
   void loadResumeCandidates()
 }
 
 /** 清除全部紀錄 in Settings: nothing saved is left to continue or to list. */
 function handleHistoryCleared() {
   for (const pid of Object.keys(conversationIdByPreset)) delete conversationIdByPreset[pid]
+  clearUndo.forgetConversation()
   lastConvByPreset.value = {}
   historyPanelRef.value?.refresh()
 }
@@ -1302,7 +1367,13 @@ function turnsToMessages(turns: HistoryTurn[]): ChatMessage[] {
       // Text-only turns can be regenerated; attachments are not kept in history.
       request: t.attachments?.length ? undefined : { prompt: user },
     })
-    out.push({ id: `h-a-${t.ts}-${i}`, role: 'assistant', content: t.assistant, timestamp: t.ts })
+    out.push({
+      id: `h-a-${t.ts}-${i}`,
+      role: 'assistant',
+      content: t.assistant,
+      incomplete: t.incomplete,
+      timestamp: t.ts,
+    })
   })
   return out
 }
@@ -1323,6 +1394,7 @@ async function continueConversation(conv: string, presetId: string, quiet = fals
   }
   stopSpeaking()
   flushDeltas()
+  clearUndo.drop(pid)
   messagesByPreset[pid] = turnsToMessages(res.turns)
   delete quoteByPreset[pid]
   conversationIdByPreset[pid] = conv // new turns join the same saved conversation
@@ -1352,6 +1424,7 @@ function saveTurnToHistory(pid: string, reply: ChatMessage) {
     ts: Date.now(),
     user: user.content,
     assistant: reply.content,
+    incomplete: reply.incomplete,
     attachments: user.images?.map((a) => a.name),
     messageId: reply.id,
   }).then(() => historyPanelRef.value?.refresh())
@@ -1548,7 +1621,8 @@ async function handleSend(
   // A prompt plugin names its preset: the turn goes there even when the preset on screen
   // changed before this ran.
   const pid = targetPresetId(options?.presetId)
-  if (streamingByPreset[pid]) return
+  if (streamingByPreset[pid] || clearUndo.undoing.value) return
+  clearUndo.drop(pid) // a new conversation begins in place of the cleared one
   const quoted = prefill === undefined && displayContent !== rawInput && !actionLabel
   if (quoted) delete quoteByPreset[pid]
 
@@ -1660,16 +1734,7 @@ async function handleStop() {
   await callApi('stop_generation', pid)
   flushDeltas()
   const list = messagesByPreset[pid] || []
-  const last = list[list.length - 1]
-  if (last && last.streaming) {
-    last.streaming = false
-    last.stopped = true
-    last.activity = undefined
-    last.tools = settleToolCalls(last.tools)
-    last.approvals = undefined
-    if (last.quick) last.content = withTerm(last.content, last.quick, false)
-    if (!last.content) last.content = '（已中止生成）'
-  }
+  settleStopped(list[list.length - 1])
   streamingByPreset[pid] = false
 }
 
@@ -1814,6 +1879,11 @@ function finishTurn(pid: string, target: ChatMessage, payload: StreamEventPayloa
   target.approvals = undefined
   target.durationSeconds = payload.durationSeconds
   target.totalTokens = payload.totalTokens
+  target.incomplete = payload.incomplete || undefined
+  // Cut inside a translation's tag, no card can be drawn: keep its words, not the tag.
+  if (target.incomplete && !parseTranslation(target.content).structured) {
+    target.content = stripStreamingTags(target.content)
+  }
   streamingByPreset[pid] = false
   warmStateByPreset[pid] = 'warm'
   scrollToBottom()
@@ -2618,6 +2688,17 @@ function handleGlobalKeydown(e: KeyboardEvent) {
       handleClear()
       return
     }
+    // Only in an empty composer: with text in it, Ctrl + Z undoes typing as anywhere.
+    if (
+      e.key.toLowerCase() === 'z' &&
+      undoOffered.value &&
+      !inputText.value &&
+      !typesInField(e.target, textareaRef.value)
+    ) {
+      e.preventDefault()
+      void handleUndoClear()
+      return
+    }
     if (e.key.toLowerCase() === 'h') {
       e.preventDefault()
       toggleHistory()
@@ -3151,6 +3232,10 @@ onUnmounted(() => {
     <!-- Toast -->
     <transition name="fade">
       <div v-if="toastText" class="toast">{{ toastText }}</div>
+      <div v-else-if="undoOffered" class="toast undo-toast" role="status">
+        <span>已清空「{{ clearUndo.offer.value?.presetName }}」</span>
+        <button type="button" class="undo-btn" title="復原 (Ctrl + Z)" @click="handleUndoClear">復原</button>
+      </div>
     </transition>
 
     <!-- Image Lightbox -->
@@ -4373,6 +4458,36 @@ html[data-motion='full'] .qc-slide-up {
   z-index: 4000;
 }
 
+.undo-toast {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: calc(100% - 28px);
+  padding: 3px 4px 3px 13px;
+  white-space: nowrap;
+}
+.undo-toast span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.undo-btn {
+  flex-shrink: 0;
+  height: 22px;
+  padding: 0 10px;
+  border: none;
+  border-radius: 999px;
+  background: var(--skin-accent-soft);
+  color: var(--skin-accent);
+  font: inherit;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background var(--dur-fast) ease;
+}
+.undo-btn:hover {
+  background: var(--bg-active);
+}
+
 .fade-enter-active,
 .fade-leave-active {
   transition: opacity var(--dur-base) ease;
@@ -4480,6 +4595,17 @@ html[data-motion='full'] .slash-row.active {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* Muted text is too faint on the selected fill (DESIGN.md "Contrast"). */
+.slash-row:hover .slash-desc,
+.slash-row.active .slash-desc {
+  color: var(--text-secondary);
+}
+
+.slash-row:hover .kbd,
+.slash-row.active .kbd {
+  color: var(--text-primary);
 }
 
 .instant-strip {
