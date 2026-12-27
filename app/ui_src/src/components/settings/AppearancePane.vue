@@ -1,14 +1,10 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref } from 'vue'
 import {
-  Moon,
-  Sun,
-  ZoomIn,
   RotateCcw,
   Sparkles,
   Feather,
   CircleSlash,
-  Layers,
 } from 'lucide-vue-next'
 import { THEME_SKINS, type MotionLevel, type ThemeSkin } from '../../types'
 import { graphicsCap } from '../../utils/gpu'

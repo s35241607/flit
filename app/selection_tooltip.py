@@ -25,15 +25,16 @@ from hotkey import (
     get_monitor_dpi,
     get_window_monitor_rects,
 )
+from hotkey import kernel32 as _kernel32
+from hotkey import user32 as _user32
 from screen_text import count_chars
 from word_card import WordCard, is_chinese
 
 log = logging.getLogger("flit")
 
-# Private user32 / gdi32 instances (never mutate the shared ctypes.windll ones pywebview uses).
-_user32 = ctypes.WinDLL("user32", use_last_error=True)
+# hotkey.py's private user32 / kernel32 (its declarations hold here too) and a private gdi32:
+# never mutate the shared ctypes.windll ones pywebview uses.
 _gdi32 = ctypes.WinDLL("gdi32", use_last_error=True)
-_kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
 _msimg32 = ctypes.WinDLL("msimg32", use_last_error=True)
 _uxtheme = ctypes.WinDLL("uxtheme")
 _uxtheme.SetWindowTheme.argtypes = [wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR]
@@ -110,20 +111,10 @@ def _vscroll_width(dpi: int) -> int:
     return round(17 * dpi / 96)
 
 
-_user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
-_user32.ShowWindow.restype = wintypes.BOOL
-_user32.SetWindowPos.argtypes = [
-    wintypes.HWND, ctypes.c_ssize_t, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_uint,
-]
-_user32.SetWindowPos.restype = wintypes.BOOL
 _user32.SystemParametersInfoW.argtypes = [wintypes.UINT, wintypes.UINT, ctypes.c_void_p, wintypes.UINT]
 _user32.SystemParametersInfoW.restype = wintypes.BOOL
 _user32.DrawTextW.argtypes = [wintypes.HDC, wintypes.LPCWSTR, ctypes.c_int, ctypes.POINTER(wintypes.RECT), wintypes.UINT]
 _user32.DrawTextW.restype = ctypes.c_int
-_user32.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
-_user32.SendMessageW.restype = ctypes.c_ssize_t
-_user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
-_user32.GetWindowRect.restype = wintypes.BOOL
 _user32.UpdateLayeredWindow.argtypes = [
     wintypes.HWND, wintypes.HDC, ctypes.POINTER(wintypes.POINT), ctypes.POINTER(wintypes.SIZE),
     wintypes.HDC, ctypes.POINTER(wintypes.POINT), wintypes.COLORREF, ctypes.POINTER(_BLENDFUNCTION), wintypes.DWORD,
