@@ -33,6 +33,12 @@ watch(
   }
 )
 
+// Why 先看修改再取代 does nothing right now ("" when it does).
+const reviewNote = computed(() => {
+  if (draft.value.selectionActionMode !== 'tooltip') return '只在浮動工具列有效'
+  return selectedAction.value?.outputMode === 'chat' ? '結果在主視窗顯示，不會取代原文' : ''
+})
+
 function addSelectionAction() {
   const id = `act-${Date.now()}`
   draft.value.selectionActions.push({
@@ -376,6 +382,17 @@ onDeactivated(() => {
           </div>
         </div>
 
+        <div class="set-card">
+          <SetSwitch
+            :model-value="selectedAction.review === true"
+            data-set="review"
+            label="先看修改再取代"
+            :note="reviewNote"
+            :muted="!!reviewNote"
+            @update:model-value="(v) => (selectedAction!.review = v)"
+          />
+        </div>
+
         <div class="field">
           <span>使用的分頁</span>
           <CustomSelect
@@ -395,7 +412,17 @@ onDeactivated(() => {
         </label>
 
       </div>
-      <div class="set-card"><SetSwitch v-model="draft.autoSpeakWord" data-set="autoSpeak" label="單字自動發音" /></div>
+      <div class="set-title">反白時</div>
+      <div class="set-card">
+        <SetSwitch
+          v-model="draft.quickAnswers"
+          data-set="quickAnswers"
+          label="時間戳記、算式、色碼直接給答案"
+          :note="draft.selectionActionMode === 'tooltip' ? '' : '只在浮動工具列有效'"
+          :muted="draft.selectionActionMode !== 'tooltip'"
+        />
+        <SetSwitch v-model="draft.autoSpeakWord" data-set="autoSpeak" label="單字自動發音" />
+      </div>
     </div>
   </div>
 </template>

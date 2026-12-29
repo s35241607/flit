@@ -34,7 +34,9 @@ const groups = computed<{ title: string; note?: string; rows: Row[] }[]>(() => [
       { keys: [split(props.hotkey || 'Alt+Space')], label: '喚出 / 隱藏 Flit' },
       ...(props.translateHotkey
         ? [{ keys: [split(props.translateHotkey)], label: '反白文字快選動作（工具列出現後再按一次：執行第一個動作）' },
-            { keys: [['S']], label: '工具列出現後：朗讀反白的文字' }]
+            { keys: [['S']], label: '工具列出現後：朗讀反白的文字' },
+            { keys: [['Enter']], label: '改寫對照：取代原文；直接給的答案：複製' },
+            { keys: [['Tab']], label: '直接給的答案：改用動作列' }]
         : []),
       ...(props.switchHotkey
         ? [{ keys: [split(props.switchHotkey)], label: '打字切換視窗（再按一次往下選）' }]

@@ -331,3 +331,11 @@ def test_an_update_keeps_the_login_start_as_it_was(was_on: bool, monkeypatch: py
     assert install_support.main(["x", "autostart", "keep"]) == 0
     assert install_support.main(["x", "autostart", "on"]) == 0
     assert asked == [was_on, True]
+
+
+def test_rewrites_are_looked_over_first_until_the_user_says_otherwise() -> None:
+    saved = [{"id": "act-polish-en", "name": "a"}, {"id": "act-polish-zh", "name": "b", "review": False},
+             {"id": "act-translate", "name": "c"}, {"id": "mine", "name": "d", "review": True},
+             {"id": "odd", "name": "e", "review": "yes"}]
+    out = storage._sanitize_selection_actions(saved)
+    assert [a["review"] for a in out] == [True, False, False, True, False]

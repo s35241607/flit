@@ -26,7 +26,7 @@ def test_resolve_motion_matches_the_page():
 def test_a_run_with_nothing_new_for_a_minute_says_so():
     tip = object.__new__(st.FloatingSelectionTooltip)
     tip._streaming, tip._pending, tip._progress_at, tip._result_elapsed = True, True, 100.0, None
-    tip._word, tip._result_note = None, ""
+    tip._word, tip._drawn, tip._result_note = None, None, ""
     assert tip._result_suffix(100.0 + st.STALL_HINT_S - 1).startswith("思考中")
     assert tip._result_suffix(175.4) == "已 75 秒沒有新內容"
     tip._text_w = lambda _font, text: len(text) * 10
@@ -579,3 +579,14 @@ def test_a_hint_waits_and_a_neighbour_follows_at_once(monkeypatch):
     assert box._timer.on and not box.active
     box.drop()  # a press, a key, hiding
     assert not box._timer.on
+
+
+def test_a_changes_words_can_be_read_in_every_skin():
+    for name, pal in st.SKIN_PALETTES.items():
+        rgb = st.palette_rgb(pal)
+        for tint in ("danger", "success", "muted"):
+            for strength in (st.CHANGE_FILL, st.CHANGE_HOVER):
+                ground = st.mix_rgb(rgb["elev"], rgb[tint], strength)
+                ink = st.readable(rgb[tint], ground, rgb["text"])
+                over, under = sorted((st._luminance(ink), st._luminance(ground)), reverse=True)
+                assert (over + 0.05) / (under + 0.05) >= st.MIN_CONTRAST, (name, tint, strength)

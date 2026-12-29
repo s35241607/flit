@@ -199,6 +199,17 @@ How to check: at full motion, press each control and sample `getBoundingClientRe
 - Nothing selected (or a control that cannot copy): `沒有選到文字` at the selection, with `用剪貼簿 Ctrl+V` when the clipboard holds text (the action bar for that text; its result shows on the toolbar, nothing is replaced) and `開主視窗 Enter` (the main window on that monitor, as before). The dot is `--text-muted`: nothing went wrong. `Esc` or a click elsewhere closes it. The in-window bar and direct-translate modes still open the window.
 - With the action bar in front, the hotkey again (`Alt+E`, `E`) runs the first action, as `1` does.
 
+### Comparing a Rewrite (改寫對照)
+- An action that corrects text (`先看修改再取代`, on for the two 潤飾 actions, one switch per action) shows its changes on the result card before anything is replaced. The card waits with placeholder lines (`思考中`) and changes once, into the finished comparison.
+- What went is struck through on `--danger`, what came on `--success`, each at `16%` over the body's fill (`30%` under the pointer), old before new in the running text. The strike says it without the colour. Both sides stay when a change is turned back: the strike and the colour change sides, and nothing moves.
+- A click on either side of a change turns it back or takes it again; the header counts (`採用 4 / 5 處修改`). Changes with only a blank, punctuation or one Chinese character between them are one. Text mostly new is shown without marks (`改動很大，只顯示新的文字`); no change at all is a toast (`沒有需要修改的地方`).
+- Footer: `取代原文` (primary, `Enter`), `重新生成`, `換動作`, and at the right `點修改處可改回原文`. Longer than the card: the wheel, `↑` `↓` and Page Up / Down scroll by whole lines, a thin mark at the right says where.
+
+### Answers Without a Model (`Alt+E`)
+- A selection that is only a timestamp (Unix seconds or milliseconds, 2001 to 2038), a sum or a colour code opens the result card with the answer in place of the action bar: `本地零額度` in the header, the answer (`18px`) over one muted line, a swatch before a colour.
+- Its other forms are pills in the footer (`當地時間`, `UTC`, `ISO 8601`); the chosen one is what `複製` (`Enter`) and `貼回` take. `改用 AI 動作 Tab`, or `Alt+E` again, brings the action bar; `1`-`9` run an action at once. Settings › 反白與框選 turns it off.
+- Anything that could be something else (a phone number, a date, `10-20`, `#123`) opens the action bar.
+
 ### Boxing the Screen (`Alt+Q`)
 - **It is the selection toolbar's card, not a look of its own** (`capture_look.py`): the panel, the hint and the size tag use the toolbar's fonts, GDI text, colours, `8px` corners, hairline border and shadow, and its action chips. The panel is `480px` wide like the result card. Never give the picker its own fonts, buttons or corners.
 - The screen freezes and dims (`45%` black), on every monitor, with a cross pointer and one hint at the top of the pointer's monitor (`拖曳框選，或點一下選整個視窗　Esc 取消`), gone once the drag starts. **The window under the pointer is lit** before a drag: a click (or `Enter`) boxes all of it, the desktop gives its whole monitor. A window that takes nearly the whole monitor (`80%`: maximized, or the desktop) is outlined but dims with the rest: lit, the screen would not change when the picker opens and then turn dark in one frame with the drag. Between such a window and a smaller one only the outline glides; the smaller window lights up, or goes out, in place. A tag at the corner reads the size (`1400 × 900`, real pixels) there and while the box changes; it has one width and leaves with the drag.

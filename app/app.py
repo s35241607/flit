@@ -102,6 +102,7 @@ from hotkey import (
 )
 from notices import NoticeTracker
 from plugin_loader import PluginManager
+from quick_answer import quick_answer
 from tool_policy import validate_work_folder
 from capture_answer import Desk
 from screen_capture import ACTIONS as PICTURE_ACTIONS
@@ -116,6 +117,7 @@ from selection_tooltip import (
     system_reduced_motion,
 )
 from speech_player import SpeechPlayer
+from text_diff import compare
 from storage import (
     ACTION_TRANSLATE_PROMPT,
     NEW_TRANSLATE_PROMPT,
@@ -2377,6 +2379,8 @@ class FlitApp:
                 )
 
             in_place = self._selection_in_place
+            # 改寫對照: the changes are looked over on the toolbar before they replace anything.
+            review = in_place and action.get("review") is True
             # A word by itself is looked up like in a dictionary, unless the user wrote
             # their own translation instruction.
             if not in_place and _translates_by_default(action) and looks_like_word(text):
@@ -2412,7 +2416,7 @@ class FlitApp:
             self._inline_cancel = cancel_ev
 
             # Shown in the toolbar: the result card itself waits for the answer.
-            self.selection_tooltip.show_busy(action_name, card=not in_place)
+            self.selection_tooltip.show_busy(action_name, card=not in_place or review)
             t_action = time.perf_counter()
             timing: dict[str, float] = {}
             streamed: list[str] = []
@@ -2462,6 +2466,16 @@ class FlitApp:
                     # Cut short (err): shown with the reason, never put over the user's text.
                     log.info("inline result [%s] shown in tooltip (chars=%d)", action_name, len(cleaned))
                     self.selection_tooltip.show_result(action_name, cleaned, elapsed=elapsed, note=err or "")
+                    return
+                if review:
+                    diff = compare(text.strip(), cleaned)
+                    log.info("inline changes [%s] shown (chars=%d, changes=%d%s)", action_name, len(cleaned),
+                             len(diff.changes), ", rewritten" if diff.rewritten else "")
+                    if diff.changes or diff.rewritten:
+                        self.selection_tooltip.show_changes(action_name, diff, elapsed=elapsed)
+                    else:
+                        self.selection_tooltip.hide(restore_prev=True)
+                        self.selection_tooltip.show_toast("沒有需要修改的地方")
                     return
                 if target_hwnd and input_blocked(target_hwnd):
                     copy_to_clipboard(cleaned, private=True)
@@ -2817,8 +2831,10 @@ class FlitApp:
             # (no-op when it already is).
             self.prewarm_inline(word=not self._selection_in_place and looks_like_word(text))
             actions = self.settings.get("selectionActions") or []
-            if self.selection_tooltip.show(text, actions, anchor, skin_id=skin, ui_zoom=zoom):
-                log.info("selection tooltip shown after %.0fms", (time.perf_counter() - t_hotkey) * 1000)
+            quick = quick_answer(text) if self.settings.get("quickAnswers", True) else None
+            if self.selection_tooltip.show(text, actions, anchor, skin_id=skin, ui_zoom=zoom, quick=quick):
+                log.info("selection tooltip shown after %.0fms%s", (time.perf_counter() - t_hotkey) * 1000,
+                         " (answered here)" if quick else "")
                 return
 
         if mode == "tooltip" and not text:

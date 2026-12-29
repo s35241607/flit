@@ -39,6 +39,8 @@ export const ENTRIES: Entry[] = [
   { key: 'anthropic', label: 'Anthropic 金鑰', words: 'api key claude', page: 'model' },
   { key: 'selMode', label: '反白後的顯示方式', words: '浮動工具列 動作列 自動翻譯', page: 'selection', part: 'text' },
   { key: 'actions', label: '反白動作清單', words: '新增 排序 潤飾 整理', page: 'selection', part: 'text' },
+  { key: 'review', label: '先看修改再取代', words: '改寫對照 潤飾 比對 差異 原文', page: 'selection', part: 'text' },
+  { key: 'quickAnswers', label: '時間戳記、算式、色碼直接給答案', words: '計算 計算機 顏色 timestamp unix 本地零額度', page: 'selection', part: 'text' },
   { key: 'autoSpeak', label: '單字自動發音', words: '朗讀 語音', page: 'selection', part: 'text' },
   { key: 'fineText', label: '文字辨識模型', words: 'ocr 加強文字辨識 windows 截圖 框選 下載', page: 'selection', part: 'capture' },
   { key: 'languages', label: '文字辨識語言', words: 'ocr 繁體 簡體 英文 日文', page: 'selection', part: 'capture' },
