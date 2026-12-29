@@ -65,14 +65,16 @@ def drive():
     try:
         wait(lambda: "app" in box, 30); ap = box["app"]; check("page ready", ap._page_ready.wait(90)); time.sleep(3)
         d = tempfile.mkdtemp()
-        h = os.path.join(d, "e.html"); open(h, "w", encoding="utf-8").write(f"<meta charset=utf8><title>flit-edge2</title><textarea autofocus rows=8 cols=60>{OLD2}</textarea>")
+        for n, t in (("one", OLD), ("two", OLD2)):
+            p = os.path.join(d, f"flit-{n}.txt"); open(p, "w", encoding="utf-8-sig", newline="").write(t); subprocess.Popen(["notepad.exe", p])
+        h = os.path.join(d, "e.html"); open(h, "w", encoding="utf-8").write(f"<meta charset=utf8><title>flit-edge</title><textarea autofocus rows=8 cols=60>{OLD}</textarea>")
         edge = r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
         subprocess.Popen([edge, "--no-first-run", "--user-data-dir=" + os.path.join(d, "prof"), "file:///" + h.replace("\\", "/")]); time.sleep(8)
-        ps = os.path.join(d, "f.ps1"); open(ps, "w", encoding="utf-8-sig").write("Add-Type -AssemblyName System.Windows.Forms;$f=New-Object Windows.Forms.Form;$f.Text='flit-form';$f.Width=600;$t=New-Object Windows.Forms.TextBox;$t.Dock='Top';$t.Text='" + OLD + "';$f.Controls.Add($t);[void]$f.ShowDialog()")
-        subprocess.Popen(["powershell", "-ExecutionPolicy", "Bypass", "-File", ps], creationflags=0x08000000); time.sleep(5)
-        round_("win32 box", "flit-form", OLD, NEW, False)
-        round_("win32 box, one back", "flit-form", OLD, NEW, True)
-        round_("edge, two lines", "flit-edge2", OLD2, NEW2, False)
+        round_("notepad", "flit-one", OLD, NEW, False)
+        round_("notepad, one back", "flit-one", OLD, NEW, True)
+        round_("notepad, two lines", "flit-two", OLD2, NEW2, False)
+        round_("edge", "flit-edge", OLD, NEW, False)
+        round_("edge, one back", "flit-edge", OLD, NEW, True)
     except Exception: traceback.print_exc(); fail.append("exception")
     finally:
         print("ALL OK" if not fail else "FAILED", fail, flush=True); os._exit(0)
