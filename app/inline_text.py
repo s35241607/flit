@@ -66,6 +66,11 @@ def clean_result(raw: str) -> str:
         m = pair.search(text)
         if m:
             return m.group(1).strip()
+    # The model now and then leaves the closing tag out: the tag must not be pasted.
+    for opening in _OPEN.values():
+        m = opening.match(text)
+        if m:
+            return text[m.end():].strip()
     m = _FENCE.match(text)
     if m:
         return m.group(1).strip()

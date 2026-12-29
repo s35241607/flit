@@ -13,6 +13,7 @@ ANSWERS = [
     "意外之喜\n指在無意中發現美好事物。",
     "```text\nThe report is due Friday.\n```",
     "Check [Important] items first, then [Mon] tasks.",
+    "[MAIN lang=en-US]Thank you so much for your help!",  # no closing tag
 ]
 
 
@@ -60,3 +61,9 @@ def test_preview_waits_for_a_tag_to_finish() -> None:
     assert preview_result("[ITEM lang=zh-TW]意外之喜[") == "意外之喜"
     assert preview_result("[ITEM lang=zh-TW]意外之喜[/IT") == "意外之喜"
     assert preview_result("```py") == ""
+
+
+def test_an_opening_tag_without_its_end_is_not_kept() -> None:
+    assert clean_result("[MAIN lang=en-US]Thank you!") == "Thank you!"
+    assert clean_result("[ITEM]謝謝") == "謝謝"
+    assert clean_result("See [MAIN] in the file.") == "See [MAIN] in the file."

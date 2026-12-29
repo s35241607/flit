@@ -101,6 +101,7 @@ export const DEFAULT_SELECTION_ACTIONS: SelectionAction[] = [
     icon: 'feather',
     presetId: 'casual',
     outputMode: 'replace',
+    review: true,
     prompt:
       '請幫我潤飾以下繁體中文內容，使其更通順、專業且適合公司日常溝通（如 Slack / Teams / Email），保留原本意思。請直接給出潤飾後的版本，不要加多餘前言或說明。',
   },
@@ -111,6 +112,7 @@ export const DEFAULT_SELECTION_ACTIONS: SelectionAction[] = [
     icon: 'pen-line',
     presetId: 'translate',
     outputMode: 'replace',
+    review: true,
     prompt:
       '請將以下英文內容潤飾成自然、道地且專業的職場英文（適合 Slack / Email / PR Review），修正文法與用字。請用 [MAIN lang=en-US]...[/MAIN] 輸出潤飾後版本。',
   },

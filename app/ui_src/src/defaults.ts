@@ -22,6 +22,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   hideOnBlur: true,
   hideAfterCopy: false,
   autoSpeakWord: true,
+  quickAnswers: true,
   idleReclaimMinutes: 30,
   saveHistory: true,
   historyRetentionDays: 30,

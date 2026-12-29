@@ -260,6 +260,8 @@ export interface SelectionAction {
   icon: string
   presetId: string
   outputMode?: 'replace' | 'chat'
+  /** 取代原文前先顯示改了哪些字（只在浮動工具列） */
+  review?: boolean
   prompt: string
 }
 
@@ -565,6 +567,7 @@ export interface AppSettings {
   hideOnBlur: boolean
   hideAfterCopy: boolean
   autoSpeakWord: boolean
+  quickAnswers: boolean
   idleReclaimMinutes: number
   saveHistory: boolean
   /** Days to keep saved conversations; 0 keeps them forever. */

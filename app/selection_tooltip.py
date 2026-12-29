@@ -27,7 +27,9 @@ from hotkey import (
 )
 from hotkey import kernel32 as _kernel32
 from hotkey import user32 as _user32
+from quick_answer import QuickAnswer
 from screen_text import count_chars
+from text_diff import TextDiff, lay_out
 from word_card import WordCard, is_chinese
 
 log = logging.getLogger("flit")
@@ -300,6 +302,11 @@ GHOST_KINDS = (
 )
 SPEECH_KINDS = ("speak", "speak_orig", "speak_slow", "speak_sel")
 # Action-bar chips the gliding highlight moves between.
+# What the wheel and the arrow keys move a comparison by, in lines.
+WHEEL_LINES = 3
+CHANGE_FILL = 0.16  # a change's ground: this much of its colour in the body's fill
+CHANGE_HOVER = 0.30
+MIN_CONTRAST = 4.5  # small text (DESIGN.md "Contrast")
 GLIDE_KINDS = ("action", "speak_sel", "custom", "close")
 SUCCESS_DARK = "#34D399"
 SUCCESS_LIGHT = "#059669"
@@ -970,6 +977,26 @@ def mix_rgb(a: tuple[int, int, int], b: tuple[int, int, int], t: float) -> tuple
 def hex_rgb(value: str) -> tuple[int, int, int]:
     v = value.lstrip("#")
     return int(v[0:2], 16), int(v[2:4], 16), int(v[4:6], 16)
+
+
+def _luminance(c: tuple[int, int, int]) -> float:
+    r, g, b = (v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4 for v in (x / 255.0 for x in c))
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+@functools.lru_cache(maxsize=256)
+def readable(
+    colour: tuple[int, int, int], ground: tuple[int, int, int], ink: tuple[int, int, int]
+) -> tuple[int, int, int]:
+    """`colour` as small text on `ground`: moved toward the text colour until it can be read."""
+    under = _luminance(ground)
+    out = colour
+    for step in range(1, 11):
+        over = _luminance(out)
+        if (max(over, under) + 0.05) / (min(over, under) + 0.05) >= MIN_CONTRAST:
+            break
+        out = mix_rgb(colour, ink, step / 10.0)
+    return out
 
 
 def chip_progress(order: int, elapsed: float) -> float:
@@ -2116,6 +2143,12 @@ class FloatingSelectionTooltip:
         self._word_trail: list[tuple[str, WordCard, str, float | None]] = []
         self._word_hold: int = 0
         self._word_ops: list[tuple[Any, ...]] = []
+        # What else the card draws in place of the text box: a rewrite beside its original
+        # (改寫對照), or an answer worked out here. `_drawn_form`: the form chosen of that
+        # answer; `_drawn_top`: the first line of the comparison that shows.
+        self._drawn: TextDiff | QuickAnswer | None = None
+        self._drawn_form: int = 0
+        self._drawn_top: int = 0
         self._orig_box: Any = None
         self._orig_expanded: bool = False
         self._streaming: bool = False
@@ -2251,7 +2284,10 @@ class FloatingSelectionTooltip:
         skin_id: str = "midnight",
         ui_zoom: int = 100,
         custom: bool = True,
+        quick: QuickAnswer | None = None,
     ) -> bool:
+        """The action bar for `text`; with `quick`, first the answer that needs no model."""
+
         def _ui_show() -> None:
             self._stop_speech()
             self._word_trail = []
@@ -2262,7 +2298,15 @@ class FloatingSelectionTooltip:
             self._user_pos = None
             self._user_work = None
             self._result_elapsed = None
-            self._show_on_ui_thread(text, actions, anchor, skin_id, ui_zoom)
+            if quick is None:
+                self._show_on_ui_thread(text, actions, anchor, skin_id, ui_zoom)
+                return
+            self._set_look(anchor, skin_id, ui_zoom)
+            self._text = text
+            self._last_actions = [dict(a) for a in actions]
+            self._last_action_id = ""
+            self._drawn_form = 0
+            self._show_drawn_on_ui_thread(quick.title, quick)
 
         return self._post(_ui_show, "show")
 
@@ -2358,6 +2402,9 @@ class FloatingSelectionTooltip:
         self._speaking = self._speak_failed = ""
 
     def _relayout_result(self) -> None:
+        if self._drawn is not None:
+            self._show_drawn_on_ui_thread(self._status_text, self._drawn, self._result_elapsed)
+            return
         self._show_result_on_ui_thread(
             self._status_text, self._result_text, self._streaming, self._result_elapsed, pending=self._pending,
             word=self._word,
@@ -2438,6 +2485,17 @@ class FloatingSelectionTooltip:
             self._show_result_on_ui_thread(title, result, False, elapsed, word=word)
 
         self._post(_ui_result, "show_result")
+
+    def show_changes(self, title: str, diff: TextDiff, elapsed: float | None = None) -> None:
+        """A rewrite of the selected text beside the original: every change can be turned
+        back before 取代原文 puts the text in its place."""
+        self._drop_pending_stream()
+
+        def _ui_changes() -> None:
+            self._drawn_top = 0
+            self._show_drawn_on_ui_thread(title, diff, elapsed)
+
+        self._post(_ui_changes, "show_changes")
 
     def _drop_pending_stream(self) -> None:
         with self._stream_lock:
@@ -2616,6 +2674,9 @@ class FloatingSelectionTooltip:
         return True
 
     def _press_again_on_ui_thread(self) -> None:
+        if self._is_shown() and self._mode == "result" and isinstance(self._drawn, QuickAnswer):
+            self._trigger_item({"kind": "switch"})  # not that answer: the actions
+            return
         if not self._is_shown() or self._mode != "actions":
             return  # running, a result, an error: nothing to start from here
         items = [it for it in self._items if it["kind"] == "action"]
@@ -3023,7 +3084,7 @@ class FloatingSelectionTooltip:
 
     def _word_view(self) -> bool:
         """The card is (or is about to be) a dictionary entry."""
-        return self._word is not None or (self._pending and self._word_run)
+        return self._word is not None or self._drawn is not None or (self._pending and self._word_run)
 
     def _cancel_if_streaming(self) -> None:
         if self._streaming and self._on_cancel_busy:
@@ -3167,6 +3228,10 @@ class FloatingSelectionTooltip:
                 return
             # Result / error card: 1-9 runs another action on the same text,
             # R retries, O toggles the original text, S reads the result aloud.
+            if self._drawn is not None and self._drawn_key(int(e.KeyCode)):
+                e.Handled = True
+                e.SuppressKeyPress = True
+                return
             if num >= 0:
                 items = self._action_items()
                 if num < len(items):
@@ -3190,11 +3255,16 @@ class FloatingSelectionTooltip:
                 e.SuppressKeyPress = True
                 self._press_kind("orig")
                 self._trigger_item({"kind": "orig"})
-            elif e.KeyCode == WF.Keys.S and self._mode == "result" and not self._pending:
+            elif e.KeyCode == WF.Keys.S and self._mode == "result" and not self._pending and self._drawn is None:
                 e.Handled = True
                 e.SuppressKeyPress = True
                 self._press_kind("speak")
                 self._trigger_item({"kind": "speak"})
+
+        @_guarded
+        def _on_mouse_wheel(_sender: Any, e: Any) -> None:
+            if self._mode == "result" and isinstance(self._drawn, TextDiff):
+                self._scroll_drawn(-WHEEL_LINES if int(e.Delta) > 0 else WHEEL_LINES)
 
         @_guarded
         def _on_deactivate(_sender: Any, _e: Any) -> None:
@@ -3246,6 +3316,7 @@ class FloatingSelectionTooltip:
         form.MouseDown += _on_mouse_down
         form.MouseUp += _on_mouse_up
         form.KeyDown += _on_key_down
+        form.MouseWheel += _on_mouse_wheel
         form.Deactivate += _on_deactivate
 
         boxes = []
@@ -3271,6 +3342,7 @@ class FloatingSelectionTooltip:
             _on_mouse_down,
             _on_mouse_up,
             _on_key_down,
+            _on_mouse_wheel,
             _on_deactivate,
         )
         self._form = form
@@ -3332,9 +3404,7 @@ class FloatingSelectionTooltip:
         if self._mode == "actions":
             self._show_on_ui_thread(self._text, self._last_actions, self._anchor, self._skin_id, self._ui_zoom)
         elif self._mode == "result":
-            self._show_result_on_ui_thread(
-                self._status_text, self._result_text, self._streaming, self._result_elapsed, pending=self._pending
-            )
+            self._relayout_result()
         else:
             started = self._busy_started
             self._show_status_on_ui_thread(self._mode, self._status_text)
@@ -3398,6 +3468,15 @@ class FloatingSelectionTooltip:
             return
         if kind in SPEECH_KINDS:
             self._toggle_speech(kind)
+            return
+        if kind == "change":
+            if isinstance(self._drawn, TextDiff):
+                self._drawn.toggle(int(item["piece"]))
+                self._relayout_result()
+            return
+        if kind == "form":
+            self._drawn_form = int(item["form"])
+            self._relayout_result()
             return
         if kind == "lookup":
             # Another word of the entry: looked up in its place, with a way back.
@@ -3492,7 +3571,7 @@ class FloatingSelectionTooltip:
 
             threading.Thread(target=_revert, daemon=True, name="TooltipCopiedRevert").start()
             return
-        if kind == "paste":
+        if kind in ("paste", "replace"):
             result = self._result_text
             self._hide_on_ui_thread(restore_prev=False)
             if self._on_paste_result:
@@ -3553,6 +3632,7 @@ class FloatingSelectionTooltip:
         self._done = None
         self._pending = False
         self._word = None
+        self._drawn = None
         self._word_trail = []
         self._word_hold = 0
         self._word_ops = []
@@ -4165,6 +4245,7 @@ class FloatingSelectionTooltip:
             and self._xfade is None
             and not self._pending
             and self._word is None  # drawn in rows, not by a box
+            and self._drawn is None
             and not (self._done is not None and self._motion == "full")
             and not inking
         )
@@ -4313,6 +4394,10 @@ class FloatingSelectionTooltip:
 
     def _result_suffix(self, now: float, room: int = 0) -> str:
         """What follows the card's title; `room` (pixels) is what a long title leaves."""
+        if isinstance(self._drawn, TextDiff):
+            return self._drawn.summary()
+        if self._drawn is not None:
+            return "本地零額度"
         if self._streaming:
             idle = now - self._progress_at
             if idle >= STALL_HINT_S:
@@ -4479,6 +4564,7 @@ class FloatingSelectionTooltip:
         self._refresh_motion()
         self._ensure_form()
         self._word = word
+        self._drawn = None
         word_view = word is not None or (pending and self._word_run)
         if word_view:
             self._orig_expanded = False  # the entry begins with the word itself
@@ -4765,6 +4851,196 @@ class FloatingSelectionTooltip:
         if orig is not None and not orig.IsDisposed and show_orig:
             orig.SelectionStart = 0
             orig.SelectionLength = 0
+        self._refresh_hover()
+
+    def _drawn_key(self, code: int) -> bool:
+        """Keys of a card with a comparison or an answer worked out here."""
+        diff = isinstance(self._drawn, TextDiff)
+        if code == 13:  # Enter
+            kind = "replace" if diff else "copy"
+            for _x, _y, _w, _h, it in self._rects:
+                if it.get("kind") == kind:
+                    self._start_press(it)
+                    self._trigger_item(it)
+                    return True
+        elif code == 9 and not diff:  # Tab
+            self._press_kind("switch")
+            self._trigger_item({"kind": "switch"})
+            return True
+        elif diff and code in (33, 34, 38, 40):  # Page Up, Page Down, Up, Down
+            page = max(1, int(self._box_info.get("lines_seen", 1)) - 1)
+            self._scroll_drawn({33: -page, 34: page, 38: -1, 40: 1}[code])
+            return True
+        return False
+
+    def _scroll_drawn(self, lines: int) -> None:
+        last = max(0, int(self._box_info.get("lines", 0)) - int(self._box_info.get("lines_seen", 0)))
+        top = max(0, min(last, self._drawn_top + lines))
+        if top != self._drawn_top:
+            self._drawn_top = top
+            self._relayout_result()
+
+    def _show_drawn_on_ui_thread(
+        self, title: str, content: TextDiff | QuickAnswer, elapsed: float | None = None
+    ) -> None:
+        """The result card with its body drawn here: a rewrite beside its original, or an
+        answer worked out on this machine. As wide as every result card, and turning a
+        change back or choosing another form moves nothing."""
+        self._refresh_motion()
+        self._ensure_form()
+        view = ("result", False)
+        same_view = self._is_shown() and self._view == view
+        again = same_view and self._drawn is content
+        snapshot = self._snapshot_for(view)  # before anything changes
+        old_progress = self._needs_progress()
+        self._word = None
+        self._word_trail = []
+        self._word_hold = 0
+        self._drawn = content
+        self._orig_expanded = False
+        self._result_note = ""
+        if not again:
+            self._hover_t = {}
+            self._press = None
+        self._chips_t0 = 0.0
+        self._hl = None
+        self._mode = "result"
+        self._status_text = title
+        self._streaming = False
+        self._pending = False
+        self._ink_runs = []
+        self._ink_text = ""
+        if old_progress and same_view and self._motion != "off":
+            self._done = {"t0": _now()}
+        elif not again:
+            self._done = None
+        self._result_elapsed = elapsed
+        self._paint_resources()
+        sc, tw = self._sc, self._text_w
+
+        work_h = int(self._anchor.get("workBottom", 1080)) - int(self._anchor.get("workTop", 0))
+        work_w = int(self._anchor.get("workRight", 1920)) - int(self._anchor.get("workLeft", 0))
+        pad, gap, btn_gap, btn_h, body_pad = sc(8), sc(6), sc(2), sc(26), sc(9)
+        total_w = min(sc(RESULT_W_DIP), work_w - sc(24))
+        inner_w = total_w - 2 * (pad + body_pad)
+        chrome = 2 * pad + 2 * btn_h + 2 * gap + 2 * body_pad
+        if self._card_above is None:
+            self._card_above = self._side_above(max(chrome + sc(140), sc(CARD_ROOM_DIP)))
+        avail = work_h - 2 * sc(8)
+        if self._user_pos is None and "spotY" not in self._anchor:
+            room = self._rooms()[0 if self._card_above else 1]
+            if room >= chrome + sc(80):
+                avail = room
+        line_h = self._text_h("label", "國", inner_w)
+        ops: list[tuple[Any, ...]] = []
+        marks: list[tuple[int, int, int, int, dict[str, Any]]] = []
+        lines = seen = 0
+        if isinstance(content, TextDiff):
+            self._result_text = content.text()
+            row_h = line_h + sc(5)
+            bar_w = sc(3)  # the scroll mark's room is always free
+            runs, lines = lay_out(content, lambda t: tw("label", t), inner_w - bar_w - sc(5), sc(4))
+            most = max(line_h, min(sc(320), int(work_h * 0.5), avail - chrome))
+            seen = max(1, min(lines, most // row_h))
+            top = self._drawn_top = max(0, min(self._drawn_top, lines - seen))
+            body_h = seen * row_h
+            for run in runs:
+                if not top <= run.line < top + seen:
+                    continue
+                y = (run.line - top) * row_h
+                if run.state == "same":
+                    ops.append(("text", run.x, y, run.w + sc(2), row_h, run.text, "label", "text", DT_LABEL))
+                    continue
+                off = content.pieces[run.piece].off
+                marks.append((run.x, y + sc(1), run.w, row_h - 2 * sc(1), {
+                    "kind": "change", "id": str(run.piece), "piece": run.piece, "label": run.text,
+                    "state": run.state, "off": off, "struck": (run.state == "old") != off,
+                    "clickable": True, "in_word": True,
+                }))
+            if lines > seen:
+                thumb = max(sc(16), body_h * seen // lines)
+                at = (body_h - thumb) * top // (lines - seen)
+                ops.append(("line", inner_w - bar_w, at, bar_w, thumb, "", "", "", 0))
+        else:
+            self._drawn_form = min(self._drawn_form, len(content.forms) - 1)
+            _name, value, under = content.forms[self._drawn_form]
+            self._result_text = value
+            value_h = sc(26)
+            x = 0
+            if content.swatch is not None:
+                ops.append(("swatch", 0, (value_h - sc(14)) // 2, sc(14), sc(14), "", "", content.swatch, 0))
+                x = sc(14) + sc(9)
+            ops.append(("text", x, 0, inner_w - x, value_h, value, "word", "text", DT_LABEL | DT_END_ELLIPSIS))
+            ops.append(("text", 0, value_h + sc(2), inner_w, line_h + sc(2), under, "label", "muted",
+                        DT_LABEL | DT_END_ELLIPSIS))
+            body_h = value_h + sc(2) + line_h + sc(2)
+        self._word_ops = ops
+
+        icon_w = sc(12) + sc(5)
+
+        def ghost_w(label: str) -> int:
+            return tw("label", label) + icon_w + sc(18)
+
+        body_y = pad + btn_h + gap
+        footer_y = body_y + body_h + 2 * body_pad + gap
+        total_h = footer_y + btn_h + pad
+        right = total_w - pad
+        x = right - sc(26)
+        close = (x, pad, sc(26), btn_h, {"kind": "close", "label": "×", "clickable": True, "ax": "r"})
+        head: list[tuple[int, int, int, int, dict[str, Any]]] = []
+        buttons = [("copy", "複製", ghost_w("已複製"))]
+        if not isinstance(content, TextDiff):
+            buttons.insert(0, ("paste", "貼回", ghost_w("貼回")))
+        for kind, label, w in buttons:
+            x -= btn_gap + w
+            head.append((x, pad, w, btn_h, {"kind": kind, "label": label, "icon": kind, "clickable": True, "ax": "r"}))
+        rects = [
+            (pad, pad, max(sc(40), x - gap - pad), btn_h,
+             {"kind": "status", "label": title, "clickable": False, "ax": "s"}),
+            *head, close,
+            (pad, body_y, total_w - 2 * pad, body_h + 2 * body_pad,
+             {"kind": "body", "label": "", "clickable": False, "ax": "s", "ay": "s"}),
+        ]
+        if again:  # the 已複製 state goes with the text that was copied
+            old = next((it for *_r, it in self._rects if it.get("kind") == "copy" and it.get("copied")), None)
+            if old is not None and old.get("text") == self._result_text:
+                for *_r, it in head:
+                    if it["kind"] == "copy":
+                        it.update(label=old["label"], copied=True, copied_token=old.get("copied_token"))
+        for *_r, it in head:
+            it["text"] = self._result_text
+        rects += [(pad + body_pad + mx, body_y + body_pad + my, mw, mh, it) for mx, my, mw, mh, it in marks]
+        x = pad
+        if isinstance(content, TextDiff):
+            w = sc(9) + sc(13) + sc(6) + tw("label", "取代原文") + sc(8) + sc(18) + sc(6)
+            rects.append((x, footer_y, w, btn_h, {"kind": "replace", "label": "取代原文", "icon": "check", "num": "1",
+                                                  "primary": True, "clickable": True, "ay": "b"}))
+            x += w + gap
+            for kind, label in (("retry", "重新生成"), ("switch", "換動作")):
+                w = ghost_w(label)
+                rects.append((x, footer_y, w, btn_h, {"kind": kind, "label": label, "icon": kind,
+                                                      "clickable": True, "ay": "b"}))
+                x += w + btn_gap
+            if content.changes:
+                said = "點修改處可改回原文"
+                w = tw("label", said) + sc(8)
+                if x + w <= right:
+                    rects.append((right - w, footer_y, w, btn_h, {"kind": "count", "label": said, "clickable": False,
+                                                                  "ax": "r", "ay": "b"}))
+        else:
+            for i, (name, _value, _under) in enumerate(content.forms):
+                w = tw("label", name) + sc(18)
+                rects.append((x, footer_y, w, btn_h, {"kind": "form", "id": str(i), "form": i, "label": name,
+                                                      "on": i == self._drawn_form, "clickable": True,
+                                                      "style": "pill", "ay": "b"}))
+                x += w + sc(4)
+            w = ghost_w("改用 AI 動作 Tab")
+            rects.append((right - w, footer_y, w, btn_h, {"kind": "switch", "label": "改用 AI 動作 Tab", "icon": "switch",
+                                                          "clickable": True, "ax": "r", "ay": "b"}))
+        self._rects = rects
+        self._box_info = {"body_h": body_h, "body_pad": body_pad, "line_h": line_h, "lines": lines, "lines_seen": seen}
+        self._present(int(total_w), int(total_h), view=view, snapshot=snapshot, old_progress=old_progress)
+        self._form.Invalidate()
         self._refresh_hover()
 
     def _show_on_ui_thread(
@@ -5125,7 +5401,9 @@ class FloatingSelectionTooltip:
                 if suffix:
                     if sw > 4:
                         texts.append(("label", suffix, sx, int(ry), sx + sw, int(ry + rh),
-                                      rgb["warning"] if mode == "result" and self._result_note else c_muted,
+                                      rgb["warning"] if mode == "result" and self._result_note
+                                      else readable(c_success, c_bg, c_text) if isinstance(self._drawn, QuickAnswer)
+                                      and mode == "result" else c_muted,
                                       DT_LABEL | DT_END_ELLIPSIS, None))
                 continue
 
@@ -5152,7 +5430,7 @@ class FloatingSelectionTooltip:
                 g.DrawPath(pen, path)
                 if self._pending:
                     self._draw_skeleton(g, rx, ry, rw, rh, now)
-                elif self._word is not None:
+                elif self._word is not None or self._drawn is not None:
                     if self._streaming:
                         self._draw_skeleton(g, rx, ry, rw, rh, now)
                     inset = int(self._box_info.get("body_pad", 0))
@@ -5162,7 +5440,14 @@ class FloatingSelectionTooltip:
                     for op, ox, oy, ow, oh, body, font, colour, flags in self._word_ops:
                         if y0 + oy + (oh if op == "text" else 0) > word_bottom and y0 + oy >= word_bottom:
                             continue  # the window is still growing down to it
-                        if op == "line":
+                        if op == "swatch":
+                            path = self._round_path(float(x0 + ox), float(y0 + oy), float(ow), float(oh), 4.0 * s)
+                            brush.Color = gcol(colour)
+                            g.FillPath(brush, path)
+                            pen.Color = gcol(c_border)
+                            pen.Width = pen_w
+                            g.DrawPath(pen, path)
+                        elif op == "line":
                             brush.Color = gcol(c_border)
                             ov["fill_rect"](g, brush, float(x0 + ox), float(y0 + oy), float(ow), float(oh))
                         else:
@@ -5173,6 +5458,22 @@ class FloatingSelectionTooltip:
                 continue
 
             if it.get("in_word") and ry + rh > word_bottom:
+                continue
+            if kind == "change":
+                # What went (struck) and what came; turned back, the other way round.
+                tint = c_muted if it["off"] else (c_danger if it["state"] == "old" else c_success)
+                ground = mix_rgb(c_elev, tint, CHANGE_FILL + (CHANGE_HOVER - CHANGE_FILL) * hv)
+                brush.Color = gcol(ground)
+                g.FillPath(brush, self._round_path(float(rx), float(ry), float(rw), float(rh), 3.0 * s))
+                if it["off"]:
+                    fg = c_text if it["state"] == "old" else readable(c_muted, ground, c_text)
+                else:
+                    fg = readable(tint, ground, c_text)
+                if it["struck"]:
+                    brush.Color = gcol(fg)
+                    ov["fill_rect"](g, brush, float(rx), float(int(ry + rh / 2.0 + s)), float(rw), float(max(1, int(s))))
+                texts.append(("label", str(it["label"]), int(rx), int(ry), int(rx + rw + 2 * s), int(ry + rh), fg,
+                              DT_LABEL, None))
                 continue
             if kind in GHOST_KINDS and it.get("style") != "pill":
                 ground = c_elev if it.get("in_word") else c_bg
@@ -5217,6 +5518,8 @@ class FloatingSelectionTooltip:
             elif kind == "lookup":
                 rest_fill, hover_fill = c_bg, c_accent_bg
                 txt = mix_rgb(c_text, c_accent, hv)
+            elif kind == "form" and it.get("on"):
+                rest_fill, hover_fill, txt = c_accent_bg, c_accent_bg, c_accent
             elif it.get("quiet") or kind == "cancel" or pill:
                 # (quiet: under the actions, no outline until hovered)
                 rest_fill = c_bg if it.get("quiet") else c_elev
@@ -5270,7 +5573,7 @@ class FloatingSelectionTooltip:
 
             if kind == "close" and not pill:
                 texts.append(("close", "×", int(rx), int(ry), int(rx + rw), int(ry + rh), txt, DT_LABEL_CENTER, None))
-            elif kind in ("action", "speak_sel", "custom"):
+            elif kind in ("action", "speak_sel", "custom", "replace"):
                 lx = int(round(rx + 9 * s))
                 if has_icon:
                     isz = int(round(13 * s))

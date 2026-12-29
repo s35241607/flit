@@ -216,6 +216,7 @@ DEFAULT_SELECTION_ACTIONS: list[dict[str, Any]] = [
         "icon": "languages",
         "presetId": "translate",
         "outputMode": "replace",
+        "review": False,
         "prompt": ACTION_TRANSLATE_PROMPT,
     },
     {
@@ -225,6 +226,7 @@ DEFAULT_SELECTION_ACTIONS: list[dict[str, Any]] = [
         "icon": "feather",
         "presetId": "casual",
         "outputMode": "replace",
+        "review": True,
         "prompt": (
             "請幫我潤飾以下繁體中文內容，使其更通順、專業且適合公司日常溝通（如 Slack / Teams / Email），"
             "保留原本意思。請直接給出潤飾後的版本，不要加多餘前言或說明。"
@@ -237,6 +239,7 @@ DEFAULT_SELECTION_ACTIONS: list[dict[str, Any]] = [
         "icon": "pen-line",
         "presetId": "translate",
         "outputMode": "replace",
+        "review": True,
         "prompt": (
             "請將以下英文內容潤飾成自然、道地且專業的職場英文（適合 Slack / Email / PR Review），"
             "修正文法與用字。請用 [MAIN lang=en-US]...[/MAIN] 輸出潤飾後版本。"
@@ -249,6 +252,7 @@ DEFAULT_SELECTION_ACTIONS: list[dict[str, Any]] = [
         "icon": "file-text",
         "presetId": "casual",
         "outputMode": "chat",
+        "review": False,
         "prompt": (
             "請用繁體中文將以下內容精簡整理成清晰的條列重點；若內含行動項目或決議，請另外標出「待辦事項」。"
         ),
@@ -260,6 +264,7 @@ DEFAULT_SELECTION_ACTIONS: list[dict[str, Any]] = [
         "icon": "terminal",
         "presetId": "code",
         "outputMode": "chat",
+        "review": False,
         "prompt": (
             "請用繁體中文簡潔解釋以下程式碼、指令或錯誤訊息的意義與原因；若是錯誤或問題，請直接提供具體修正建議與範例。"
         ),
@@ -294,6 +299,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "hideOnBlur": True,
     "hideAfterCopy": False,
     "autoSpeakWord": True,
+    # Alt+E on a timestamp, a sum or a colour code: the answer at once, without a model.
+    "quickAnswers": True,
     "idleReclaimMinutes": 30,
     "saveHistory": True,
     "historyRetentionDays": 30,
@@ -558,6 +565,9 @@ _LEGACY_TRANSLATE_PROMPTS: dict[str, str] = {
 }
 
 
+REVIEWED_ACTIONS = ("act-polish-zh", "act-polish-en")
+
+
 def _merge_legacy_translate_actions(items: list[Any]) -> list[Any]:
     """Replace the old unmodified 中翻英 / 英翻中 / 智慧雙向翻譯 trio with the single
     bidirectional "翻譯" action, keeping the slot of the first one. Actions whose
@@ -611,6 +621,8 @@ def _sanitize_selection_actions(items: Any) -> list[dict[str, Any]]:
                 "icon": str(item.get("icon") or "").strip() or "sparkles",
                 "presetId": str(item.get("presetId") or "").strip() or "translate",
                 "outputMode": out_mode,
+                # 先看修改再取代: on for the two that correct a text, until the user says otherwise.
+                "review": item["review"] if isinstance(item.get("review"), bool) else aid in REVIEWED_ACTIONS,
                 "prompt": ACTION_TRANSLATE_PROMPT if prompt.strip() == V2_ACTION_TRANSLATE_PROMPT else prompt,
             }
         )
@@ -675,7 +687,7 @@ TEXT_MODELS = ("windows", "small", "medium")
 
 _PLAIN_KEYS = (
     "hotkey", "translateHotkey", "switchHotkey", "captureHotkey", "defaultModel", "activePresetId",
-    *SECRET_KEYS, "alwaysOnTop", "hideOnBlur", "hideAfterCopy", "autoSpeakWord", "launchAtLogin",
+    *SECRET_KEYS, "alwaysOnTop", "hideOnBlur", "hideAfterCopy", "autoSpeakWord", "quickAnswers", "launchAtLogin",
     "autoCleanConversations", "prewarmEnabled",
 )
 
