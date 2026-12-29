@@ -8,12 +8,12 @@ from inline_text import clean_result, preview_result
 ANSWERS = [
     "[ITEM lang=zh-TW]意外之喜；偶然發現美好事物的機緣[/ITEM] — 指在無意中遇見美好或有價值的事物，"
     "常譯為「機緣巧合」或「福至心靈」。",
-    "[MAIN lang=en-US]Thank you so much for your help!",  # no closing tag
     "[MAIN lang=zh-TW]季度報告的截止日是下週五，所以請在週三前把你的數據寄給我。[/MAIN]",
     "[main lang=en-US]\n  Please send the numbers by Wednesday.\n[/main]",
     "意外之喜\n指在無意中發現美好事物。",
     "```text\nThe report is due Friday.\n```",
     "Check [Important] items first, then [Mon] tasks.",
+    "[MAIN lang=en-US]Thank you so much for your help!",  # no closing tag
 ]
 
 
