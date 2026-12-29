@@ -63,10 +63,6 @@ jobs:
         run: |
           $env:FLIT_DATA_DIR = (New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\flit-smoke").FullName
           & "$env:LOCALAPPDATA\Programs\Flit\app\.venv\Scripts\python.exe" -c "import app; print('app.py loaded, version', app.APP_VERSION)"
-      - name: TEMP pictures
-        run: |
-          $env:PYTHONUTF8 = "1"
-          & "$env:LOCALAPPDATA\Programs\Flit\app\.venv\Scripts\python.exe" scripts\_shots.py
       - name: deploy-local.ps1 starts Flit and its page answers
         run: .\scripts\deploy-local.ps1 -TimeoutSeconds 120
 
