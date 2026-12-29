@@ -8,6 +8,7 @@ from inline_text import clean_result, preview_result
 ANSWERS = [
     "[ITEM lang=zh-TW]意外之喜；偶然發現美好事物的機緣[/ITEM] — 指在無意中遇見美好或有價值的事物，"
     "常譯為「機緣巧合」或「福至心靈」。",
+    "[MAIN lang=en-US]Thank you so much for your help!",  # no closing tag
     "[MAIN lang=zh-TW]季度報告的截止日是下週五，所以請在週三前把你的數據寄給我。[/MAIN]",
     "[main lang=en-US]\n  Please send the numbers by Wednesday.\n[/main]",
     "意外之喜\n指在無意中發現美好事物。",
@@ -60,3 +61,9 @@ def test_preview_waits_for_a_tag_to_finish() -> None:
     assert preview_result("[ITEM lang=zh-TW]意外之喜[") == "意外之喜"
     assert preview_result("[ITEM lang=zh-TW]意外之喜[/IT") == "意外之喜"
     assert preview_result("```py") == ""
+
+
+def test_an_opening_tag_without_its_end_is_not_kept() -> None:
+    assert clean_result("[MAIN lang=en-US]Thank you!") == "Thank you!"
+    assert clean_result("[ITEM]謝謝") == "謝謝"
+    assert clean_result("See [MAIN] in the file.") == "See [MAIN] in the file."
